@@ -1082,6 +1082,15 @@ namespace FM27CAPA
             return s.Length > 0 ? s : MemReader.PosNames[Array.IndexOf(r.Positions, r.Positions.Max())];
         }
 
+        /// The self-check's reason, cut to fit the status line ("for Name (8/24: ...)" -> its first 60 characters).
+        static string Short(string s)
+        {
+            s = s ?? "";
+            int i = s.IndexOf(" for ", StringComparison.Ordinal);
+            if (i >= 0) s = s.Substring(i + 5);
+            return s.Length > 60 ? s.Substring(0, 60) + "…" : s;
+        }
+
         static void UpdateStatus()
         {
             if (_status is null) return;
@@ -1096,6 +1105,10 @@ namespace FM27CAPA
                               : $"{all.Length:N0} players in the database")
                 : MemReader.State == MemReader.Status.Ready ? "Reading the game database…"
                 : MemReader.State == MemReader.Status.Searching ? "Locating the game database…"
+                // 0.10.13: the three states that used to share one line, so a screenshot tells which one it is
+                : MemReader.Disabled ? "Switched off for this game: memory didn't match FM's screen (" + Short(MemReader.DisabledWhy) + ") - restart FM, and send capa.log"
+                : MemReader.State == MemReader.Status.Failed && MemReader.Attempts >= 5 ? "Couldn't find the game database yet - it tries again every 2 minutes while you look at players"
+                : MemReader.State == MemReader.Status.Failed ? "Game database not found with that person - trying another"
                 : "Waiting for the game database — open any player once if this stays";
             // FM's own top-bar date is exact: shown as it is; the age-based estimate keeps its ≈ (~ in Skin) (0.10.5)
             string date = !GameDate.Today.HasValue ? "   ·   ages appear once FM has shown a few players"

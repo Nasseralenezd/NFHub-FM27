@@ -394,11 +394,14 @@ namespace FM27CAPA
         public static int Generation => Volatile.Read(ref _generation);
         public static int Attempts => _attempts;
         static volatile bool _disabled;
+        /// Why the self-check switched the reader off (0.10.13: shown in NFHub's status line).
+        public static string DisabledWhy { get; private set; }
 
         /// The layout self-check failed: stop for this session (no retries, no index).
         public static void LayoutWrong(string why)
         {
             _disabled = true;
+            DisabledWhy = why;
             _status = Status.Failed;
             _attempts = 99;
             Interlocked.Increment(ref _generation);
@@ -437,6 +440,7 @@ namespace FM27CAPA
                 st = _status;
             }
             _attempts = 0;       // the new save gets its own attempts (main thread only)
+            DropSpareUids();     // 0.10.13: the old save's players must not locate the new table (its memory may linger)
             if (st == Status.Ready) Invalidate("another save loaded");
             else if (st == Status.Failed) _status = Status.Idle;
             // Searching: the running search turns Idle when it ends

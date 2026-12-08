@@ -450,6 +450,72 @@ namespace FM27CAPA
             _indexGen = -1;
         }
 
+        // ------------------------------------------------------------ 0.10.13: keep the list, recover by itself
+        // (the user's friend: "some time it load the data ... then everything gone and nothing load again until i close
+        // the game"). A few people that can't be read (staff, youth players FM made after the list was read, a player
+        // who retired) used to throw the whole list away, and finding the table again waited for profiles on screen
+        // and gave up after 5 tries.
+
+        /// Whether the published list still reads: up to 24 of its players, spread over the list, are read again from
+        /// their objects. True when at least 3 in 4 still validate (the table and objects are where the list says).
+        public static bool IndexStillReadable(out int ok, out int tried)
+        {
+            ok = tried = 0;
+            var s = CurrentSnap();
+            if (s == null || s.All.Length == 0) return false;
+            var all = s.All;
+            var rec = new byte[RecLen];
+            int step = Math.Max(1, all.Length / 24);
+            for (int i = 0; i < all.Length && tried < 24; i += step)
+            {
+                var p = all[i];
+                tried++;
+                if (ReadRec(p.Ptr, rec) && BitConverter.ToInt32(rec, OffUid) == BitConverter.ToInt32(rec, OffUid2) && Parse(rec, -1, p.Uid) != null) ok++;
+            }
+            return ok * 4 >= tried * 3;
+        }
+
+        /// Read the player list again now (people FM added since: youth intakes, new staff), whatever RereadListMinutes
+        /// says, unless it is under 2 minutes old or being read. The old list stays shown until the new one is ready.
+        public static bool ForceReread(string why)
+        {
+            var s = CurrentSnap();
+            if (s == null || _indexBuilding) return false;
+            if ((DateTime.UtcNow - s.BuiltAt).TotalSeconds < 120) return false;
+            Log.W("mem: reading the player list again - " + why);
+            _indexGen = -1;
+            EnsureIndex();
+            return true;
+        }
+
+        /// Players from the list to find the table with again if it moves: the strongest ones (most likely still in
+        /// the game). Taken before the list is dropped; used before anyone on screen.
+        static readonly System.Collections.Concurrent.ConcurrentQueue<int> _spareUids = new();
+        static volatile int[] _spareKeep;   // the same players, for later rounds (the list is gone by then)
+        public static void KeepSpareUids()
+        {
+            var s = CurrentSnap();
+            if (s != null) _spareKeep = s.All.Where(p => p.Uid > 0 && p.Rec != null).OrderByDescending(p => p.Rec.CA).Take(3).Select(p => p.Uid).ToArray();
+            RefillSpareUids();
+        }
+        static void RefillSpareUids()
+        {
+            while (_spareUids.TryDequeue(out _)) { }
+            var keep = _spareKeep;
+            if (keep != null) foreach (var u in keep) _spareUids.Enqueue(u);
+        }
+        public static bool TakeSpareUid(out int uid) => _spareUids.TryDequeue(out uid);
+        static void DropSpareUids() { _spareKeep = null; while (_spareUids.TryDequeue(out _)) { } }
+
+        /// After 5 failed searches: another round (the profiles on screen may have changed; spares are refilled by the caller).
+        public static void RearmAttempts()
+        {
+            if (_disabled || _status != Status.Failed) return;
+            _attempts = 0;
+            RefillSpareUids();
+            _status = Status.Idle;
+        }
+
         /// The index thread found the table unreadable (freed after a save change): the main
         /// thread turns this into Invalidate.
         public static bool TakeTableLost()
@@ -671,6 +737,15 @@ namespace FM27CAPA
                     }
                     var leagueList = leagueById.Values.Where(l => l.Clubs.Length > 0).OrderByDescending(l => l.Strength).ThenBy(l => l.Name).ToArray();
                     DateTime? latestStart = leagueList.Max(l => l.Start);
+                    // 0.10.13: a re-read of the same table that finds under half the players read from it before: FM moved
+                    // the table and its old memory holds something else now - find the table again (spares from the old list)
+                    var prev = _snap;
+                    if (prev != null && prev.Gen == gen && list.Count < prev.All.Length / 2)
+                    {
+                        _tableLost = true;
+                        Q($"mem: list read again found only {list.Count} of {prev.All.Length} players - the table moved, looking for it again");
+                        return;
+                    }
                     // the getters also check Gen, so a publish racing an Invalidate is never shown
                     _snap = new Snap
                     {

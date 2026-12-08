@@ -440,8 +440,28 @@ namespace FM27CAPA
                     MemReader.Retry();
                     st = MemReader.State;
                 }
+                // 0.10.13: 5 failed searches no longer end it for the session: another round every 2 minutes
+                // (only while people are on screen: a save is loaded; in the main menu there is nothing to find)
+                else if (now - _failedAt > 120f && MemReader.Attempts >= 5 && !MemReader.Disabled &&
+                         _people.Values.Any(p => p.Uid > 0 && InCurrentSession(p) && now - p.LastUse < 10f))
+                {
+                    _failedAt = -1;
+                    _tried.Clear();
+                    MemReader.RearmAttempts();
+                    st = MemReader.State;
+                    Log.W("mem: searching for the game database again (5 searches failed 2 minutes ago)");
+                }
             }
             else _failedAt = -1;
+
+            // 0.10.13: the table moved - look for it with players the list knew, before anyone on screen
+            if (st == MemReader.Status.Idle && MemReader.TakeSpareUid(out int spare))
+            {
+                _lastCandidate = null;
+                Log.W($"mem: looking for the game database with a player from the list (uid {spare})");
+                MemReader.Begin(spare, -1, null);
+                st = MemReader.State;
+            }
 
             if (st == MemReader.Status.Idle)
             {
@@ -503,9 +523,15 @@ namespace FM27CAPA
                 pd.MemFails++;
                 if (pd.Rec != null)
                 {
-                    // someone we could read before is gone: the table moved (new players / other save)
+                    // someone we could read before is gone: the table moved (new players / other save) - or only
+                    // this person went (retired, removed by FM). 0.10.13: the list is kept while it still reads.
                     pd.Rec = null;
-                    Rediscover($"{pd.Label} could no longer be read");
+                    if (MemReader.IndexStillReadable(out int okR, out int triedR))
+                    {
+                        if (_keptLogs++ < 10) Log.W($"mem: {pd.Label} could no longer be read, but {okR} of {triedR} players in the list still read fine - list kept (retired or removed by FM?)");
+                        continue;
+                    }
+                    Rediscover($"{pd.Label} could no longer be read (and only {okR} of {triedR} players in the list)");
                     break;
                 }
                 // each person counts once until found: people known not to be readable players
@@ -515,7 +541,16 @@ namespace FM27CAPA
                     pd.MissCounted = true;
                     if (++_distinctFailsInRow >= 12)
                     {
-                        Rediscover("12 players in a row not found");
+                        _distinctFailsInRow = 0;
+                        // 0.10.13: staff, and players FM made after the list was read (youth intakes), are not in the
+                        // list either: the list is read again, and thrown away only if it no longer reads
+                        if (MemReader.IndexStillReadable(out int ok12, out int tried12))
+                        {
+                            bool again = MemReader.ForceReread($"12 people in a row not in the list ({ok12} of {tried12} in the list still read fine)");
+                            if (!again && _keptLogs++ < 10) Log.W($"mem: 12 people in a row not in the list, {ok12} of {tried12} in the list read fine - list kept (staff or people FM just made)");
+                            continue;
+                        }
+                        Rediscover($"12 players in a row not found (and only {ok12} of {tried12} players in the list)");
                         break;
                     }
                 }
@@ -524,8 +559,11 @@ namespace FM27CAPA
         }
 
         /// Throw away the current table and find it again, with a candidate from what is on screen now.
+        static int _keptLogs;
+
         static void Rediscover(string why)
         {
+            MemReader.KeepSpareUids();   // 0.10.13: before the list goes, its strongest players to find the table again
             MemReader.Invalidate(why);
             _tried.Clear();
             _discovery = null;   // may belong to the previous save
