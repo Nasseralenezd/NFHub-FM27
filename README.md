@@ -29,12 +29,12 @@ BepInEx 6 (IL2CPP) plugin for Football Manager 27 that shows players' true
 
 Made on FM27 27.1.1 (Steam, Windows). The mod only reads the game; it never changes a save.
 
-**Updates (0.10.9, `src/Updater.cs`).** When FM starts, the mod asks GitHub for this repo's latest release
+**Updates (0.10.9, `src/Updater.cs`).** When FM starts, the mod reads this repo's latest release from its release page (`/releases/latest` redirects to the tag; 0.10.11: not GitHub's API, whose 60 requests an hour per connection ran out)
 (config `[Update] CheckForUpdates`; NFHub's refresh button asks at any time). A newer `FM27CAPA.dll` is downloaded,
-checked (GitHub's SHA-256 digest, size, assembly name) and put in place: Windows lets the loaded DLL be renamed but not
+checked (the SHA-256 in the release's `FM27CAPA.dll.sha256`, size, assembly name) and put in place: Windows lets the loaded DLL be renamed but not
 overwritten, so it becomes `FM27CAPA.dll.old` (deleted at the next start) and the new file takes its name. A note at the
 top right of FM's screen, a gold dot on the NFHUB tab and a line in NFHub say "restart the game to install it".
-A release needs the asset `FM27CAPA.dll` and a tag `v<version>` higher than `Plugin.VERSION`.
+A release needs the assets `FM27CAPA.dll` and `FM27CAPA.dll.sha256` (`<sha256>  FM27CAPA.dll`) and a tag `v<version>` higher than `Plugin.VERSION`.
 
 ## How it reads the values
 

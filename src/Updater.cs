@@ -14,10 +14,11 @@ namespace FM27CAPA
     /// top right or inside nfhub and say new update available restart the game to be installed").
     ///
     /// - When FM starts (config [Update] CheckForUpdates) and from NFHub's refresh button: the latest release of
-    ///   Repo is read from GitHub's API (no account needed: the repo is public).
+    ///   Repo is read from its release page (github.com/<repo>/releases/latest redirects to the latest tag; no account
+    ///   needed and, unlike GitHub's API since 0.10.11, no hourly limit).
     /// - A newer version (tag "v0.10.9" against Plugin.VERSION) has its asset "FM27CAPA.dll" downloaded next to the
-    ///   running DLL, checked (GitHub's SHA-256 digest when the release has one, size, and that it is an assembly
-    ///   named FM27CAPA), and swapped in: Windows lets a loaded DLL be renamed but not overwritten, so the running one
+    ///   running DLL, checked (the SHA-256 in the release's FM27CAPA.dll.sha256 - required -, size, and that it is an
+    ///   assembly named FM27CAPA), and swapped in: Windows lets a loaded DLL be renamed but not overwritten, so the running one
     ///   becomes FM27CAPA.dll.old and the new one FM27CAPA.dll. FM keeps running the old code until it restarts;
     ///   the next start deletes the .old (neither .old nor .download end in .dll, so BepInEx never loads them, and
     ///   the plugins folder keeps one FM27CAPA plugin).
@@ -71,14 +72,22 @@ namespace FM27CAPA
             t.Start();
         }
 
-        static HttpClient _http;
+        static HttpClient _http, _noRedirect;
         static HttpClient Http()
         {
             if (_http != null) return _http;
             var h = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
-            h.DefaultRequestHeaders.UserAgent.ParseAdd("FM27CAPA-updater/" + Plugin.VERSION);   // GitHub's API wants one
-            h.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
+            h.DefaultRequestHeaders.UserAgent.ParseAdd("FM27CAPA-updater/" + Plugin.VERSION);
             return _http = h;
+        }
+        /// For the release page's redirect: it names the latest tag without GitHub's API (0.10.11: the API allows 60
+        /// requests an hour per internet connection, shared with everything else there - the user hit its 403).
+        static HttpClient NoRedirect()
+        {
+            if (_noRedirect != null) return _noRedirect;
+            var h = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(30) };
+            h.DefaultRequestHeaders.UserAgent.ParseAdd("FM27CAPA-updater/" + Plugin.VERSION);
+            return _noRedirect = h;
         }
 
         static Version V(string s)
@@ -92,42 +101,48 @@ namespace FM27CAPA
         static void Check(bool manual)
         {
             var mine = V(Plugin.VERSION);
-            string json;
-            using (var resp = Http().GetAsync($"https://api.github.com/repos/{Repo}/releases/latest").GetAwaiter().GetResult())
+            // github.com/<repo>/releases/latest answers with a redirect to .../releases/tag/<latest tag> (no API, no hourly limit)
+            string tag;
+            using (var resp = NoRedirect().GetAsync($"https://github.com/{Repo}/releases/latest").GetAwaiter().GetResult())
             {
-                if ((int)resp.StatusCode == 404) { Say(manual, "no release on GitHub yet", $"update: {Repo} has no release yet"); return; }
-                if (!resp.IsSuccessStatusCode) { Say(manual, $"update check failed (GitHub answered {(int)resp.StatusCode})", $"update: GitHub answered {(int)resp.StatusCode} {resp.ReasonPhrase}"); return; }
-                json = resp.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+                string loc = resp.Headers.Location?.ToString() ?? "";
+                var m = Regex.Match(loc, @"/releases/tag/(v?[0-9]+(?:\.[0-9]+){1,3})$");
+                if (!m.Success)
+                {
+                    int code = (int)resp.StatusCode;
+                    bool none = code == 302 || code == 301 ? loc.EndsWith("/releases", StringComparison.OrdinalIgnoreCase) : code == 404;
+                    if (none) Say(manual, "no release on GitHub yet", $"update: {Repo} has no release yet");
+                    else Say(manual, $"update check failed (GitHub answered {code})", $"update: release page answered {code} {resp.ReasonPhrase}, location '{loc}'");
+                    return;
+                }
+                tag = m.Groups[1].Value;
             }
-            var tagM = Regex.Match(json, "\"tag_name\"\\s*:\\s*\"([^\"]+)\"");
-            var latest = tagM.Success ? V(tagM.Groups[1].Value) : null;
-            if (latest == null || mine == null) { Say(manual, "update check failed (no version on the release)", "update: no usable tag_name in the latest release"); return; }
-            string tag = tagM.Groups[1].Value;
+            var latest = V(tag);
+            if (latest == null || mine == null) { Say(manual, "update check failed (no version on the release)", "update: no usable version in tag " + tag); return; }
             if (_ready != null && V(_ready) >= latest) { Say(manual, $"NFHub {_ready} is ready - restart the game to install it", null); return; }
             if (latest <= mine) { Say(manual, $"you have the newest version ({Plugin.VERSION})", $"update: {Plugin.VERSION} is the newest (GitHub: {tag})"); return; }
 
-            // the DLL asset: its download address, size and GitHub's digest sit between its "name" and the next asset
-            int at = json.IndexOf("\"name\":\"" + AssetName + "\"", StringComparison.Ordinal);
-            if (at < 0) at = Regex.Match(json, "\"name\"\\s*:\\s*\"" + Regex.Escape(AssetName) + "\"").Index;
-            var urlM = at > 0 ? Regex.Match(json.Substring(at), "\"browser_download_url\"\\s*:\\s*\"([^\"]+)\"") : Match.Empty;
-            if (!urlM.Success) { Say(manual, $"NFHub {tag} is out, but its release has no {AssetName}", $"update: {tag} has no asset {AssetName}"); return; }
-            string part = json.Substring(at, urlM.Index + urlM.Length);
-            var sizeM = Regex.Match(part, "\"size\"\\s*:\\s*(\\d+)");
-            var digM = Regex.Match(part, "\"digest\"\\s*:\\s*\"sha256:([0-9a-fA-F]{64})\"");
-            string url = urlM.Groups[1].Value;
-            if (!url.StartsWith("https://github.com/" + Repo + "/releases/download/", StringComparison.OrdinalIgnoreCase))
-            { Say(manual, "update check failed (unexpected download address)", "update: refused download address " + url); return; }
+            // the release's files: the DLL and its SHA-256 (FM27CAPA.dll.sha256, published with every release from 0.10.11)
+            string url = $"https://github.com/{Repo}/releases/download/{tag}/{AssetName}";
+            string want = null;
+            using (var sresp = Http().GetAsync(url + ".sha256").GetAwaiter().GetResult())
+            {
+                if (sresp.IsSuccessStatusCode)
+                {
+                    var hm = Regex.Match(sresp.Content.ReadAsStringAsync().GetAwaiter().GetResult(), "[0-9a-fA-F]{64}");
+                    if (hm.Success) want = hm.Value.ToLowerInvariant();
+                }
+            }
+            if (want == null) { Say(manual, $"NFHub {tag} is out, but without its checksum - not installed", $"update: {tag} has no {AssetName}.sha256 - refused"); return; }
 
             if (manual) _message = $"downloading NFHub {tag}...";
             _log.Enqueue($"update: {tag} is out (this is {Plugin.VERSION}) - downloading {url}");
             var bytes = Http().GetByteArrayAsync(url).GetAwaiter().GetResult();
-            if (sizeM.Success && long.TryParse(sizeM.Groups[1].Value, out long size) && size != bytes.Length)
-            { Say(manual, "update download incomplete - try again", $"update: got {bytes.Length} bytes, the release says {size}"); return; }
             if (bytes.Length < 100_000 || bytes.Length > 30_000_000)
             { Say(manual, "update download looks wrong - not installed", $"update: {bytes.Length} bytes is not a FM27CAPA.dll"); return; }
             string sha = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant();
-            if (digM.Success && !string.Equals(sha, digM.Groups[1].Value, StringComparison.OrdinalIgnoreCase))
-            { Say(manual, "update download damaged - not installed", $"update: SHA-256 {sha} but GitHub says {digM.Groups[1].Value}"); return; }
+            if (sha != want)
+            { Say(manual, "update download damaged - not installed", $"update: SHA-256 {sha} but the release says {want}"); return; }
 
             string cur = typeof(Plugin).Assembly.Location, dl = cur + ".download", old = cur + ".old";
             File.WriteAllBytes(dl, bytes);
@@ -146,7 +161,7 @@ namespace FM27CAPA
             catch { try { File.Move(old, cur); } catch { } throw; }
             _ready = tag.TrimStart('v', 'V');
             _message = $"NFHub {_ready} downloaded - restart the game to install it";
-            _log.Enqueue($"update: {tag} downloaded ({bytes.Length:N0} bytes, SHA-256 {sha.Substring(0, 16)}...{(digM.Success ? ", matches GitHub's" : "")}) and put in place - FM runs {Plugin.VERSION} until it restarts");
+            _log.Enqueue($"update: {tag} downloaded ({bytes.Length:N0} bytes, SHA-256 {sha.Substring(0, 16)}..., matches the release's) and put in place - FM runs {Plugin.VERSION} until it restarts");
         }
 
         static void Say(bool manual, string note, string log)
