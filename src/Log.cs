@@ -20,6 +20,16 @@ namespace FM27CAPA
             Dir = dir;
             _src = src;
             Directory.CreateDirectory(dir);
+            // 0.10.13: the last two games' logs are kept (capa-1.log = the game before, capa-2.log = the one before that):
+            // a problem seen in a game is still in a log after FM is restarted (the user: "it happened twice but I don't
+            // remember when")
+            try
+            {
+                string cur = Path.Combine(dir, "capa.log"), p1 = Path.Combine(dir, "capa-1.log"), p2 = Path.Combine(dir, "capa-2.log");
+                if (File.Exists(p1)) File.Copy(p1, p2, true);
+                if (File.Exists(cur)) File.Copy(cur, p1, true);
+            }
+            catch { }
             _w = new StreamWriter(Path.Combine(dir, "capa.log"), false, new UTF8Encoding(false)) { AutoFlush = true };
         }
 
