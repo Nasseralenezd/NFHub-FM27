@@ -1,0 +1,752 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text;
+using System.Threading;
+
+namespace FM27CAPA
+{
+    /// One player in the full-database index used by NFHub.
+    public class PlayerInfo
+    {
+        public int Index, Uid;  // Index = the game's person Index (stored in the object)
+        public long Ptr;        // the person object in game memory
+        public PlayerRecord Rec;
+        public string First, Last, Full, Common;
+        public string Name;     // common name if FM has one, else "First Last"
+        public string Search;   // folded (lower-case, no accents) display + formal + full name
+        public int Nation = -1; // NationInfo.Id of the (first) nationality, -1 unknown
+        public int Club = -1;   // ClubInfo.Id of the club he plays for (a loanee: the loan club), -1 none (free agent)
+        public int ContractClub = -1;   // ClubInfo.Id of the club holding his contract (a loanee: the parent club), -1 none
+        /// Contract end (MemReader.ReadContract): EndYear 0 = no contract record (free agent), -1 = a contract
+        /// without an end date (FM's "N/A"); else the year, with EndDay = day of the year (1-366).
+        public int EndYear, EndDay;
+        /// FM's status flags on his contract (C+0x57, the parent club's for a loanee): 1 transfer listed, 2 listed for
+        /// loan (both can be set). Matches FM's TransferStatusDetails / LoanStatusDetails for 200 search results and
+        /// the Napoli squad (5 Dec 2026). 0 = none or no contract.
+        public byte Listed;
+        public const byte ListedTransfer = 1, ListedLoan = 2;
+        /// The 8 hidden personality values (Personality.Names order, 1-20) packed one per byte, value i in byte i;
+        /// 0 = not known (not all 8 looked like 1-20). Read with the person record when the list is built (0.9.22),
+        /// so they are the values at save load (the player detail reads them fresh).
+        public ulong Pers;
+        public int PersAt(int i) => (int)((Pers >> (8 * i)) & 0xFF);
+        /// Unpacks into buf (8 bytes) for Personality.Label; false when not known.
+        public bool PersInto(byte[] buf)
+        {
+            if (Pers == 0) return false;
+            for (int i = 0; i < 8; i++) buf[i] = (byte)((Pers >> (8 * i)) & 0xFF);
+            return true;
+        }
+        /// The league of the team he plays in when that isn't his club's first team but a side in a senior league
+        /// of its own (Jong Ajax: Eerste Divisie, while Club = Ajax); -1 otherwise. A league pick matches either.
+        public int TeamLeague = -1;
+        /// A woman (person +0x19 bit 0x10, MemReader.OffFemale; 0.10.8).
+        public bool Female;
+    }
+
+    /// A club from game memory (verified 2 Dec 2026 on Man City's 39-man squad list, 0 false matches
+    /// among 60 players of other clubs): the player's contract is behind the pointer at P-0x158, and the
+    /// contract's +0x30 points at the club. Club object: id = int32 at +0x08 (the club's database
+    /// index, = DatabaseReferenceField - 0x03000000; Man City 434), names behind +0xC0 (long,
+    /// "Manchester City") and +0xC8 (short, "Man City"). Staff contracts are kept elsewhere (club side).
+    public sealed class ClubInfo
+    {
+        public int Id, Players;
+        public double Strength;   // average CA of its best 11 players (for "biggest clubs first")
+        public string Name, Short, Search;
+        public long Vt;           // the object's first qword (all clubs share one: checked after the pass)
+        public int Country = -1;  // NationInfo.Id of the club's country (club +0xD8), -1 unknown
+        public int League = -1;   // LeagueInfo.Id of its first team's league, -1 none
+        internal LeagueInfo LeagueRef;
+        public long FirstTeam;    // its first team's object and id (RoleModel: what role numbers are measured against)
+        public int FirstTeamId = -1;
+        public bool Female;       // most of its players are women (a women's club: Barcelona Femení is a club of its own)
+    }
+
+    /// A league (0.9.6, verified 2 Dec 2026 on the test save, read-only): a team object (P-0x158 of a player, or
+    /// a contract's +0x10) has its type byte at +0x28 (0 = first team: exactly one per club, 7,315 of 7,315),
+    /// its club at +0x30 and its league at +0x50. League object: id = int32 at +0x08 (Premier League 7,
+    /// Championship 8, LaLiga 51), names behind +0x40 (long, "Sky Bet Championship"), +0x48 (short, "EFL
+    /// Championship"), +0x50 (abbreviation, "CH"), its country at +0x60 (a nation object; the club's own
+    /// country at club +0xD8 agreed for 7,228 of 7,228), kind byte at +0xF8 (0 top division, 1 lower, 28 amateur,
+    /// 35-38 reserve / youth), season start at +0x148 (int16 day of year, int16 year) and end at +0x14C.
+    /// Leagues the save plays have this season's dates (Premier League 21 Aug 2026 - 30 May 2027); the others
+    /// keep 1900 or the database's old ones (Premier League 2: 2022/23).
+    public sealed class LeagueInfo
+    {
+        public int Id, Nation = -1, Type, StartDay, StartYear, Players;
+        public int OtherTeamPlayers;   // of Players: players of other clubs' B sides playing in it (PlayerInfo.TeamLeague)
+        public double Strength;   // average strength of its clubs (stronger leagues of a nation first)
+        public string Name, Short, Abbr, Search;
+        public int[] Clubs = Array.Empty<int>();   // ClubInfo ids, strongest first
+        public bool Female;                        // most of its clubs are women's clubs (WSL, Liga F)
+        /// The season start as a date, or null (1900 = no season).
+        public DateTime? Start => StartYear > 1900 && StartYear < 2100 && StartDay >= 1 && StartDay <= 366
+            ? new DateTime(StartYear, 1, 1).AddDays(StartDay - 1) : (DateTime?)null;
+    }
+
+    /// A nation from game memory: the person object's pointer at P+0x68 leads to it (players and staff;
+    /// verified 2 Dec 2026 on 21 players and staff of 5 nations). Id = int16 at +0x08 (the nation's
+    /// database index, = DatabaseReferenceField - 0x0A000000); names are length-prefixed UTF-8 behind
+    /// the pointers at +0x18 (name), +0x28 (3-letter code) and +0x30 (nationality, "French").
+    public sealed class NationInfo
+    {
+        public int Id, Players, Staff;
+        public string Name, Code, Adj, Search;
+    }
+
+    static partial class MemReader
+    {
+        const int OffNation = Pre + 0x68;
+        /// Gender (0.10.8, found 8 Dec 2026 read-only on a live FM27 27.1.1): bit 0x10 of the byte at person +0x19 is
+        /// set for women. 9 women players (Bonmatí, Putellas, Hegerberg, Russo, Shaw, Renard, Rodman, Bronze,
+        /// Paralluelo) vs 10 men, and 5 women staff (Wiegman, Hayes, Bompastor, Slegers...) vs 3 men: no exception;
+        /// the only bit that splits both groups. The player and staff details compare it with FM's IsPersonFemale.
+        internal const int OffFemale = 0x19;
+        internal const byte FemaleBit = 0x10;
+
+        /// The player's contract (0.9.5, verified 2 Dec 2026 on all 99,339 players of the test save, read-only):
+        /// P+0xA8 points to it and it points back to the person at +0x08 (85,346 contracts = exactly the players
+        /// with a club; 0 mismatches; free agents have none). +0x48 = end date as int16 day of year + int16 year
+        /// (the birth date's format; year 1900 = no end date, FM's "N/A": 10,779 players), +0x4C = date joined,
+        /// +0x44 = date signed, +0x20 = weekly wage in the base currency, +0x10 = the contract club's team object.
+        /// For a loanee it is the parent club's contract (Marmoush: Man City until Jun 2029 while at Tottenham,
+        /// whose team P-0x158 leads to), i.e. the date that decides when he can leave for free.
+        /// Matches FM's FullContract.EndDateDescription for Haaland, Foden, Messi, Yamal, Nico Paz, Ahanor,
+        /// Ronaldinho; capa.log "NFHub contract check" compares every detail opened.
+        const int OffContract = 0xA8, ContractLen = 0x58, OffListed = 0x57;
+
+        /// The 8 personality values at rec[at..at+7] (person +0x70, see Personality), one per byte; 0 unless all are 1-20.
+        static ulong PackPersonality(byte[] rec, int at)
+        {
+            ulong v = 0;
+            for (int i = 0; i < 8; i++)
+            {
+                byte b = rec[at + i];
+                if (b < 1 || b > 20) return 0;
+                v |= (ulong)b << (8 * i);
+            }
+            return v;
+        }
+        /// Reads the end date into info; returns the contract club's team object (C+0x10), or 0.
+        static long ReadContract(long p, PlayerInfo info, byte[] buf)
+        {
+            long c = ReadI64(p + OffContract);
+            if (c < 0x10000000 || (c & 7) != 0 || !Read(c, buf, ContractLen)) return 0;
+            if (BitConverter.ToInt64(buf, 8) != p) return 0;   // not this player's contract
+            info.Listed = (byte)(buf[OffListed] & (PlayerInfo.ListedTransfer | PlayerInfo.ListedLoan));
+            long team = BitConverter.ToInt64(buf, 0x10);
+            int d = BitConverter.ToInt16(buf, 0x48), y = BitConverter.ToInt16(buf, 0x4A);
+            if (y == 1900) { info.EndYear = -1; return team; }   // a contract without an end date
+            if (y < 1950 || y > 2100 || d < 1 || d > 366) return team;
+            info.EndYear = y;
+            info.EndDay = d;
+            return team;
+        }
+
+        /// Caches for one index build: club / league objects by pointer, teams already looked at.
+        sealed class PlaceCaches
+        {
+            public readonly Dictionary<long, ClubInfo> Clubs = new();
+            public readonly Dictionary<long, LeagueInfo> Leagues = new();
+            public readonly Dictionary<long, ClubInfo> Teams = new();   // team object -> its club (null: not a team)
+            /// A club's other team that plays in a senior league of its own (Jong Ajax in the Eerste Divisie): its league.
+            public readonly Dictionary<long, LeagueInfo> OwnLeague = new();
+            public Dictionary<long, NationInfo> Nations;
+            public readonly byte[] TeamBuf = new byte[0x58], LeagueBuf = new byte[0x150];
+        }
+
+        /// The club behind the team at P-0x158 (where the player plays: a loanee's loan club), or null.
+        /// ownLeague: when that team isn't the club's first team but plays in a senior league itself (a B side), that league.
+        static ClubInfo ClubOf(long P, PlaceCaches pc, out LeagueInfo ownLeague)
+        {
+            long team = ReadI64(P - 0x158);
+            var club = TeamClub(team, pc);
+            pc.OwnLeague.TryGetValue(team, out ownLeague);
+            return club;
+        }
+
+        /// A team object's club; a first team (type byte 0) also gives its club the league (see LeagueInfo). Another
+        /// team of the club in a senior league (kind 0 or 1: Jong Ajax, Olympiacos B) is remembered in OwnLeague.
+        static ClubInfo TeamClub(long team, PlaceCaches pc)
+        {
+            if (team < 0x10000000 || (team & 7) != 0) return null;
+            if (pc.Teams.TryGetValue(team, out var known)) return known;
+            ClubInfo club = null;
+            var b = pc.TeamBuf;
+            if (Read(team, b, b.Length))
+            {
+                long c = BitConverter.ToInt64(b, 0x30);
+                club = ClubAt(c, pc);
+                if (club != null)
+                {
+                    long l = BitConverter.ToInt64(b, 0x50);
+                    if (b[0x28] == 0)
+                    {
+                        if (club.LeagueRef == null) club.LeagueRef = LeagueAt(l, pc);
+                        club.FirstTeam = team;
+                        club.FirstTeamId = BitConverter.ToInt32(b, 8);
+                    }
+                    else
+                    {
+                        var own = LeagueAt(l, pc);
+                        if (own != null && (own.Type == 0 || own.Type == 1)) pc.OwnLeague[team] = own;
+                    }
+                }
+            }
+            pc.Teams[team] = club;
+            return club;
+        }
+
+        /// The club object at c (cached per pointer), or null when it doesn't look like one.
+        static ClubInfo ClubAt(long c, PlaceCaches pc)
+        {
+            if (c < 0x10000000 || (c & 7) != 0) return null;
+            if (pc.Clubs.TryGetValue(c, out var club)) return club;
+            var b = new byte[0x10];
+            club = null;
+            if (Read(c, b, b.Length))
+            {
+                int id = BitConverter.ToInt32(b, 8);
+                string name = Str(ReadI64(c + 0xC0)), shortName = Str(ReadI64(c + 0xC8));
+                if (id >= 0 && !string.IsNullOrEmpty(name ?? shortName))
+                {
+                    club = new ClubInfo { Id = id, Name = name ?? shortName, Short = shortName ?? name, Vt = BitConverter.ToInt64(b, 0) };
+                    club.Search = FoldText(club.Name + " " + club.Short);
+                    var country = NationAt(ReadI64(c + 0xD8), pc.Nations);
+                    if (country != null) club.Country = country.Id;
+                }
+            }
+            pc.Clubs[c] = club;
+            return club;
+        }
+
+        /// The league object at l (cached per pointer), or null when it doesn't look like one.
+        static LeagueInfo LeagueAt(long l, PlaceCaches pc)
+        {
+            if (l < 0x10000000 || (l & 7) != 0) return null;
+            if (pc.Leagues.TryGetValue(l, out var lg)) return lg;
+            lg = null;
+            var b = pc.LeagueBuf;
+            if (Read(l, b, b.Length))
+            {
+                int id = BitConverter.ToInt32(b, 8);
+                string name = Str(BitConverter.ToInt64(b, 0x40)), sh = Str(BitConverter.ToInt64(b, 0x48)), ab = Str(BitConverter.ToInt64(b, 0x50));
+                if (id >= 0 && !string.IsNullOrEmpty(name ?? sh))
+                {
+                    var nat = NationAt(BitConverter.ToInt64(b, 0x60), pc.Nations);
+                    lg = new LeagueInfo
+                    {
+                        Id = id, Name = name ?? sh, Short = sh ?? name, Abbr = ab ?? "", Nation = nat?.Id ?? -1, Type = b[0xF8],
+                        StartDay = BitConverter.ToInt16(b, 0x148), StartYear = BitConverter.ToInt16(b, 0x14A),
+                    };
+                    lg.Search = FoldText(lg.Name + " " + lg.Short + " " + lg.Abbr);
+                }
+            }
+            pc.Leagues[l] = lg;
+            return lg;
+        }
+
+        /// The nation object at p (cached per pointer for one index build), or null when it doesn't look like one.
+        static NationInfo NationAt(long p, Dictionary<long, NationInfo> cache)
+        {
+            if (p < 0x10000000 || (p & 7) != 0) return null;
+            if (cache.TryGetValue(p, out var n)) return n;
+            var b = new byte[0x10];
+            n = null;
+            if (Read(p, b, b.Length))
+            {
+                int id = BitConverter.ToInt16(b, 8);
+                string name = Str(ReadI64(p + 0x18));
+                if (id >= 0 && !string.IsNullOrEmpty(name))
+                {
+                    string code = Str(ReadI64(p + 0x28)), adj = Str(ReadI64(p + 0x30));
+                    n = new NationInfo { Id = id, Name = name, Code = code ?? "", Adj = string.IsNullOrEmpty(adj) ? name : adj };
+                    n.Search = FoldText(name + " " + n.Adj + " " + n.Code);
+                }
+            }
+            cache[p] = n;
+            return n;
+        }
+        // ------------------------------------------------------------ names
+
+        static string Str(long p)
+        {
+            if (p < 0x10000000) return null;
+            var b = new byte[0x84];
+            if (!Read(p, b, b.Length))
+            {
+                // the fixed window crosses into an unreadable page: read the length, then exactly the text
+                if (!Read(p, b, 4)) return null;
+                int l = BitConverter.ToInt32(b, 0);
+                if (l <= 0 || l > 0x80 || !Read(p, b, 4 + l)) return null;
+            }
+            int len = BitConverter.ToInt32(b, 0);
+            if (len <= 0 || len > 0x80) return null;
+            return Encoding.UTF8.GetString(b, 4, len);
+        }
+
+        /// Every object in the person table's memory region: (stored index, object, type pointer).
+        /// Includes non-players (staff, officials...). Background thread use; empty when no table.
+        public static List<(int idx, long ptr, long type)> AllPersons()
+        {
+            var res = new List<(int, long, long)>(250000);
+            var (lo, hi) = RegionOf(_scanLo);
+            if (lo == 0) return res;
+            var slots = new byte[8 * 4096];
+            var hdr = new byte[0x14];
+            for (long a = lo; a < hi; a += slots.Length)
+            {
+                int n = (int)Math.Min(4096, (hi - a) / 8);
+                if (n <= 0 || !Read(a, slots, n * 8)) break;
+                for (int j = 0; j < n; j++)
+                {
+                    long p = BitConverter.ToInt64(slots, j * 8);
+                    if (p <= 0x10000 || (p & 7) != 0 || !Read(p, hdr, 0x14)) continue;
+                    res.Add((BitConverter.ToInt32(hdr, HdrIndex), p, BitConverter.ToInt64(hdr, HdrType)));
+                }
+            }
+            return res;
+        }
+
+        public static long PlayerType => _typePtr;
+
+        /// "First Last" (or the common name) of any person object, or null.
+        public static string NameOf(long p)
+        {
+            ReadNames(p, out var first, out var last, out _, out var common);
+            string formal = ((first ?? "") + " " + (last ?? "")).Trim();
+            return !string.IsNullOrEmpty(common) ? common : formal.Length > 0 ? formal : null;
+        }
+
+        static void ReadNames(long P, out string first, out string last, out string full, out string common)
+        {
+            first = Str(ReadI64(ReadI64(P + 0x50)));
+            last = Str(ReadI64(ReadI64(P + 0x58)));
+            full = Str(ReadI64(P + 0x40));
+            common = Str(ReadI64(ReadI64(P + 0x60))); // e.g. "Neymar"; null when FM has none
+        }
+
+        /// Lower-case with accents removed, for name search: "Koundé" -> "kounde",
+        /// "Ødegaard" -> "odegaard", "Łukasz" -> "lukasz", "Kadıoğlu" -> "kadioglu".
+        public static string FoldText(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return "";
+            string d;
+            try { d = s.Normalize(NormalizationForm.FormD); } catch { d = s; }
+            var sb = new StringBuilder(d.Length + 4);
+            foreach (var c0 in d)
+            {
+                if (System.Globalization.CharUnicodeInfo.GetUnicodeCategory(c0) == System.Globalization.UnicodeCategory.NonSpacingMark) continue;
+                char c = char.ToLowerInvariant(c0);
+                switch (c)
+                {
+                    // letters with no canonical decomposition
+                    case 'ø': sb.Append('o'); break;      // ø
+                    case 'ł': sb.Append('l'); break;      // ł
+                    case 'đ': sb.Append('d'); break;      // đ
+                    case 'ð': sb.Append('d'); break;      // ð
+                    case 'ı': sb.Append('i'); break;      // ı
+                    case 'ħ': sb.Append('h'); break;      // ħ
+                    case 'ŧ': sb.Append('t'); break;      // ŧ
+                    case 'æ': sb.Append("ae"); break;     // æ
+                    case 'œ': sb.Append("oe"); break;     // œ
+                    case 'ß': sb.Append("ss"); break;     // ß
+                    case 'þ': sb.Append("th"); break;     // þ
+                    default: sb.Append(c); break;
+                }
+            }
+            return sb.ToString();
+        }
+
+        // ------------------------------------------------------------ full index (background)
+
+        /// One published index, tagged with the table generation that built it.
+        sealed class Snap
+        {
+            public int Gen, Version;
+            public PlayerInfo[] All;
+            public Dictionary<int, PlayerInfo> ByIndex, ByUid;
+            public StaffInfo[] Staff;                       // empty when no staff type was recognised
+            public Dictionary<int, StaffInfo> StaffByIndex;
+            public NationInfo[] Nations;                    // by name; Players/Staff = how many of each
+            public Dictionary<int, NationInfo> NationById;
+            public ClubInfo[] Clubs;                        // strongest first
+            public Dictionary<int, ClubInfo> ClubById;
+            public LeagueInfo[] Leagues;                    // the leagues of the clubs' first teams, strongest first
+            public Dictionary<int, LeagueInfo> LeagueById;
+            public DateTime? LatestSeasonStart;             // the latest season start of any league (when the in-game date isn't known)
+            public DateTime BuiltAt;
+        }
+
+        public static LeagueInfo[] Leagues => CurrentSnap()?.Leagues;
+
+        public static LeagueInfo LeagueById(int id)
+        {
+            var s = CurrentSnap();
+            return id >= 0 && s?.LeagueById != null && s.LeagueById.TryGetValue(id, out var l) ? l : null;
+        }
+
+        public static DateTime? LatestSeasonStart => CurrentSnap()?.LatestSeasonStart;
+
+        static volatile Snap _snap;
+        static volatile bool _indexBuilding, _tableLost;
+        static int _indexGen = -1, _indexVersion;
+
+        /// The published index if it belongs to the current, ready table; otherwise null.
+        static Snap CurrentSnap()
+        {
+            var s = _snap;
+            return s != null && !_disabled && s.Gen == Generation && _status == Status.Ready ? s : null;
+        }
+
+        /// Every player in the game database, or null when there is no index for the
+        /// current, ready table (not built yet, re-discovering, or disabled).
+        public static PlayerInfo[] All => CurrentSnap()?.All;
+
+        /// Changes whenever a new index is published (people missing from the old one get another try).
+        public static int IndexVersion => CurrentSnap()?.Version ?? 0;
+
+        public static bool IndexBuilding => _indexBuilding;
+        public static bool Disabled => _disabled;
+
+        public static PlayerInfo ByIndex(int index)
+        {
+            var s = CurrentSnap();
+            return s != null && s.ByIndex.TryGetValue(index, out var p) ? p : null;
+        }
+
+        /// Every staff member in the game database (null like All; empty when staff weren't recognised).
+        public static StaffInfo[] Staff => CurrentSnap()?.Staff;
+
+        public static StaffInfo StaffByIndex(int index)
+        {
+            var s = CurrentSnap();
+            return s?.StaffByIndex != null && s.StaffByIndex.TryGetValue(index, out var p) ? p : null;
+        }
+
+        /// Every nation someone in the database belongs to, by name (null like All).
+        public static NationInfo[] Nations => CurrentSnap()?.Nations;
+
+        public static NationInfo NationById(int id)
+        {
+            var s = CurrentSnap();
+            return id >= 0 && s?.NationById != null && s.NationById.TryGetValue(id, out var n) ? n : null;
+        }
+
+        /// Every club a player in the database is contracted to, strongest first (null like All).
+        public static ClubInfo[] Clubs => CurrentSnap()?.Clubs;
+
+        public static ClubInfo ClubById(int id)
+        {
+            var s = CurrentSnap();
+            return id >= 0 && s?.ClubById != null && s.ClubById.TryGetValue(id, out var c) ? c : null;
+        }
+
+        static void DropIndex()
+        {
+            _snap = null;
+            _indexGen = -1;
+        }
+
+        /// The index thread found the table unreadable (freed after a save change): the main
+        /// thread turns this into Invalidate.
+        public static bool TakeTableLost()
+        {
+            if (!_tableLost) return false;
+            _tableLost = false;
+            return true;
+        }
+
+        /// Transfer / loan listings change while the save plays (AI clubs list players), but the list is read only when
+        /// a save loads: this re-reads just each player's contract status byte (PlayerInfo.Listed), off the main thread,
+        /// in a fraction of a second, without rebuilding the list (0.9.18). ListedStamp counts the finished passes.
+        static volatile bool _listedBusy;
+        static DateTime _listedAt = DateTime.MinValue;
+        static int _listedLogs;
+        public static volatile int ListedStamp;
+        public static void RefreshListedIfOlderThan(double seconds)
+        {
+            var all = All;
+            if (all == null || _disabled || _listedBusy || _indexBuilding) return;
+            if ((DateTime.UtcNow - _listedAt).TotalSeconds < seconds) return;
+            _listedBusy = true;
+            _listedAt = DateTime.UtcNow;
+            new Thread(() =>
+            {
+                var t0 = DateTime.UtcNow;
+                try
+                {
+                    var buf = new byte[ContractLen];
+                    int changed = 0, loan = 0, transfer = 0;
+                    foreach (var p in all)
+                    {
+                        long c = ReadI64(p.Ptr + OffContract);
+                        byte v = 0;
+                        if (c >= 0x10000000 && (c & 7) == 0 && Read(c, buf, ContractLen) && BitConverter.ToInt64(buf, 8) == p.Ptr)
+                            v = (byte)(buf[OffListed] & (PlayerInfo.ListedTransfer | PlayerInfo.ListedLoan));
+                        if (v != p.Listed) { p.Listed = v; changed++; }
+                        if ((v & PlayerInfo.ListedLoan) != 0) loan++;
+                        if ((v & PlayerInfo.ListedTransfer) != 0) transfer++;
+                    }
+                    ListedStamp++;
+                    if (_listedLogs++ < 10 || changed > 0)
+                        Q($"mem: listings read again in {(DateTime.UtcNow - t0).TotalMilliseconds:0} ms: {transfer} transfer listed, {loan} listed for loan, {changed} changed");
+                }
+                catch (Exception e) { Q("mem: listings re-read failed: " + e.Message); }
+                finally { _listedBusy = false; }
+            }) { IsBackground = true, Name = "FM27CAPA-listed", Priority = ThreadPriority.BelowNormal }.Start();
+        }
+
+        /// Minutes after which the player list is read again while the save stays loaded (config RereadListMinutes);
+        /// 0 = only when a save is loaded (or FM moves the table), as the user wants it.
+        public static int RereadMinutes;
+
+        /// Read the list again if it is older than this (and at least RereadMinutes): nothing when RereadMinutes is 0.
+        public static void RefreshIndexIfOlderThan(double seconds)
+        {
+            if (RereadMinutes <= 0) return;
+            seconds = Math.Max(seconds, RereadMinutes * 60.0);
+            var s = _snap;
+            if (s == null || _indexBuilding) return;
+            if ((DateTime.UtcNow - s.BuiltAt).TotalSeconds < seconds) return;
+            _indexGen = -1;
+            EnsureIndex();
+        }
+
+        /// Read every player record once (about a second, off the main thread): every pointer in
+        /// the table's memory region that leads to a player object, whatever its slot. Builds the
+        /// NFHub list and the index / unique id -> object maps used by Lookup.
+        /// Re-runs automatically after the table is re-discovered.
+        public static void EnsureIndex()
+        {
+            if (_disabled || _status != Status.Ready || _indexBuilding || _indexGen == Generation) return;
+            _indexBuilding = true;
+            int gen = Generation;
+            _indexGen = gen;   // one build per generation (plus refreshes), even if it fails
+            long scanLo = _scanLo, type = _typePtr;
+            new Thread(() =>
+            {
+                var t0 = DateTime.UtcNow;
+                try
+                {
+                    var (lo, hi) = RegionOf(scanLo);   // asked again: the region grows when FM adds people
+                    if (lo == 0) { _tableLost = true; Q("mem: person table unreadable - index not published"); return; }
+                    var list = new List<PlayerInfo>(110000);
+                    var byIndex = new Dictionary<int, PlayerInfo>(110000);
+                    var byUid = new Dictionary<int, PlayerInfo>(110000);
+                    var slots = new byte[8 * 4096];
+                    var rec = new byte[RecLen];
+                    var nations = new Dictionary<long, NationInfo>();
+                    var places = new PlaceCaches { Nations = nations };   // clubs, teams, leagues (0.9.6)
+                    var playerClub = new Dictionary<PlayerInfo, ClubInfo>();
+                    var contractClub = new Dictionary<PlayerInfo, ClubInfo>();   // the club holding the contract (a loanee: the parent club)
+                    var contractBuf = new byte[ContractLen];
+                    var ownLeagueOf = new Dictionary<PlayerInfo, LeagueInfo>();   // players of B sides in a senior league of their own
+                    int dups = 0;
+                    // non-player objects that look like staff records, per type: the staff type is the
+                    // one with the most of them (other person kinds - officials, journalists - don't pass)
+                    var staffByType = new Dictionary<long, List<(int idx, int uid, long p, StaffRecord r)>>();
+                    for (long a = lo; a < hi; a += slots.Length)
+                    {
+                        if (gen != Generation) return;
+                        int n = (int)Math.Min(4096, (hi - a) / 8);
+                        if (n <= 0) break;
+                        if (!Read(a, slots, n * 8))
+                        {
+                            if (a == lo) { _tableLost = true; Q("mem: person table unreadable - index not published"); return; }
+                            break;
+                        }
+                        for (int j = 0; j < n; j++)
+                        {
+                            long p = BitConverter.ToInt64(slots, j * 8);
+                            if (p <= 0x10000 || (p & 7) != 0 || !ReadRec(p, rec)) continue;
+                            long otype = BitConverter.ToInt64(rec, OffType);
+                            int idx = BitConverter.ToInt32(rec, OffIndex), uid = BitConverter.ToInt32(rec, OffUid);
+                            if (idx < 0 || uid != BitConverter.ToInt32(rec, OffUid2)) continue;
+                            if (otype != type)
+                            {
+                                var sr = ParseStaff(rec);
+                                if (sr == null || otype == 0) continue;
+                                if (!staffByType.TryGetValue(otype, out var sl)) staffByType[otype] = sl = new List<(int, int, long, StaffRecord)>();
+                                sl.Add((idx, uid, p, sr));
+                                continue;
+                            }
+                            if (byIndex.ContainsKey(idx)) { dups++; continue; }   // the same player listed twice: keep the first
+                            var r = Parse(rec, -1, -1);
+                            if (r == null) continue;
+                            ReadNames(p, out var first, out var last, out var full, out var common);
+                            string formal = ((first ?? "") + " " + (last ?? "")).Trim();
+                            string name = string.IsNullOrEmpty(common) ? formal : common;
+                            var info = new PlayerInfo
+                            {
+                                Index = idx, Uid = uid, Ptr = p, Rec = r,
+                                First = first, Last = last, Full = full, Common = common, Name = name,
+                                Search = FoldText(name + " " + formal + " " + (full ?? "")),
+                                Pers = PackPersonality(rec, Pre + Personality.Offset),   // copied: rec is reused for the next person
+                                Female = (rec[Pre + OffFemale] & FemaleBit) != 0,
+                            };
+                            var nat = NationAt(BitConverter.ToInt64(rec, OffNation), nations);
+                            if (nat != null) { info.Nation = nat.Id; nat.Players++; }
+                            var club = ClubOf(p, places, out var ownLeague);
+                            if (club != null) { playerClub[info] = club; if (ownLeague != null) ownLeagueOf[info] = ownLeague; }
+                            var cclub = TeamClub(ReadContract(p, info, contractBuf), places);   // the contract club's team: first teams give clubs their league
+                            if (cclub != null) contractClub[info] = cclub;
+                            list.Add(info);
+                            byIndex[idx] = info;
+                            if (uid > 0 && !byUid.ContainsKey(uid)) byUid[uid] = info;
+                        }
+                    }
+                    if (list.Count == 0) { _tableLost = true; Q("mem: no players read from the table - index not published"); return; }
+                    if (gen != Generation) return;
+                    var (staff, staffByIdx, staffNote) = BuildStaff(staffByType, gen);
+                    if (gen != Generation) return;
+                    var qb = new byte[1];
+                    foreach (var s in staff)
+                    {
+                        var nat = NationAt(ReadI64(s.Ptr + 0x68), nations);
+                        if (nat != null) { s.Nation = nat.Id; nat.Staff++; }
+                        if (Read(s.Ptr + 0x13C, qb, 1)) s.Qual = (sbyte)qb[0];   // coaching qualification (the rating scale ignores the unqualified)
+                        if (Read(s.Ptr + OffFemale, qb, 1)) s.Female = (qb[0] & FemaleBit) != 0;
+                    }
+                    string scale = staff.Length > 0 ? FM27CAPA.Staff.SetScale(staff) : "";
+                    // one entry per nation id (two objects with one id would be a layout surprise: keep the first)
+                    var natById = new Dictionary<int, NationInfo>();
+                    foreach (var n in nations.Values) if (n != null && !natById.ContainsKey(n.Id)) natById[n.Id] = n;
+                    var natList = natById.Values.OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+                    int noNation = list.Count(x => x.Nation < 0) + staff.Count(x => x.Nation < 0);
+                    // clubs: only objects of the clubs' own type (the type nearly all of them share) count
+                    long clubVt = playerClub.Values.GroupBy(c => c.Vt).OrderByDescending(g => g.Count()).Select(g => g.Key).FirstOrDefault();
+                    var clubById = new Dictionary<int, ClubInfo>();
+                    int otherType = 0, dupClubObjects = 0;
+                    foreach (var (pl, c) in playerClub)
+                    {
+                        if (c.Vt != clubVt) { otherType++; continue; }
+                        if (clubById.TryGetValue(c.Id, out var known))
+                        {
+                            if (!ReferenceEquals(known, c)) dupClubObjects++;   // two objects, one id: keep the first, the player is still that club's
+                            pl.Club = c.Id;
+                            known.Players++;
+                            continue;
+                        }
+                        clubById[c.Id] = c;
+                        pl.Club = c.Id;
+                        c.Players++;
+                    }
+                    foreach (var (pl, c) in contractClub) if (c.Vt == clubVt) pl.ContractClub = clubById.TryGetValue(c.Id, out var kc) ? kc.Id : c.Id;
+                    foreach (var g in list.Where(x => x.Club >= 0).GroupBy(x => x.Club))
+                    {
+                        var gc = clubById[g.Key];
+                        gc.Strength = g.Select(x => (double)x.Rec.CA).OrderByDescending(x => x).Take(11).Average();
+                        gc.Female = g.Count(x => x.Female) * 2 > g.Count();   // a women's club (0.10.8)
+                    }
+                    var clubList = clubById.Values.OrderByDescending(c => c.Strength).ThenBy(c => c.Name).ToArray();
+                    int noClub = list.Count(x => x.Club < 0);
+                    // leagues (0.9.6): each club's first-team league (one object per league id), its clubs strongest first
+                    var leagueById = new Dictionary<int, LeagueInfo>();
+                    foreach (var c in clubList)
+                    {
+                        var lg = c.LeagueRef;
+                        if (lg == null) continue;
+                        if (!leagueById.TryGetValue(lg.Id, out var keptLeague)) leagueById[lg.Id] = keptLeague = lg;
+                        c.League = keptLeague.Id;
+                    }
+                    foreach (var g in clubList.Where(c => c.League >= 0).GroupBy(c => c.League))
+                    {
+                        var lg = leagueById[g.Key];
+                        lg.Clubs = g.Select(c => c.Id).ToArray();   // clubList is strongest first already
+                        lg.Players = g.Sum(c => c.Players);
+                        lg.Strength = g.Average(c => c.Strength);
+                        lg.Female = g.Count(c => c.Female) * 2 > g.Count();
+                    }
+                    // B sides in a senior league of their own (Jong Ajax: Eerste Divisie): their players match that league too
+                    foreach (var (pl, own) in ownLeagueOf)
+                    {
+                        if (pl.Club < 0 || !leagueById.TryGetValue(own.Id, out var kept)) continue;
+                        pl.TeamLeague = kept.Id;
+                        if (clubById.TryGetValue(pl.Club, out var pc0) && pc0.League == kept.Id) continue;
+                        kept.Players++;
+                        kept.OtherTeamPlayers++;
+                    }
+                    var leagueList = leagueById.Values.Where(l => l.Clubs.Length > 0).OrderByDescending(l => l.Strength).ThenBy(l => l.Name).ToArray();
+                    DateTime? latestStart = leagueList.Max(l => l.Start);
+                    // the getters also check Gen, so a publish racing an Invalidate is never shown
+                    _snap = new Snap
+                    {
+                        Gen = gen, Version = Interlocked.Increment(ref _indexVersion), All = list.ToArray(), ByIndex = byIndex, ByUid = byUid,
+                        Staff = staff, StaffByIndex = staffByIdx, Nations = natList, NationById = natById,
+                        Clubs = clubList, ClubById = clubById, BuiltAt = DateTime.UtcNow,
+                        Leagues = leagueList, LeagueById = leagueById, LatestSeasonStart = latestStart,
+                    };
+                    if (scale.Length > 0) Q("mem: staff job ratings - 20 = " + scale);
+                    Q($"mem: gender (person +0x19 bit 0x10): {list.Count(x => x.Female):N0} women and {list.Count(x => !x.Female):N0} men players, " +
+                      $"{staff.Count(x => x.Female):N0} women and {staff.Count(x => !x.Female):N0} men staff; {clubList.Count(c => c.Female):N0} women's clubs, {leagueList.Count(l => l.Female):N0} women's leagues");
+                    Q($"mem: index built - {list.Count} players ({list.Count(x => x.EndYear > 0)} contract end dates, {list.Count(x => x.EndYear < 0)} without one; " +
+                      $"{list.Count(x => x.Pers != 0)} with personality values; {list.Count(x => (x.Listed & PlayerInfo.ListedTransfer) != 0)} transfer listed, " +
+                      $"{list.Count(x => (x.Listed & PlayerInfo.ListedLoan) != 0)} listed for loan), {staff.Length} staff{staffNote}, {natList.Length} nations{(noNation > 0 ? $" ({noNation} people without one)" : "")}, " +
+                      $"{clubList.Length} clubs in {leagueList.Length} leagues ({clubList.Count(c => c.League < 0)} clubs without one, {clubList.Count(c => c.Country >= 0)} with a country; {noClub} players without a club{(otherType > 0 ? $", {otherType} contracts to non-club objects ignored" : "")}{(dupClubObjects > 0 ? $", {dupClubObjects} on a second object of a known club" : "")}) ({(hi - lo) / 8} slots scanned{(dups > 0 ? $", {dups} listed twice" : "")}) in {(DateTime.UtcNow - t0).TotalSeconds:0.0}s");
+                }
+                catch (Exception e) { Q("mem: index failed " + e); }
+                finally { _indexBuilding = false; }
+            }) { IsBackground = true, Name = "FM27CAPA-index", Priority = ThreadPriority.BelowNormal }.Start();
+        }
+
+        /// Staff from the candidates collected during the table pass: the type with the most valid
+        /// staff records whose names resolve (at least 1000 of them), names read for that type only.
+        static (StaffInfo[] list, Dictionary<int, StaffInfo> byIndex, string note) BuildStaff(
+            Dictionary<long, List<(int idx, int uid, long p, StaffRecord r)>> byType, int gen)
+        {
+            var empty = (Array.Empty<StaffInfo>(), new Dictionary<int, StaffInfo>(), "");
+            try
+            {
+                List<(int idx, int uid, long p, StaffRecord r)> best = null;
+                foreach (var kv in byType.OrderByDescending(k => k.Value.Count))
+                {
+                    if (kv.Value.Count < 1000) break;
+                    int named = kv.Value.Take(50).Count(x => NameOf(x.p) != null);
+                    if (named >= 40) { best = kv.Value; break; }
+                }
+                if (best == null) return (empty.Item1, empty.Item2, " (staff type not recognised)");
+                var list = new List<StaffInfo>(best.Count);
+                var map = new Dictionary<int, StaffInfo>(best.Count);
+                foreach (var (idx, uid, p, r) in best)
+                {
+                    if (gen != Generation) return empty;
+                    if (map.ContainsKey(idx)) continue;
+                    ReadNames(p, out var first, out var last, out var full, out var common);
+                    string formal = ((first ?? "") + " " + (last ?? "")).Trim();
+                    string name = string.IsNullOrEmpty(common) ? formal : common;
+                    if (name.Length == 0) continue;
+                    var s = new StaffInfo
+                    {
+                        Index = idx, Uid = uid, Ptr = p, Rec = r, First = first, Last = last, Full = full, Common = common, Name = name,
+                        Search = FoldText(name + " " + formal + " " + (full ?? "")),   // the same as players: full name searchable too
+                    };
+                    list.Add(s);
+                    map[idx] = s;
+                }
+                return (list.ToArray(), map, "");
+            }
+            catch (Exception e) { Q("mem: staff index failed " + e.Message); return empty; }
+        }
+
+        // ------------------------------------------------------------ early start
+
+        static volatile bool _bootstrapping;
+        public static int LastUid { get; private set; } = -1;
+        public static int LastIndex { get; private set; } = -1;
+
+        /// Try to find the table from a player remembered from an earlier session, before
+        /// any player is on screen. A miss (e.g. still in the main menu) quietly goes back to Idle.
+        /// No game Index is known this session, so no index offset is derived (-1).
+        public static void BeginBootstrap(int uid, int index)
+        {
+            if (_disabled || _status != Status.Idle || uid <= 0) return;
+            _bootstrapping = true;
+            _status = Status.Searching;
+            int ep = _epoch;
+            new Thread(() => Discover(uid, -1, null, ep)) { IsBackground = true, Name = "FM27CAPA-boot", Priority = ThreadPriority.BelowNormal }.Start();
+        }
+    }
+}

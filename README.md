@@ -1,0 +1,574 @@
+# FM27 CA/PA
+
+BepInEx 6 (IL2CPP) plugin for Football Manager 27 that shows players' true
+**Current Ability** and **Potential Ability**.
+
+- **Player profile:** CA / PA tiles in the header (next to the ability stars when
+  Jonukas Skin Enhanced is installed).
+- **Click PA** (or press **Ctrl+F6**): projected attributes at PA. This is an estimate,
+  because FM doesn't store future attributes. It also lists hidden attributes. From age 28
+  it projects no growth (see "Growth stops at 28" under NFHub).
+- **Player tables:** where the table has FM's *Ability* and *Potential* columns (e.g. the
+  Player Database), the true CA and PA are shown there, replacing the star estimate, and
+  those headers get a gold CA / PA tag. Other tables (squad, some scouting lists) show
+  "CA / PA" at the right of the Position cell. Config `UseAbilityColumns = false` always
+  uses the Position cell instead.
+- **Sorting:** clicking those Ability (CA) / Potential (PA) headers orders the rows by the
+  true values, in FM's chosen direction. The mod rewrites the list view's row order
+  (`StreamedListView.Indices`), keeping the selected player selected. Only the rows FM lists
+  are sorted. When a search finds more than 10,000 players FM shows just its first 10,000,
+  so use NFHub for a true top list over everyone. Config `SortByTrueValues = false` leaves
+  sorting to FM.
+
+## Install
+
+1. Get the latest release from the [Releases page](https://github.com/Nasseralenezd/NFHub-FM27/releases/latest).
+2. No BepInEx yet? Unzip `BepInEx-6-be791-for-FM27.zip` into the FM27 game folder (next to `fm.exe`).
+3. Unzip `FM27CAPA-<version>.zip` into the game folder too: it puts the mod at `BepInEx\plugins\FM27CAPA\FM27CAPA.dll`.
+4. Start FM (the first start with BepInEx takes a few minutes longer). `README - FM27CAPA.txt` in the zip explains the rest.
+
+Made on FM27 27.1.1 (Steam, Windows). The mod only reads the game; it never changes a save.
+
+**Updates (0.10.9, `src/Updater.cs`).** When FM starts, the mod asks GitHub for this repo's latest release
+(config `[Update] CheckForUpdates`; NFHub's refresh button asks at any time). A newer `FM27CAPA.dll` is downloaded,
+checked (GitHub's SHA-256 digest, size, assembly name) and put in place: Windows lets the loaded DLL be renamed but not
+overwritten, so it becomes `FM27CAPA.dll.old` (deleted at the next start) and the new file takes its name. A note at the
+top right of FM's screen, a gold dot on the NFHUB tab and a line in NFHub say "restart the game to install it".
+A release needs the asset `FM27CAPA.dll` and a tag `v<version>` higher than `Plugin.VERSION`.
+
+## How it reads the values
+
+FM27's UI only exposes CA/PA to the paid In-Game Editor, so the plugin reads them from
+the game's own player records in memory. Reads only, using `ReadProcessMemory` on the
+game's own process, so a bad address can't crash the game. Nothing is ever written.
+
+Layout around a player's person object P (FM27, Nov 2026 build). The person table holds
+P, and the player data sits directly *before* it:
+
+| Offset | Type | Meaning |
+|---|---|---|
+| P−0x138 | 15 × byte | position ratings 1–20 |
+| P−0x129 | 54 × byte | attributes 1–100, displayed = (raw+2)/5 |
+| P−0x024 | int16 | Current Ability |
+| P−0x022 | int16 | Potential Ability |
+| P−0x013 | byte | perceived PA |
+| P+0x008 | int32 | internal index (= the game's `Index`; *not* always the slot in the person table) |
+| P+0x00C, +0x010 | int32 | unique ID (= the game's `UniqueId`) |
+
+Verified live against the game's screens for Donnarumma (168/170), Yarmoliuk (147/165)
+and Olise (185/190).
+
+The person table is on the heap, so it's found once per session by a background scan
+(about 2 s). Slot ≠ index in general: when people are removed FM closes the gaps (later
+entries shift by 1, 2…) and a few entries sit out of order. So after the scan, one pass over
+the table's whole memory region maps every player's index and unique ID to its object
+(objects don't move); lookups use that map. In the Nov 2026 test save this gives 99,339
+players. Since 0.9.11 the pass runs once per loaded save (and again only if FM moves the table); config
+`RereadListMinutes` > 0 brings back a periodic re-read (it used to be every 10 minutes, and on opening NFHub
+with an index older than 5 minutes), for new youth players and attribute changes during the save. If players stop resolving (new save), the plugin
+scans again.
+**Self-check:** the attributes read from memory are compared with the ones the game
+displays on the open profile. If they disagree, the memory reader switches itself off
+("–" everywhere, explained in the log) rather than show wrong numbers. This matters after
+a game patch, which may move these offsets.
+
+## Build and install
+
+```
+bash build.sh                  # needs VS 2022 Build Tools (Roslyn); compiles against the game's .NET 6
+powershell -File install.ps1   # waits for FM to close, then copies into BepInEx\plugins\FM27CAPA
+OUT=obj/test.dll bash build.sh # builds elsewhere: install.ps1 copies whatever is in bin\ when FM closes
+```
+
+Log: `BepInEx\plugins\FM27CAPA\diag\capa.log`. Ctrl+F7 logs the open player's values,
+Ctrl+F8 dumps the UI tree. Config: `BepInEx\config\local.fm27.capa.cfg`.
+
+## NFHub (player and staff search)
+
+A **NFHUB** tab after CLUB in the top bar opens a Genie-Scout-style search over every
+player in the database (true CA/PA, ages from dates of birth in memory, names from memory).
+
+**Look (0.10.0, `src/Theme.cs`).** Config `[Look] HubLook`:
+- **Skin** (default) fits Jonukas Skin Enhanced, Dark Paper:
+  - paper sheets on the desk, cream ink and FM-blue accents, square corners
+  - PLAYERS / STAFF / CLUB and ROWS as the skin's underlined tabs, FILTERS and Done as FM's blue button
+  - active filters as blue felt-tip chips, and six presets next to them on the main screen
+  - 28px rows with a rule under each; CA / PA in the skin's number font with a 3px bar (value out of 200,
+    in the number's colour)
+  - a blue mark on the row opened last, and a colour key under the list
+- **Where the skin parts come from.** NFHub's elements carry FM's own classes, so the active skin paints them:
+  - the paper picture comes from `layout-block-base-container`, the desk from `base-layer-content`
+  - fonts come from `body-md`, `body-md-strong` (FM's table name cells), `table-header-xs` (its column headers) and `thematic-md`
+  - flat paper and desk colours sit underneath in case a skin paints nothing
+- **CA / PA colours (0.10.1)** are NFHub's tiers, the same as the CA / PA badge on FM's player profile: gold 170+,
+  green 150+, light green 130+, yellow 110+, orange 90+, red under 90. 0.10.0 used the user's FM attribute
+  colours (CA/PA ÷ 10) and they read badly on the paper: 150-159 in dark red (#920000, about 1.3 : 1 on the paper)
+  and a red PA column. `[Look] CaPaColours = Attributes` brings them back. The 0.10.0 key `HubAbilityColours`
+  is removed from the config file at start; if it is still there, it does nothing.
+- **Attribute colours.** Attribute numbers (player and staff detail, staff job ratings) use the user's FM
+  attribute colours, read at start from the colour profile of Jonukas Skin Enhanced
+  (`BepInEx\heft-plugin\farben\<.aktiv>.txt`): 16+ red, 15 dark red, 10+ yellow, 7+ white, lower grey. A colour
+  under 3 : 1 against the paper is mixed with the skin's cream until it reads (15 becomes brick red #BC625D);
+  the log's "NFHub look" line names what was lifted. The detail pitch uses the profile's position colours.
+- **Symbols.** The skin's fonts (Figtree / Barlow) have no ≤ ≥ ✕ → ≈ ▸ ▾ ▼ ▲, and FM draws nothing for a
+  missing glyph (0.10.0 showed "Age ≤ 21" as "Age 21"). In Skin, `Th.G` swaps them: ≤ "up to", "Contract ends
+  within", ✕ ×, → ›, ≈ ~, the tree's ▸ / ▾ as + / −. The column headers' sort arrow is a label of its own in
+  the body font: ↓ / ↑. Classic keeps the old symbols (FM's own font has them).
+- **Page buttons (0.10.6).** The ‹ › glyphs sat small, low and left of centre in 34 × 30 boxes, taller than the
+  bar's other buttons. In Skin they are squares as tall as **× Close** (read once laid out; 24px until then) with
+  the chevron of FM's own Back / Forward buttons (`ui-concepts-chevron-left_small` / `-right_small`, 16px) in the
+  ink, centred. If FM's sheet does not paint that icon, the glyph comes back, centred. The log says which, once:
+  "NFHub page arrows: FM's chevron icons, 24px squares (× Close is 24px tall)". Classic keeps the old buttons.
+- **Scroll bars (0.10.2).** In 0.10.1 NFHub's bars were Unity's light grey defaults. In Skin, the parts of NFHub's 7
+  scroll views get the classes of the same parts of FM's own SIScrollView (`siscrollview--vertical-scroller`,
+  `--slider`, `--tracker`, `--dragger`, the repeat buttons...), so FM's style sheet can draw them as FM's own: a 7px
+  track, a 4px thumb, no arrow buttons (seen in FM's UI dumps).
+  - The first time a bar is shown, `Th.ScrollTick` checks it. If FM's sheet did not draw it (wider than 9px, arrow
+    buttons, or no thumb to see), NFHub takes those classes off again and draws the same look itself (`Th.Flat`).
+  - The log says which: "NFHub scroll bars: drawn by FM's style sheet" or "drawn by NFHub (...)".
+  - Classic keeps Unity's default bars.
+- **Light paper (0.10.3).** Jonukas' light looks (Paper, Paper Enhanced) paint NFHub's sheets light, and 0.10.2's
+  cream ink could not be read there. Once FM's screen is up (the first add-on colour, or NFHub's first open),
+  `Th.SensePaper` reads the colour the skin gives FM's own text (`global-text-primary` / `-secondary`, 70-160 labels
+  on FM's screens). Dark text on most of them = light paper:
+  - ink: FM's own text colours (Paper Enhanced: #292720, #504B3F), dark lines and faint dark fills in place of cream
+  - FM's blue (#0D69A5) for links, the sort arrow and the FILTERS / Done buttons (white text); a light blue felt-tip
+    for chips and the NFHub mark
+  - CA / PA tiers in darker shades: 170+ #9E6400, 150+ #1B8746, 130+ #4E820C, 110+ #7D7700, 90+ #C2500F, under 90
+    #B8322A; the default attribute colours as 16+ #E00000, 15 #920000, 10+ #85700F, 7+ the ink, lower #6E6A62
+    (other profiles: greys to the ink or the soft grey, colours darker until 3.3 : 1). Each is 3 : 1 or more on the
+    paper (#E3DFD7), the header strips and the marked row, and far apart from the others (worked out by script).
+  - fewer than 12 labels to look at: the look named in Jonukas' own log (`BepInEx\jonukas-enhanced-diagnose.log`,
+    "START  Skin: ..."), else dark. `[Look] SkinPalette = Dark / Light` forces one (default `Auto`).
+  - the log says what it chose, once: "Paper: light (FM's text is dark on N of M labels; Jonukas look: ...)", and
+    when NFHub (Skin) first opens "NFHub palette: light paper (...)".
+  - Dark Paper is value for value as in 0.10.2.
+- **The add-ons on FM's own screens follow the paper too (0.10.4)**, in every NFHub look (the user asked: "Yes,
+  follow it"). On dark paper they keep their 0.9.22 colours, value for value. On light paper `Th.Fm` / `Th.FmTier` /
+  `Th.FmAttr` give them the same darker colours as NFHub's light palette:
+  - CA / PA badge on the player profile: tier colours in the darker shades, faint dark tiles, FM's soft ink for
+    the captions; the NFHUB buttons (player and staff profile) in a darker gold (#9E6400)
+  - role numbers in FM's role table (dark gold, youth grey #6E6A62), NFHub's blue role list on FM's card in FM's
+    blue (#0D69A5), CA / PA in FM's tables, the staff job numbers
+  - pitch numbers: the bright dots keep their colours, the ring around the selected / best one turns dark; the
+    player card's own pitch becomes a light pitch (#D3CEC2) with dark lines
+  - the projected-attributes card: the skin's lighter paper (#EFEEEB) with dark text
+  - the line under the NFHUB tab in the top bar goes by the bar itself (FM's CLUB tab text): dark text = a darker gold.
+- **Classic** is the look of 0.9.22, value for value.
+- **When it applies.** The look is chosen when FM starts (NFHub builds its screen once). The **Look** button in the
+  top bar switches the setting for the next start. A copy of 0.9.22 (code and DLL) is in `classic\`.
+- **Log.** A moment after the first open, the log has a "NFHub look check" line: how many sheets the skin
+  painted, whether it painted the desk, and which fonts the labels got.
+
+- **Top bar:** PLAYERS / STAFF / CLUB, a name box (accents ignored), **FILTERS**, the match count and
+  paging. Active filters show under it as chips; ✕ on a chip removes that filter, and "Clear
+  all" removes every one. **CLUB** (0.9.12, `src/HubClub.cs`) lists the players of the club you
+  manage (found from your team, the same answer the role ratings use): everyone who plays there,
+  players loaned in included, plus the club's own players out on loan (their contract club, read
+  from the contract at P+0xA8). It has filters and a sort of its own; its nationality tree offers
+  nations only, and "Free agents only" is hidden there. A preset you click stays gold while the
+  filters are still the ones it set.
+- **Status line:** how many players (or staff) are in the database, and the in-game date NFHub uses for ages,
+  growth up to 28, contract dates and staff job re-asks (`GameDate.Today`). The date is FM's own top-bar date when
+  NFHub can read it, shown as it is ("in-game date 22 Aug 2026", since 0.10.5); until then an estimate from players'
+  ages and dates of birth, shown with ≈ (~ in Skin). 0.10.4 and before showed ≈ for both.
+- **The big filter screen** (FILTERS) opens over the list, which keeps updating behind it. Its
+  **FIND** box narrows the whole screen as you type: "pace" finds the attribute, "fra" finds
+  France, "dc" the centre-back chip, "wonder" the preset. Esc or Done closes it. It has four columns:
+  - **Basics:** age, CA and PA ranges; growth (PA−CA) minimum (players 28+ count as 0); preferred
+    foot (left, right, or either = both feet 15+, as the player detail says); **FM underrates** (true
+    PA minus the PA FM's scouts believe, at least N; players under 28 only); presets (Wonderkids =
+    age ≤ 21 and true PA 160+, Hidden gems, Best now, FM underrates, Two-footed, Contract ending,
+    Transfer listed, Loan listed, Pro youngsters, Reliable, Reset); since 0.9.6 also **Free agents only**
+    and **Contract ends within** (CLUB · CONTRACT); since 0.9.22 **PERSONALITY** (below). The
+    column scrolls when the screen is short.
+  - **Positions:** a pitch of the 15 positions; a player matches if he can play any picked one.
+    The rating needed is selectable: natural 18+, accomplished 15+ or any 10+.
+  - **Nationality · League · Club** (0.9.6, one tree; it replaced the nation and club lists). At
+    every level the name filters and the ▸ arrow opens the next level:
+    - a nation's name = players of that nationality (most players first, with the count); its ▸ =
+      the leagues its country plays in this save, strongest first (England: Premier League, EFL
+      Championship, EFL League One in the test save);
+    - a league's name = every player at its clubs; its ▸ = its clubs, strongest first;
+    - a club's name = that club.
+
+    Picks combine like this: nations AND (any picked league OR any picked club). FIND narrows the
+    tree to the matching nations, leagues and clubs (60 strongest clubs that match). Staff: nations
+    only. "Leagues this save plays" = this season's start within 400 days before / 200 after the
+    in-game date (208 of 935 leagues in the test save); the others keep 1900 or the database's old
+    dates. Clubs outside those leagues are found with FIND. The data is read from memory for all
+    clubs at once; the layout is under LeagueInfo in `MemIndex.cs` (team +0x28 type, +0x30 club,
+    +0x50 league; league names +0x40/+0x48/+0x50, country +0x60, season start +0x148; club country
+    +0xD8).
+  - **Attributes:** up to 6 minimums on FM's 1–20 scale, added from a catalogue of all 54
+    attributes, grouped Technical / Mental / Physical / Goalkeeping / Hidden / Feet, plus (0.9.22) the 8
+    hidden personality values as group **Personality** (Adaptability, Ambition, Loyalty, Pressure,
+    Professionalism, Sportsmanship, Temperament, Controversy; already 1–20 in memory, no conversion).
+    Injury Proneness, Dirtiness and Controversy are maximums, since lower is better. A player whose
+    personality values couldn't be read fails a personality slot.
+- **MEN / WOMEN / ALL (0.10.8**; the user: "search only male or female not both in same"). Tabs after PLAYERS /
+  STAFF / CLUB, one choice for the player and staff searches, Men by default, kept in config `HubGender`. Hidden in
+  CLUB (one club: all of one kind). The gender is bit 0x10 of the byte at person +0x19 (`MemReader.OffFemale`),
+  found 8 Dec 2026 read-only on a live game: set for 9 of 9 women players and 5 of 5 women staff, clear for 10 men
+  players and 3 men staff, the only bit splitting both. The filters' league / club tree follows it: a club is a
+  women's club when most of its players are women (Barcelona's women's team is a club of its own in FM), a league
+  when most of its clubs are. The list read logs "mem: gender ...: N women and M men players, ..."; every player /
+  staff detail compares the bit with FM's `IsPersonFemale` ("NFHub gender check: k of n agree with FM").
+- Sort by clicking NAME, AGE, CA, PA, FM PA, +/- (PA−CA) or CONTRACT (first click: soonest first;
+  free agents and contracts without an end date always last).
+- **POSITION, CLUB, NATION, VALUE sort too (0.10.7**; the user: "i cant sort those fix"). Ties go by CA, best first.
+  - POSITION: by the position the cell shows first (the best rating), goalkeepers first, then DR DC DL, wing-backs,
+    DM, midfield, attacking midfield, ST last. CLUB and NATION: A–Z by the name shown (free agents / no nation last).
+    All three come from memory: the whole list sorts at once.
+  - VALUE (highest first): FM's value is not in memory, so NFHub asks FM for the value of every player in the list,
+    100 at a time (src/HubValues.cs, the board check's way: callbacks only record, requests released from the tick,
+    3 s timeout, one retry), then sorts once all are in. The status line counts it ("asking FM for values 40 / 62").
+    Values are kept per player until the in-game date moves (the rows' own answers too). A list longer than 2,000
+    asks about its 2,000 highest-PA players; they come first by value, the rest after them by CA ("by value: the
+    2,000 highest PA first"). The order is FM's view: "No information from agent" players go last. The log says
+    once per sort: "NFHub value sort: N players, K with a value from FM, ... asked in S s".
+  - Staff mode: NATION sorts; JOB and CLUB come from FM row by row and BEST AT is not a sort, so those clicks do nothing.
+- **Rows per page** (0.9.5): ROWS 20 / 50 / 100 / 200 in the top bar (config `HubRowsPerPage`,
+  default 100). The rows sit in a scroll view (mouse wheel: 3 rows a step). FM is asked about a row's
+  club and value (staff: job and club) only once the row is on screen or near it, so a long page
+  costs FM no more requests than a short one. Changing the size keeps the first result shown on the
+  page shown. The staff board check looks at the whole page plus 60 (at least 160). capa.log
+  "NFHub list: viewport …" (0.9.6, first few times) shows the list's size on screen and which rows asked FM.
+- **Listed for loan** (0.9.18, players and CLUB): a toggle in CLUB · CONTRACT and the preset **Loan listed**
+  (best first) show only players their club has listed for loan. From memory: contract (P+0xA8) byte +0x57 holds
+  FM's listing flags, 1 = transfer listed, 2 = listed for loan (both can be set; FM shows them as
+  TransferStatusDetails / LoanStatusDetails). Checked 5 Dec 2026 against 200 player-search results and the
+  Napoli squad (FM's "Listed" / "Not set"). For a loanee the flag is the parent club's. The list itself is read
+  when a save loads, but this byte alone is read again (about 0.2 s, off the main thread) when NFHub opens and
+  when the filter is switched on, at most once a minute (15 s for the toggle): capa.log "mem: listings read
+  again". The player detail shows FM's own LOAN STATUS ("Listed") and logs "NFHub loan-list check: N of M agree".
+- **Transfer listed** (0.9.22, players and CLUB): the same flag byte, bit 1 - a toggle next to Listed for loan in
+  CLUB · CONTRACT and the preset **Transfer listed** (best first). Both toggles on = listed both ways. Free
+  agents only switches both off. Re-read with the loan flag (capa.log "mem: listings read again … N transfer
+  listed, M listed for loan"; "mem: index built" counts both too). The player detail shows FM's own TRANSFER
+  STATUS (TransferStatusDetails.TransferStatusDescription.Text; the Napoli squad answered "Not set" for all 33
+  on 5 Dec 2026) and logs "NFHub transfer-list check: N of M agree".
+- **Personality** (0.9.22, players and CLUB): FILTERS → Basics → PERSONALITY, label chips in three groups
+  (Driven · professional: Model Citizen, Model Professional, Professional, Perfectionist, Resolute, Driven,
+  Determined, Iron Willed, Resilient; Leaders: Born Leader, Charismatic Leader, Leader; Others: the Fairly …
+  labels, Spirited, Light-Hearted, Jovial, Very Ambitious, Ambitious, Very Loyal, Loyal, Honest, Sporting,
+  Balanced). Pick one or more; a player matches if NFHub's label for him is one of them. The label is
+  Personality.Label (the rule set the player detail uses) on the 8 values stored with each player when the list
+  is built (person +0x70..+0x77 inside the record already read, no extra reads; PlayerInfo.Pers, 0 = not all
+  1–20), Determination and Leadership from the record and the age (needs the in-game date; the age-23 rules
+  count everyone as adult until it is known). The values are the ones at save load (the detail reads them
+  fresh). Newgen-only labels (Slack, Casual, Temperamental, Mercenary, Fickle, Unambitious, Unsporting,
+  Realist, Easily Discouraged, Low Determination, Spineless, Low Self-Belief) are left out: FM's
+  "Regenerated" isn't found in memory, and the unique id doesn't tell (Napoli's database players and U18s
+  have ids of 2,000,000,000+ with Regenerated = false, 5 Dec 2026), so every player is labelled with
+  the database players' rules. Check: list rows ask FM for its own "Personality" (first 400 players
+  where FM knows it, e.g. your own squad in the CLUB tab) and capa.log "NFHub label check (list): N of M
+  agree" plus each mismatch with the values. Preset **Pro youngsters**: age ≤ 23, PA 140+, any label of the
+  Driven · professional group, best PA first.
+- **Reliable** preset (0.9.22): Consistency 15+, Important Matches 15+, Injury Proneness ≤ 8, CA 120+, best
+  first - the hidden attributes in ATTRIBUTES (group Hidden), set in one click.
+- **Contract** (0.9.5, players): CONTRACT column (month and year, amber within 12 months of the
+  in-game date, "–" for free agents and contracts without an end date) and, in the filter screen's
+  Basics column (CLUB · CONTRACT), **Contract ends within** any / 6 months / 1 year / 18 months / 2 years of
+  the in-game date (free agents and contracts without an end date are left out; it waits for the
+  in-game date like the age filter). Preset **Contract ending**: within 1 year, CA 120+, best first.
+  From memory, for all players at once:
+  - P+0xA8 points to the player's contract, which points back to him at +0x08. In the test save
+    85,346 contracts = exactly the players with a club, 0 mismatches; free agents have none.
+  - +0x48 = end date, int16 day of year + int16 year (the birth date's format); year 1900 = no end
+    date (FM's "N/A", 10,779 players). +0x4C = date joined, +0x44 = date signed, +0x20 = weekly wage
+    in the base currency, +0x10 = the contract club's team object.
+  - For a loanee it is the parent club's contract (Marmoush: Man City until Jun 2029 while on loan
+    at Tottenham, which the CLUB column shows): the date that decides when he can leave for free.
+    9,114 players in the test save are on loan.
+  - Matches FM's `FullContract.EndDateDescription` for Haaland, Foden, Messi, Yamal, Nico Paz,
+    Ahanor and Ronaldinho. capa.log "NFHub contract check: N of M agree" compares every detail opened
+    (FM's date in the user's own format; "N/A" = no end date).
+  - Staff contracts are not read.
+- **FM PA** (0.9.4, players): FM's own potential estimate (the perceived PA byte, P−0x13), dim
+  next to the true PA. FM's wonderkid lists and scouts go by this. In the 0.9.4 test save FM rates
+  many youngsters far above their true PA (Lewis-Skelly 200 vs 172, Marc Bernal 200 vs 161), so
+  they rank lower in NFHub than in FM, or drop out of the Wonderkids preset (true PA 160+): 134
+  players aged 21 or under have FM PA 180+ but true PA under 160. That is deliberate: they won't
+  become wonderkids. To see FM's own view, sort by FM PA with no PA filter. Negative-range PAs
+  from the database are already fixed per save; the index has every player object (99,339 of
+  99,339 parsed).
+- **Growth stops at 28** (0.9.4, players; `Model.GrowthEndAge`). FM's perceived PA equals the
+  current ability for 99.9% of players aged 28+ in the test save (19.7% at 27, about 10% at 24):
+  FM itself expects no more growth from 28. So for a player of 28 or more NFHub shows "–" in +/-,
+  "none" in the growth tile and no arrows (in the detail and in the Click PA popup). The growth
+  filter and sort count him as 0, and "FM underrates" leaves him out, because there FM's
+  estimate is just his CA and true PA minus it would only repeat PA − CA. Example: Ronaldinho at
+  46 (CA 71, PA 190) showed +119 and arrows to 19 before. Before the in-game date is known no age
+  applies. Staff growth is unchanged: staff ability grows with experience at any age.
+- Nationality comes from memory (see below), for the whole database. Club and value are asked from FM itself for the visible rows only, using a
+  person reference built from `DatabaseReferenceField = 0x01000000 + Index` (enabled only
+  after the rule held for real players, then name-checked once per loaded save).
+- Esc, the Close button, the NFHUB tab or clicking any FM screen closes it.
+- **Typing doesn't trigger FM's shortcuts** (0.9.3; before, "H" in the name box opened FMPedia).
+  NFHub blocks what FM's own edit boxes block (native disassembly):
+  - FM's boxes call `InputManager.OnExclusiveInputBegin/End` (`BindableEditBox.OnEditStarted` /
+    `OnEditEnded`). In `GameInputManager` that blocks or unblocks the action maps in
+    `m_actionMapsToDisableOnExclusiveInput`: "GameWorld", where FMPedia and the page shortcuts live,
+    and "Navigation". FM does this under one shared key and flag.
+  - NFHub must not share that switch, because its End would clear an FM box's block, and FM's End
+    would clear NFHub's. So while NFHub's name box or the filter screen's FIND box has the focus, NFHub
+    calls `InputManager.BlockActionMap` for the same maps under its own `InputRequestKey`. It calls
+    `UnblockActionMap` when the box loses the focus or NFHub closes.
+  - FM keeps a set of keys per action, so an action stays disabled while any key blocks it.
+  - The flag is refreshed first thing every frame, in its own try.
+  - FM's input dispatcher (`FMNavigationManager.InvokeInputExecutedDelegate`) also checks
+    `FMNavigationManager.IsEditingText()`. That looks at FM's focus subsystem, which doesn't see
+    NFHub's overlay, so a Harmony postfix makes it true while an NFHub box has the focus.
+  - capa.log says "NFHub typing: FM shortcuts paused" the first few times.
+- **Player detail:** click a result row. It shows:
+  - the player's name. Clicking it always copies the name. It also opens the profile in FM
+    (config `OpenProfileFromHub`) when all of these hold:
+    - FM's name for the reference is exactly this player;
+    - FM's report type is Player;
+    - FM is not in a match or fantasy draft.
+
+    The open makes the same `ManualSingleton<PanelManager>.Instance.Open(m_playerPanelRef,
+    m_playerParamName, <fresh person value>, null, null, RebindMethod.None)` request FM's own
+    person-click handler makes. It does not go through the link click.
+  - a compact header (0.9.1: as tall as the pitch), left to right:
+    - **the photo** from your facepack (see below), or the initials when there is none;
+    - the name, age, birth date and preferred foot, the best positions (15+), then one grid
+      with club (FM's short name, e.g. "Man City"), nation and value, then FM's facts about the player:
+      height, squad number, personality, media handling, caps / goals, morale, contract end,
+      wage, condition. A fact shows only once FM answers it. Each is a plain person property that
+      needs no screen context. `FullContract` is a reference (FM.UI.ContractReference), so its
+      parts are asked as child paths the way FM's own player header does:
+      `FullContract.EndDateDescription` ("6/30/2030" or "N/A") and `FullContract.Wage.DisplayValue`
+      (FM's own wage text in your currency, e.g. "$17.51M p/a"). Height shows cm and feet/inches.
+      capa.log logs the first answers of each ("NFHub fact").
+    - **the positions on a pitch** (attack at the top): a numbered dot for every rating of
+      10+, coloured like FM (18+ green), the best one ringed;
+    - CA, PA, growth ("none" from 28) and FM's stored perceived PA in a column.
+  - **Role ratings** (0.9.7; numbers and other clubs' players fixed in 0.9.8, numbers for every player in 0.9.9): FM's own table of the roles of a position, IN POSSESSION and OUT OF
+    POSSESSION, best first, with FM's stars and FM's own number (20 = 5 stars, 19 = 4.5 ... 11 = 0.5; 1-10 youth scale). Click a dot on the pitch to
+    switch position (gold ring; the best position first). Config `HubRoleRatings = false` turns it off.
+    - FM keeps no role ratings with the player (three memory scans, matching FM's Key / Preferable sets,
+      found no weight table); its native code answers `PositionalAbilitiesRoleTable` on request: a list of
+      roleabilityrow (TacticsRoleName, CurrentAbilityStars, StarRatingString).
+    - CurrentAbilityStars is a star range (MinValue, MaxValue), drawn by FM's own rule
+      (FMStarRatingTemp.TryDisplayWidget): below 0 = unknown ("?"); above 10 = normal gold stars, minus 10;
+      otherwise the youth scale (grey in NFHub); the rest counts half stars (17 = 7 half stars = 3.5).
+    - That property needs four context values (PersonReference.GetContextsInternal): `human` (FM's root has
+      it), `PositionMask`, `InPossession` and `team`. They sit on an empty scope node ABOVE the person
+      (`Game.RequestWithContext`), as on FM's own panel. Under the person (RequestBuilder.AddContext, 0.9.7)
+      the name "team" is the person's own property Team (names ignore case): FM replaced the manager's team by
+      the player's club a frame later and sent the table again, every role "No Rating" - invisible for own
+      players. JobString, MoraleString and SquadNumber need `team` too, which is why they never answered.
+    - `team` = the manager's `Team`, as in FM's role panel (`team:human.Team`); any contract reference
+      carries his person index (pair 0x50625059). `ManagedClubTeam` is used if `Team` doesn't answer.
+    - **Empty lists are FM's own answer** (native gate 0x3137B50, checked live on Palmer): FM rates roles only when your
+      club knows the player about 71% or better (own players, good reports, world reputation 8000+ unless he is
+      an ex-player of your club) and only at positions of about 12+. Roughly 416 of 99,339 players in this save.
+    - **FM's own role panel** on the profile shows the same number at the end of each row (0.9.9, `src/RoleNumbers.cs`): read
+      from the row's star widget (`FMStarRatingTemp.m_unmappedMinValue` / `m_unmappedMaxValue`). Config
+      `RoleNumbersInProfile = false` turns it off. Where FM shows no roles (Palmer), NFHub's blue list stands in that empty
+      space instead (0.9.10, `src/HubProfile.cs`; needs `ShowProfileBadge`): the position selected on FM's pitch, with two
+      tabs of its own. capa.log: "profile roles".
+      Since 0.9.13 the dots of that pitch carry the player's position numbers (1-20, NFHub's colours, ringed when
+      selected; `src/HubPitch.cs`, capa.log "position numbers"); `PositionNumbersInProfile = false` turns that off. Since 0.9.15 the "Positional
+      Ability" tile of FM's player card (the pop-up over squad / tactics lists) gets a small numbered NFHub pitch over
+      its 60x42 px mini pitch (`src/HubTipPitch.cs`, capa.log "player card"). Since 0.9.17 the other
+      positions-suitability pitches (the Training screen's player header) get numbers sized to their 17 px slots
+      (`Hub.SuitabilityTick`, capa.log "position numbers on FM's data_display-positions-suitability").
+    - **Staff profile** (0.9.19/0.9.20, `src/StaffProfile.cs`, Panel `NonPlayerReport`): each row of FM's "Preferred
+      Jobs" table (StreamedTable `roles-managerial / -coaching / -scouting / -medical`) gets NFHub's 1-20 rating for that
+      job at its right end (the same ratings as NFHub's staff detail). FM's circle in the row is the person's job
+      *preference*, not ability: `StaffRoles.*StaffRoles[].PropertyValue` 1-20 (1 = won't consider it), drawn as
+      (value - 1) / 18 of the circle (checked through MCPFM for Landucci: Assistant Coach 20, Coach 15, Goalkeeping
+      Coach 8, the rest 1). 0.9.19 showed that preference as a number; 0.9.20 shows ability and only logs the wish
+      (capa.log "staff job rating"). The person comes from the card's own binding root (child `Person`), not from a
+      ComponentElement named "ComponentElement" as on the player card (0.9.19 found nobody). The global binding root is
+      named "." and has a parent of its own, so the climb stops below it by name (0.9.21; 0.9.20 searched from the global
+      root and found Landucci only because his name matched the header). `RoleNumbersInProfile = false` turns the numbers
+      off.
+    - **NFHUB button** (0.9.19, needs `ShowHub`): on the player profile left of the CA tile ("OPEN IN NFHUB ›"), on the
+      staff profile left of FM's Actions button. It opens NFHub straight on that person's detail (players or STAFF mode);
+      someone not in NFHub's index is searched by name instead. capa.log "NFHub button".
+    - **Numbers for every player** (0.9.9, `src/RoleModel.cs`, `RoleData.cs`, `RoleLive.cs`): where FM gives none, NFHub
+      works them out with FM's own formula and shows them in **blue**. FM's own answer always wins.
+      - Fit = attributes by role (key 16, preferable 4, unwanted 3 as 100 minus the attribute), cut by the position
+        rating; role ability = CA x fit / the player's best fit (FM stores it: P-0x15 in, P-0x14 out of possession);
+        score = x 220, a few hidden attributes, recent form (16 match ratings behind P-0x180 +0x88); number = score
+        against the manager's club: reference = 96% of [[club+0x100]+0xC4] (65 clubs use another value,
+        [[club+0x108]+0x1C8], for players who aren't foreign there: first or other nationality = club +0xD8 or +0xE8), at most 35000 (score/reference in % ->
+        11-20). Out of possession is also scaled by position familiarity and blended towards the best position.
+      - Checked: 146 of 146 scores and 126 of 126 numbers of the rows FM had cached for ten players (with FM's judge, a
+        staff member whose eye for ability is part of FM's number; NFHub leaves the judge out, so a number can differ
+        from FM's by 1), and FM's stored best fits for 99.5% of all 99,339 players.
+      - Only on the FM build it was worked out on (game_plugin.dll image size 407,478,272); after an FM patch NFHub shows
+        no numbers of its own until it is checked again. The tables are also compared with FM's stored fits (below 97%:
+        off), and every list FM does rate is compared with NFHub's numbers. capa.log: "NFHub role model", "NFHub role check".
+      - Not covered: the youth scale 1-10 (only FM's own young players, whom FM rates itself), potential numbers, FM's
+        play-style term after day 300 of a season. Most players are 11-13 at a top club: the number is relative to it.
+        Two in-possession and ten out-of-possession role names are guesses until FM shows its own.
+      - Research data and scripts: `research/roles/`.
+    - The stars are FM's: compared with your team, and as far as your scouts know the player.
+      capa.log: "NFHub roles: ..." and "NFHub role row: ..." for the first few.
+  - every attribute with its estimated value at PA (no arrows from 28), plus hidden attributes and the eight
+    personality attributes
+  - **Personality and media handling for everyone** (0.9.3). FM shows "Scouting Required" for
+    unscouted players. NFHub works both labels out from the hidden personality attributes and shows
+    them in **blue**. Where FM knows the label, FM's own label is shown in white instead, and capa.log
+    compares the two ("NFHub label check: N of M agree"; disagreements are logged with the values).
+    - Memory (read-only, live save): person **+0x70..+0x77** = Adaptability, Ambition, Loyalty,
+      Pressure, Professionalism, Sportsmanship, Temperament, Controversy, each 1–20, for players and
+      staff alike. Checks:
+      - all 20,000 players sampled are 1–20 there;
+      - staff +0x70 equals the Adaptability FM shows (every manager checked);
+      - known players fit: Balotelli Controversy 20, Ronaldo Professionalism 20, Ferguson Loyalty 20
+        and Temperament 7. Alphabetical order would give Balotelli Controversy 6, so it is ruled out.
+    - Rules (`Personality.cs`): the community rule set traced back to the SI forum guide and its
+      spreadsheet, checked against FM19–FM23 data (fmscout, steamah, kerlon, FMSLife, sortitoutsi,
+      efem). First match wins, Balanced is the fallback.
+      - Labels only newgens get (Temperamental, Slack, Mercenary...) are skipped unless FM's
+        `Regenerated` says newgen.
+      - Model Professional and the leader labels need age 23+.
+      - "Devoted" (favourite club) shows as Very Loyal.
+      - Media handling has a primary style (Outspoken, Evasive, Level-headed, Media-friendly) plus
+        modifiers (Short-tempered, Volatile, Unflappable, Reserved, Confrontational).
+      - Checked against FM's labels: Foden "Fairly Ambitious" / "Level-headed" and Donnarumma
+        "Fairly Determined".
+
+  "‹ Back to results" or Esc returns to the list. Club, value and the facts are shown only when
+  FM's name for the reference matches the memory record. Otherwise they are hidden and
+  person references are switched off.
+- **Photos** come straight from the facepack files on disk, never through FM's image
+  bindings. The file is `<unique id>.png`, where the unique id is the one in memory
+  (person +0x0C). The DF11 megapack and similar packs name every file that way, and their
+  config.xml maps it to `graphics/pictures/person/<id>/portrait`.
+  **0.10.8 (src/Facepack.cs; the user's friend has another pack):** any pack FM can show is found. A background
+  search from the game's start goes up to 6 folders deep under `Documents\Football Manager 27\graphics` (also the
+  plain `%USERPROFILE%\Documents` and OneDrive's Documents when Windows' Documents is elsewhere). A folder whose
+  config.xml maps person pictures is a pack (its own folders aren't searched further). Its map is read: a file
+  named other than `<id>` (DF11 has 60 such of 264,000; some packs use names or subfolders) is found through the
+  map. A folder named like a face folder (faces, portraits, cutout...) without a config.xml counts too, files named
+  by id. PNG or JPG. The log says "facepack: N pack(s) found in S s: ...". Config `FacepackFolder` sets the
+  folder(s) to search instead, separated by `;` (a pack itself, or a folder with packs below it).
+  Newgens and anyone missing from the pack show initials. The last 12 photos stay loaded.
+  **Never put FM link text into an `SIText` outside FM's own screens.** Clicking it runs FM's
+  `PersonReferenceClickedHandler`, which needs a team context from the surrounding screen.
+  Outside a screen that lookup throws inside FM's data update and FM shuts down (seen in
+  0.5.0 and 0.5.1).
+
+### Staff search
+
+The **STAFF** button in the top bar switches the search to every staff member in the
+database (about 50,000 in the Nov 2026 test save). Each mode keeps its own filters and sort.
+
+- Filters (same big filter screen): name, age (up to 90), CA and PA ranges, growth,
+  nationality, and up to 6 staff attribute minimums from the 22 staff attributes. The ROLE
+  column replaces the positions.
+- **Roles:** FM's 24 staff jobs, grouped:
+  - Coaching: Head coach / manager (FM's Head Coach job), Assistant manager, First-team coach (FM's Coach job), Fitness coach, Goalkeeping coach,
+    Set piece coach.
+  - Youth: Youth coach, Head of youth development, Youth team manager (U18/U19/U21 head
+    coach), Youth assistant.
+  - Recruitment: Director of football (FIND also knows it as "general manager"), Technical
+    director, Chief scout, Scout, Recruitment analyst, Loan manager.
+  - Analysis: Performance analyst, Head performance analyst.
+  - Medical: Head physio, Physio, Head of sports science, Sports scientist, Chief doctor,
+    Doctor.
+
+  Picking one sorts the list by that job rating. A job rating is NFHub's own. It is the weighted
+  average of the job's key attributes (table in `StaffData.cs`; Coach and Head of youth development
+  use FM's own key attributes from the staff profile). It is shown on a **relative 1–20 scale**:
+  20 = the best qualified person in the game for that job, and anyone above shows 20. "Qualified"
+  is the coaching-qualification byte at P+0x13C: 1–7 = a licence (1 = continental pro), negative =
+  studying for one, 8 = none. Board members are 0, and FM's database gives many of them 20s, so
+  they would otherwise set the top. These aren't FM's stars, which aren't in memory. capa.log
+  lists the 20 for each job ("staff job ratings").
+- **Only people in this job** (on by default, in the ROLE column). With a job picked, the list keeps
+  only people whose job is that job. That is their club job, else their national-team job, else, for
+  a free agent, the job he wants. A head coach is not listed as a coach, because as the manager you
+  can't sign him as one. Head-of variants count with their base job (Physio and Head physio).
+  Youth-team titles map to the youth jobs ("Under 19s Head Coach" = Youth team manager). The jobs
+  come from FM for the pages you look at, like the board check, so other jobs drop out a moment
+  after they first show. Titles NFHub doesn't know stay listed and are logged. Turn the toggle off
+  to rate everyone as that job. Jobs change during a save, so when NFHub opens on a later in-game
+  date than the jobs were learned on, they are asked again (board seats stay cached). The wanted
+  job counts only once FM has answered that the person has no club and no national job; a missing
+  answer leaves the job unknown, and he stays listed.
+- Presets: Best managers, Top coaches, Top scouts, Young talents (age ≤ 40, PA 150+), Reset.
+- Columns: JOB, CLUB, NATION (from FM for the visible rows), CA, PA, +/-, and BEST AT (the
+  two best role ratings) or ROLE RATING once a role is picked.
+- JOB is FM's job title, the line under the name on FM's staff profile. It is the first real one of:
+  - `PrimaryClubJobRecord.JobString`, the club job (FM's own "club job" table column sorts by this);
+  - `NationContractJob.JobString`, the national-team job (the same record type, inferred: FM's
+    "international job" column sorts by its `JobType`);
+  - `PreferredJob.JobString`, only for free agents (`IsUnemployed`). It is shown dimmed, as FM's
+    profile shows it, and CLUB says "Free agent".
+
+  FM answers "-" for "no job of this kind". Tested in game (0.6.1), these never answered outside
+  FM's screens: the person's plain `JobString`, which needs a team context, and
+  `PrimaryClubJob.JobString`. `PreferredJob` answers for everyone, but for someone employed it
+  is only his wish, so it isn't shown for them.
+- **Board members are left out** (config `HideBoardInStaffSearch`): presidents, owners,
+  chairpersons, directors, managing directors and chief executives can't be signed, and FM shows
+  no data for them. Their numbers are odd too: FM's database gives many of them 20s in coaching
+  attributes, so they topped the Coach list. Memory doesn't mark them; no byte or pointer on the
+  person separates them, so board seats are probably kept on the club's side. NFHub therefore asks
+  FM for the jobs of the people on the current page and the next ~7 pages. It hides anyone whose
+  club or national job, or (with no job) preferred job, is a board title. The answers are cached
+  for the loaded save, so a board member drops out a moment after he first shows up, and the
+  status line counts the hidden ones. Titles are matched exactly ("Director" is board, "Director
+  of Football" is not) and in English: in another language FM nobody is hidden. capa.log lists
+  each hidden and kept title, and FM's job type number for the first 100 people, for a
+  language-independent filter later.
+  Confirmed in game (0.6.3): hidden Director, President, Managing Director, Owner, Chairperson and
+  free agents preferring Chairperson; kept every staff title seen (Head Coach, Assistant Coach,
+  Technical Director, General Manager, Chief Scout, Head of Youth Development, physios, doctors,
+  analysts, youth-team coaches, Loan Manager...). FM's `PrimaryClubJobRecord.JobType` numbers:
+
+  | Number | Job | Number | Job |
+  |---|---|---|---|
+  | 0 | no club job | 26 | Fitness Coach |
+  | 4 | **Chairperson** | 34 | Goalkeeping Coach |
+  | 6 | **Director** | 38 | Chief Doctor |
+  | 8 | **Managing Director** | 40 | Head of Sports Science |
+  | 10 | General Manager | 44 | Chief Scout |
+  | 14 | Scout | 46 | Doctor |
+  | 16 | Head Coach | 50 | Head Physio |
+  | 20 | Assistant Coach | 58 | Recruitment Analyst |
+  | 22 | Set Piece Coach | 62 | Head Performance Analyst |
+  | 64 | Head of Youth Development | 66 | **Owner** |
+  | 70 | **President** | 88 | Technical Director |
+
+  `CanBeOfferedContract` is False for every board member and True for employed staff, but also
+  False for some free agents (Guardiola), so it isn't used.
+- **Staff detail:** click a row. It shows the photo (facepack, 0.9.3; the DF11 pack has 429 of the
+  top 500 staff), the job, club, nation, CA / PA / growth, all role
+  ratings, and all 22 attributes in FM's groups (Coaching, Mental, Knowledge, Medical),
+  including the ones FM hides for unscouted staff. Clicking the name copies it, and opens
+  FM's staff profile when FM's name for the reference matches and FM's report type is
+  NonPlayer (`m_nonPlayerPanelRef` / `m_nonPlayerParamName`, the panel FM's own person-click
+  handler uses for staff), outside matches and fantasy drafts.
+
+Staff layout (a separate person type in the same person table; index, unique ID, names
+and date of birth at the same places as for players). Verified on 43 staff against FM's own
+exact values: every attribute matched at exactly one offset.
+
+| Offset | Type | Meaning |
+|---|---|---|
+| P−0x026 | int16 | staff Current Ability (FM never shows it; CA ≤ PA for every sample) |
+| P−0x024 | int16 | staff Potential Ability |
+| P−0xEC, P−0xE4, P+0x70 | byte 1–20 | Authority, Working With Youngsters, Adaptability |
+| P−0xE3 … P−0xBD | byte 1–100, shown (raw+2)/5 | the other 19 staff attributes (offsets in `StaffData.cs`) |
+
+Nationality (players and staff): the pointer at P+0x68 leads to the nation object; its id (int16 at +0x08) is the nation's database index (FM's DatabaseReferenceField minus 0x0A000000), and its names sit behind the pointers at +0x18 (name, "France"), +0x28 (code, "FRA") and +0x30 (nationality, "French"). Verified 2 Dec 2026: 227 nations, every player and staff member has one. Club (players): the contract pointer at P-0x158 leads to the contract, whose +0x30 points at the club object. The club id (int32 at +0x08) is the club's database index (Man City 434), and the names sit behind +0xC0 ("Manchester City") and +0xC8 ("Man City"). Found by a reverse pointer scan for the Man City squad list, and verified on that 39-man list with 0 false matches among 60 other players: 7,266 clubs, and 13,993 players without a contract (free agents). Staff contracts aren't on the person: the clubs keep them, so there is no staff club filter. The CLUB cell shows the memory club, FM's answer replaces it when it differs, and the first differences are logged ("NFHub club check") to see how loans look.
+
+Extra memory facts used: names at `[[P+0x50]]`/`[[P+0x58]]` (first/last) and `[P+0x40]`
+(full), length-prefixed UTF-8; date of birth at P+0x88 (int16 day-of-year, int16 year).
+Position ratings order: GK, SW, DL, DC, DR, DM, ML, MC, MR, AML, AMC, AMR, ST, WBL, WBR.
+
+`bootstrap.txt` (plugin folder) remembers one player ID so the database is located
+right after a save loads, before any screen is opened.
+
+Loading another save while FM is running is detected from the session id inside FM's person
+references (checked every 30 s and whenever NFHub opens). The mod then drops the old save's
+table, index, people, references and date, and locates the new save's database again.

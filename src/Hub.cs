@@ -1,0 +1,1456 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Text;
+using SI.Bindable;
+using SI.Core;
+using UnityEngine;
+using UnityEngine.UIElements;
+
+namespace FM27CAPA
+{
+    /// NFHub: Genie-Scout-style search over every player in the game database,
+    /// shown as a full screen under FM's top navigation bar.
+    static partial class Hub
+    {
+        // ------------------------------------------------------------ state
+
+        class Filters
+        {
+            public string Name = "";
+            public int AgeMin = 14, AgeMax = 45, CaMin = 1, CaMax = 200, PaMin = 1, PaMax = 200;
+            public int GrowthMin;                  // PA - CA at least (0 = off)
+            public readonly HashSet<int> Nations = new();   // NationInfo ids; empty = any
+            public readonly HashSet<int> Clubs = new();     // players: ClubInfo ids; empty = any
+            public readonly HashSet<int> Leagues = new();   // players: LeagueInfo ids (any club of it); with Clubs a player at either matches
+            public bool FreeAgents;                         // players: only those without a club contract
+            public bool LoanListed;                         // players: only those their club has listed for loan
+            public bool TransferListed;                     // players: only those their club has transfer listed (0.9.22)
+            public readonly HashSet<string> PersLabels = new();   // players: personality labels (NFHub's from memory); empty = any
+            // players
+            public readonly bool[] Pos = new bool[15];
+            public int PosMin = 15;                // a position counts from this rating: 18 natural, 15 accomplished, 10 any
+            public int Foot;                       // 0 any, 1 left, 2 right, 3 two-footed
+            public int UnderMin;                   // true PA - FM's perceived PA at least (0 = off)
+            public int ContractMonths;             // contract (the parent club's for a loanee) ends within N months of the in-game date (0 = off)
+            public readonly string[] AttrKey = new string[AttrSlots];   // null = empty slot
+            public readonly int[] AttrMin = new int[AttrSlots];         // a minimum (a maximum for "lower is better" attributes)
+            // staff mode
+            public readonly string[] StaffAttrKey = new string[AttrSlots];
+            public readonly int[] StaffAttrMin = new int[AttrSlots];
+            public Staff.Role Role = Staff.Role.Any;
+            public bool JobMatch = true;           // with a Role: only people whose job is that job (or who want it, as free agents)
+        }
+
+        enum SortKey { Name, Age, CA, PA, FmPa, Growth, Role, Contract, Pos, Club, Nation, Value }
+
+        class RowUi
+        {
+            public VisualElement Box;
+            public Label Name, Age, Pos, Club, Nation, CA, PA, FmPa, Growth, Contract, Value;
+            public VisualElement CaBar, PaBar;   // Skin: the 3px value bars under CA / PA (null in Classic)
+        }
+
+        /// Contract end as a sortable number (year * 400 + day of year); int.MaxValue = none (free agent, or no end date).
+        static int ContractKey(PlayerInfo p) => p.EndYear > 0 ? p.EndYear * 400 + p.EndDay : int.MaxValue;
+        static int ContractKey(System.DateTime d) => d.Year * 400 + d.DayOfYear;
+        static System.DateTime? ContractEnd(PlayerInfo p) => p.EndYear > 0 ? new System.DateTime(p.EndYear, 1, 1).AddDays(p.EndDay - 1) : (System.DateTime?)null;
+
+        /// Does the player play in one of these leagues: his club's (its first team's), or his own team's when that is
+        /// a B side in a senior league (Jong Ajax: Eerste Divisie)? (no club and no own league: never)
+        static bool InLeagues(PlayerInfo p, HashSet<int> leagues)
+        {
+            if (p.TeamLeague >= 0 && leagues.Contains(p.TeamLeague)) return true;
+            if (p.Club < 0) return false;
+            var c = MemReader.ClubById(p.Club);
+            return c != null && c.League >= 0 && leagues.Contains(c.League);
+        }
+
+        // each mode keeps its own filters and sort; F is the shown mode's
+        static Filters _playerF = new(), _staffF = new() { AgeMax = 90 }, _clubF = new();
+        static Filters F
+        {
+            get => _staffMode ? _staffF : _clubMode ? _clubF : _playerF;
+            set { if (_staffMode) _staffF = value; else if (_clubMode) _clubF = value; else _playerF = value; }
+        }
+        /// Oldest age on the age stepper; an age range reaching it is "no age filter".
+        static int AgeTop => _staffMode ? 90 : 45;
+        static Filters NewFilters() => new Filters { AgeMax = AgeTop };
+        static SortKey _sort = SortKey.PA;
+        static bool _desc = true;
+        static readonly (SortKey key, bool desc)[] _modeSorts = { (SortKey.PA, true), (SortKey.CA, true), (SortKey.CA, true) };   // each mode's sort while another is shown
+        static List<PlayerInfo> _results = new();
+        static PlayerInfo[] _queriedAll;
+        static int _page;
+
+        /// Rows per page (config HubRowsPerPage, ROWS in the top bar). The rows sit in a scroll view and ask FM
+        /// for their club / value / job only once they are on screen (FetchVisibleRows), so a long page costs
+        /// FM no more requests than a short one.
+        static readonly int[] PageSizes = { 20, 50, 100, 200 };
+        static int _pageSize;
+        static int PageSize
+        {
+            get
+            {
+                if (_pageSize <= 0)
+                {
+                    int want = 100;
+                    try { if (Plugin.HubRowsPerPage != null) want = Plugin.HubRowsPerPage.Value; } catch { }
+                    _pageSize = PageSizes.OrderBy(s => Math.Abs(s - want)).First();   // nearest offered size
+                }
+                return _pageSize;
+            }
+        }
+        static float RowH => Th.Skin ? 28f : 34f;   // fixed for the game session (the look is chosen at start)
+
+        static VisualElement _root;
+        static Label _status, _pageLabel, _count;
+        static TextField _name;
+        static readonly List<RowUi> _rows = new();
+        static readonly List<Action> _refreshers = new();
+        static readonly Dictionary<SortKey, Label> _sortLabels = new();
+        static readonly Dictionary<SortKey, Label> _sortArrows = new();   // Skin: ↓ / ↑ in the body font (the caption font has no ▼ ▲)
+        static readonly List<object> _keep = new();
+        static readonly HashSet<IntPtr> _panelsAtOpen = new();
+        static readonly List<Bindings.Key> _rowKeys = new();
+        static int _fetchGen;
+        static bool _selfTested, _dirty;
+        static int _listedAtQuery;   // MemReader.ListedStamp the results were built from
+        static float _nextWatch, _nextQuery;
+
+        public static bool IsOpen => Ui.Attached(_root);
+
+        // ------------------------------------------------------------ open / close
+
+        public static void Toggle()
+        {
+            try { if (IsOpen) Close("NFHUB tab clicked"); else Open(); }
+            catch (Exception e) { Log.Err("Hub toggle", e); }
+        }
+
+        static void CloseButton() => Close("close button");
+
+        public static void Close(string reason)
+        {
+            UnblockFmShortcuts();   // FM shortcuts work again at once
+            CloseDetail();   // the next open shows the results again
+            CloseFilterPanel();
+            _closeAfterOpen = false;
+            ReleaseRowKeys();
+            ReleaseBoardAsks();   // the board check's requests in flight (its answers so far stay cached)
+            ReleaseValueAsks();   // the VALUE sort's too (asked again on the next open)
+            if (_selfTestAt > 0) { _selfTested = false; _selfTestAt = -1; }   // cancelled unanswered: run it again on the next page
+            ForgetTeam();   // asked again on the next open (the manager may have moved)
+            ReleaseSelfTest();
+            try { _root?.RemoveFromHierarchy(); } catch { }
+            _root = null;
+            Log.W("NFHub closed - " + reason);
+        }
+
+        /// Another save was loaded: re-check the person references on the next page shown.
+        public static void ResetSession()
+        {
+            CloseDetail();   // its references and link belong to the old save
+            ReleaseRowKeys();   // so do the rows' requests (an open hub asks again on its next query)
+            _fetchGen++;
+            ResetJobDiagnostics();
+            ResetBoard();   // who sits on a board is per save
+            ResetValues();  // and FM's values
+            ResetLabelCheck();
+            ForgetTeam();   // the manager's team is per save
+            ForgetMyClub();   // and so is his club (club ids are the save's)
+            _clubChecked.Clear(); _clubChecks = _clubMismatches = _clubMismatchLogs = 0;   // the club check again for the new save
+            _selfTested = false;
+            _selfTestAt = -1;
+            _selfTestTimeouts = 0;
+            ReleaseSelfTest();
+        }
+
+        static VisualElement _tree;   // built once, re-attached on every open
+
+        static float _openedAt;
+        static bool _refsAtRender;
+        static System.DateTime? _dateAtQuery;   // the in-game date the shown results were queried at (ages, growth from 28)
+        static int _nameLogs;
+        static string _logQuery;
+        static Label _ageNote;
+
+        static void Open()
+        {
+            _closeAfterOpen = false;   // a stale "close after opening a profile" must not close this open
+            var main = Ui.MainRoot();
+            if (main is null) return;
+            Projection.Close();
+            ForgetTeam();   // FM's profile may have asked for it under an earlier job (HubProfile)
+            _clubRetries = 0; _clubRetryAt = 0f;   // CLUB: a few more tries to find the manager's club
+            Game.CheckSessionNow();   // another save loaded since the last look? reset before the first page
+            ExpireJobs();             // the game moved on since jobs were learned: ask again (board seats stay)
+            float top = 54f;
+            try { var nav = Ui.Q(main, "MainNav", null); if (!(nav is null)) top = nav.worldBound.yMax - main.worldBound.y; } catch { }
+
+            if (_tree is null)
+            {
+                Th.Decide(main);   // Skin: light or dark paper, from FM's own text colours (before any colour is asked)
+                _refreshers.Clear(); _rows.Clear(); _rowFetch.Clear(); _sortLabels.Clear(); _sortArrows.Clear(); _pageSizeBtns.Clear();
+                _tree = new VisualElement { name = "nfhub" };
+                Ui.Absolute(_tree, left: 0f, top: top, right: 0f, bottom: 0f);
+                Ui.Column(_tree);
+                _tree.style.backgroundColor = new StyleColor(Th.Hex("#0E1217", 0.985f));
+                Th.DeskUnder(_tree);          // Skin: the skin's desk under the sheets
+                Ui.Pad(_tree, 16f, 14f);
+                if (Th.Skin)
+                {
+                    // Skin: the top bar and the active filters on one paper sheet
+                    var head = new VisualElement { name = "nfhub-head" };
+                    Ui.Column(head);
+                    Th.Sheet(head);
+                    Ui.Pad(head, 14f, 10f);
+                    Ui.Margin(head, 0f, 0f, 0f, 10f);
+                    head.style.flexShrink = new StyleFloat(0f);
+                    head.Add(BuildTopBar());
+                    head.Add(BuildChipsRow());
+                    _tree.Add(head);
+                }
+                else
+                {
+                    _tree.Add(BuildTopBar());     // mode, name, FILTERS, count, paging, close
+                    _tree.Add(BuildChipsRow());   // the active filters, each removable
+                }
+                var content = new VisualElement { name = "nfhub-content" };
+                Ui.Row(content, center: false);
+                content.style.flexGrow = new StyleFloat(1f);
+                _resultsCol = BuildResults();
+                content.Add(_resultsCol);
+                _detailCol = BuildDetail();   // shown in place of the results when a row is clicked
+                content.Add(_detailCol);
+                _sdetailCol = BuildStaffDetail();   // the same, for a staff row
+                content.Add(_sdetailCol);
+                _filterPanel = BuildFilterPanel();   // the big filter screen, over the list
+                content.Add(_filterPanel);
+                _tree.Add(content);
+                ShowModeSections();
+            }
+            _tree.style.top = new StyleLength(top);
+            _root = _tree;
+            main.Add(_root);
+            _root.BringToFront();
+            RefreshAll();   // name box, chips, steppers and sort headers show the remembered filters
+
+            _panelsAtOpen.Clear();
+            foreach (var p in VisiblePanels(main)) _panelsAtOpen.Add(p);
+            _openedAt = Time.realtimeSinceStartup;
+            MemReader.RefreshIndexIfOlderThan(300);
+            MemReader.RefreshListedIfOlderThan(60);   // transfer / loan listings move on while the save plays
+            Log.W($"NFHub opened ({MemReader.All?.Length ?? 0} players indexed, memory {MemReader.State}, " +
+                  $"in-game date {(GameDate.Today.HasValue ? GameDate.Today.Value.ToString("yyyy-MM-dd") : "unknown")}, references {(Game.CanMakeReferences ? "on" : "off")})");
+            Requery();
+        }
+
+        static volatile bool _typing;
+        static int _typingLogs;
+
+        /// An NFHub text box (name, or the filter screen's FIND) has the keyboard focus: FM's shortcuts pause.
+        /// Kept by UpdateTyping (first thing every frame); false whenever NFHub is closed.
+        public static bool Typing => _typing;
+
+        // NFHub's own block on FM's shortcut action maps (its own key: FM's blocks and NFHub's never undo each other)
+        static Il2CppSystem.Object _typingOwner;
+        static SI.Input.InputRequestKey _typingKey;
+        static SI.Input.InputManager _blockedOn;   // the InputManager the maps were blocked on
+        static string[] _blockedMaps;              // null = NFHub holds no block
+
+        /// From the runner, first thing every frame, in its own try (an exception elsewhere can't freeze it).
+        /// Typing in NFHub must not trigger FM's keyboard shortcuts ("H" opened FMPedia in 0.9.1). FM's own edit boxes
+        /// call InputManager.OnExclusiveInputBegin/End (native disassembly of BindableEditBox.OnEditStarted / OnEditEnded),
+        /// which in FM's GameInputManager block / unblock the action maps in m_actionMapsToDisableOnExclusiveInput
+        /// ("GameWorld" - FMPedia and the page shortcuts - and "Navigation") under ONE shared key and flag. NFHub must
+        /// not share that switch (its End would clear FM's own block and vice versa), so it blocks the same maps
+        /// under its own InputRequestKey; FM keeps a set of keys per action, and an action stays disabled while any
+        /// key blocks it. FM's input dispatcher also checks FMNavigationManager.IsEditingText() (Hooks.cs TypingHooks).
+        public static void UpdateTyping()
+        {
+            bool t = IsOpen && (HasFocus(_name) || (FilterPanelOpen && HasFocus(_filterSearch)));
+            if (t == _typing) return;
+            _typing = t;
+            if (t) BlockFmShortcuts(); else UnblockFmShortcuts();
+        }
+
+        static void BlockFmShortcuts()
+        {
+            if (_blockedMaps != null) return;
+            try
+            {
+                var im = SI.Core.ManualSingleton<SI.Input.InputManager>.Instance;
+                if (im is null) return;
+                if (_typingOwner is null) _typingOwner = new Il2CppSystem.Object();
+                if (_typingKey is null) _typingKey = new SI.Input.InputRequestKey(_typingOwner, "NFHubTyping");
+                string[] names = null;
+                try { var arr = im.TryCast<FM.Input.GameInputManager>()?.m_actionMapsToDisableOnExclusiveInput; if (!(arr is null)) names = arr.ToArray(); }
+                catch { }
+                if (names == null || names.Length == 0) names = new[] { "GameWorld", "Navigation" };
+                var done = new List<string>();
+                _blockedOn = im;
+                foreach (var n in names)
+                {
+                    if (string.IsNullOrEmpty(n)) continue;
+                    try { im.BlockActionMap(_typingKey, n); done.Add(n); _blockedMaps = done.ToArray(); }   // recorded at once: an
+                    catch (Exception e) { Log.ErrOnce("NFHub block action map " + n, e); }                  // exception later can't orphan it
+                }
+                if (_typingLogs++ < 3) Log.W($"NFHub typing: FM shortcuts paused (action maps blocked: {string.Join(", ", done)})");
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub typing block", e); }
+        }
+
+        static void UnblockFmShortcuts()
+        {
+            _typing = false;
+            var maps = _blockedMaps;
+            var im = _blockedOn;
+            _blockedMaps = null;
+            _blockedOn = null;
+            if (maps == null || im is null || _typingKey is null) return;
+            foreach (var n in maps)
+            {
+                try { im.UnblockActionMap(_typingKey, n); }
+                catch (Exception e) { Log.ErrOnce("NFHub unblock action map " + n, e); }
+            }
+        }
+
+        static bool HasFocus(TextField f)
+        {
+            try
+            {
+                if (f is null || f.panel is null) return false;
+                var fe = f.focusController?.focusedElement;
+                var ve = fe?.TryCast<VisualElement>();
+                for (int i = 0; i < 8 && !(ve is null); i++, ve = ve.parent)   // the focus sits on the box's inner text element
+                    if (Ui.Same(ve, f)) return true;
+            }
+            catch { }
+            return false;
+        }
+
+        /// Called every frame from the plugin's runner.
+        public static void Tick(bool escPressed)
+        {
+            if (!IsOpen)
+            {
+                // FM dropped our tree without a Close (e.g. its root was rebuilt): release what the
+                // open hub still holds. After a normal Close all of these are already empty.
+                if (_rowKeys.Count > 0 || DetailOpen || _selfTestKey.m_key != 0 || _boardAsks.Count > 0 || _valueAsks.Count > 0)
+                {
+                    try { Close("NFHub detached by FM"); }
+                    catch (Exception e) { Log.ErrOnce("Hub detach", e); }
+                }
+                return;
+            }
+            try
+            {
+                if (escPressed)
+                {
+                    if (FilterPanelOpen) CloseFilterPanel();   // Esc closes the filter screen first
+                    else if (DetailOpen) CloseDetail();       // then the player detail (back to the results)
+                    else { Close("Esc"); return; }
+                }
+                float now = Time.realtimeSinceStartup;
+                FilterPanelTick();   // the filter screen's search box narrows it as the user types
+                BoardTick(now);   // staff mode: who on the next pages sits on a board (they drop out of the list)
+                ValueTick(now);   // VALUE sort: FM's values for the whole list, then the list sorted by them
+                UpdateNoteTick();   // 0.10.9: the update check's word in the top bar
+                ClubTick(now);    // CLUB mode: which club the manager runs
+                if (DetailTick(now)) return;   // closed after opening a profile
+                if (!(_name is null))
+                {
+                    var v = _name.value ?? "";
+                    if (v != F.Name)
+                    {
+                        F.Name = v;
+                        _dirty = true;
+                        if (++_nameLogs <= 5) Log.W($"NFHub name box: '{v}'");
+                    }
+                }
+                // data changes re-run the query but keep the page; filter changes go back to page 1
+                if (!ReferenceEquals(MemReader.All, _queriedAll)) _autoDirty = true;
+                if (_staffMode && !ReferenceEquals(MemReader.Staff, _queriedStaff)) _autoDirty = true;
+                if (MemReader.ListedStamp != _listedAtQuery && (F.LoanListed || F.TransferListed) && !_staffMode) _autoDirty = true;   // listings read again
+                if (GameDate.Today != _dateAtQuery) _autoDirty = true;      // ages became available or moved on (age filter, growth from 28)
+                if (Game.CanMakeReferences != _refsAtRender && !_dirty && !_autoDirty) RenderPage(); // club/nation/value on or off
+                if ((_dirty || _autoDirty) && now >= _nextQuery)
+                {
+                    bool keepPage = !_dirty;
+                    _dirty = _autoDirty = false;
+                    _nextQuery = now + 0.15f;
+                    Requery(keepPage);
+                }
+                FetchVisibleRows();   // rows scrolled into view ask FM for their club / value / job now
+                if (Th.Skin && now - _openedAt > 1.5f && _rows.Count > 0)
+                    Th.LookCheck(("text", _status), ("names", _rows[0].Name), ("numbers", _rows[0].CA), ("captions", _hdrPos), ("count", _count));
+                Th.ScrollTick();   // Skin: once a bar is shown, FM's style sheet or NFHub draws them
+                if (now >= _nextWatch)
+                {
+                    _nextWatch = now + 0.3f;
+                    var main = Ui.MainRoot();
+                    if (now - _openedAt < 0.75f)
+                    {
+                        // panels can still be finishing a transition right after the click: re-snapshot
+                        if (!(main is null)) foreach (var p in VisiblePanels(main)) _panelsAtOpen.Add(p);
+                    }
+                    else
+                    {
+                        var moved = FmNavigated();
+                        if (moved != null) { Close("FM navigated: new panel " + moved); return; }
+                    }
+                    UpdateStatus();
+                    CheckSelfTestTimeout(now);
+                }
+            }
+            catch (Exception e) { Log.ErrOnce("Hub tick", e); }
+        }
+
+        static List<IntPtr> VisiblePanels(VisualElement main)
+        {
+            var res = new List<IntPtr>();
+            try
+            {
+                var l = UQueryExtensions.Query(main, null, "panel--visible").ToList();
+                for (int i = 0; i < l.Count; i++) res.Add(l[i].Pointer);
+            }
+            catch { }
+            return res;
+        }
+
+        /// The user clicked one of FM's own tabs/links: a new screen panel appeared.
+        /// Returns the new panel's name (for the log), or null.
+        static string FmNavigated()
+        {
+            var main = Ui.MainRoot();
+            if (main is null) return null;
+            try
+            {
+                var l = UQueryExtensions.Query(main, null, "panel--visible").ToList();
+                for (int i = 0; i < l.Count; i++)
+                    if (!_panelsAtOpen.Contains(l[i].Pointer))
+                    {
+                        string n = null;
+                        try { n = l[i].name; } catch { }
+                        return string.IsNullOrEmpty(n) ? "(unnamed)" : n;
+                    }
+            }
+            catch { }
+            return null;
+        }
+
+        // ------------------------------------------------------------ query
+
+        static bool _autoDirty;
+
+        static void Requery(bool keepPage = false)
+        {
+            if (_staffMode) { RequeryStaff(keepPage); return; }
+            var all = MemReader.All;
+            _queriedAll = all;
+            _dateAtQuery = GameDate.Today;
+            _listedAtQuery = MemReader.ListedStamp;
+            var res = new List<PlayerInfo>(4096);
+            int onlyClub = _clubMode ? _myClub : -2;   // CLUB: the manager's club; none until it is known (-1 would be the free agents)
+            if (all != null && onlyClub != -1)
+            {
+                string q = MemReader.FoldText(F.Name.Trim());
+                // personality keys (0.9.22) aren't in the attribute table: pers = their index in Personality.Names, the
+                // value is the stored 1-20 itself; attribute keys: idx into the record, shown on FM's scale (Display)
+                var attrs = Enumerable.Range(0, AttrSlots).Where(j => F.AttrKey[j] != null && F.AttrMin[j] > 0)
+                    .Select(j => (key: F.AttrKey[j], min: F.AttrMin[j]))
+                    .Where(a => MemReader.AttrIndex.ContainsKey(a.key) || PersIndex(a.key) >= 0)   // an unknown key filters nothing
+                    .Select(a => (idx: MemReader.AttrIndex.TryGetValue(a.key, out var ai) ? ai : -1, pers: PersIndex(a.key), min: a.min, max: LowerIsBetter(a.key)))
+                    .ToArray();
+                bool anyPos = F.Pos.Any(x => x);
+                bool ageKnown = GameDate.Today.HasValue;
+                bool ageFilter = ageKnown && (F.AgeMin > 14 || F.AgeMax < AgeTop);
+                var persLabels = F.PersLabels.Count > 0 ? F.PersLabels : null;
+                var persBuf = new byte[8];
+                int detIdx = MemReader.AttrIndex["Determination"], leadIdx = MemReader.AttrIndex["Leadership"];
+                // growth counts only below FM's "done growing" age (Model.GrowthEndAge), so the growth filter,
+                // "FM underrates" and the growth sort need each player's age too; so do the personality labels
+                // (Model Professional and the leader labels only from 23)
+                bool needAge = ageFilter || F.GrowthMin > 0 || F.UnderMin > 0 || _sort == SortKey.Growth || persLabels != null;
+                var grow = _sort == SortKey.Growth ? new Dictionary<PlayerInfo, int>(4096) : null;
+                // contract ends within N months of the in-game date (waits for the date, like the age filter);
+                // free agents and contracts without an end date are left out
+                int contractBy = F.ContractMonths > 0 && ageKnown ? ContractKey(GameDate.Today.Value.AddMonths(F.ContractMonths)) : 0;
+                var nations = F.Nations.Count > 0 ? F.Nations : null;
+                var clubs = !_clubMode && F.Clubs.Count > 0 ? F.Clubs : null;     // CLUB: one club already (the tree offers nations only)
+                var leagues = !_clubMode && F.Leagues.Count > 0 ? F.Leagues : null;   // a club's league = its first team's (MemIndex)
+                int lfIdx = MemReader.AttrIndex["LeftFoot"], rfIdx = MemReader.AttrIndex["RightFoot"];
+                foreach (var p in all)
+                {
+                    if (onlyClub >= 0 && p.Club != onlyClub && p.ContractClub != onlyClub) continue;   // at the club, or its own player out on loan
+                    if (!_clubMode && !GenderOk(p.Female)) continue;   // MEN / WOMEN / ALL (0.10.8)
+                    var r = p.Rec;
+                    if (r.CA < F.CaMin || r.CA > F.CaMax || r.PA < F.PaMin || r.PA > F.PaMax) continue;
+                    var age = needAge ? GameDate.AgeOf(r) : null;
+                    int room = Model.GrowthRoom(r.CA, r.PA, age);
+                    if (F.GrowthMin > 0 && room < F.GrowthMin) continue;
+                    // past growing age FM's estimate is just the current ability: true PA minus it would only
+                    // repeat PA - CA (ability lost or never reached), not something FM's scouts miss
+                    if (F.UnderMin > 0 && (Model.PastGrowth(age) || r.PerceivedPA <= 0 || r.PA - r.PerceivedPA < F.UnderMin)) continue;
+                    if (nations != null && !nations.Contains(p.Nation)) continue;
+                    if ((clubs != null || leagues != null) && !(clubs != null && clubs.Contains(p.Club)) && !(leagues != null && InLeagues(p, leagues))) continue;
+                    if (F.FreeAgents && !_clubMode && p.Club >= 0) continue;
+                    if (F.LoanListed && (p.Listed & PlayerInfo.ListedLoan) == 0) continue;
+                    if (F.TransferListed && (p.Listed & PlayerInfo.ListedTransfer) == 0) continue;
+                    if (contractBy > 0 && ContractKey(p) > contractBy) continue;
+                    if (ageFilter && age.HasValue && (age < F.AgeMin || age > F.AgeMax)) continue;
+                    if (anyPos)
+                    {
+                        bool ok = false;
+                        for (int i = 0; i < 15 && !ok; i++) ok = F.Pos[i] && r.Positions[i] >= F.PosMin;
+                        if (!ok) continue;
+                    }
+                    if (F.Foot != 0 && !FootOk(r.Attrs[lfIdx], r.Attrs[rfIdx], F.Foot)) continue;
+                    bool attrsOk = true;
+                    foreach (var a in attrs)
+                    {
+                        // personality: the 1-20 value itself; not known (0) fails the slot either way
+                        int v = a.pers >= 0 ? p.PersAt(a.pers) : MemReader.Display(r.Attrs[a.idx]);
+                        if (a.pers >= 0 && v == 0) { attrsOk = false; break; }
+                        if (a.max ? v > a.min : v < a.min) { attrsOk = false; break; }
+                    }
+                    if (!attrsOk) continue;
+                    if (persLabels != null)
+                    {
+                        if (!p.PersInto(persBuf)) continue;
+                        // database players' rules (newgen-only labels are left out: memory doesn't say who is a newgen yet)
+                        string lbl = Personality.Label(persBuf, MemReader.Display(r.Attrs[detIdx]), MemReader.Display(r.Attrs[leadIdx]), age, false);
+                        if (lbl == null || !persLabels.Contains(lbl)) continue;
+                    }
+                    if (q.Length > 0 && (p.Search == null || p.Search.IndexOf(q, StringComparison.Ordinal) < 0)) continue;
+                    res.Add(p);
+                    if (grow != null) grow[p] = room;
+                }
+                res.Sort(Comparer(grow));
+            }
+            _results = res;
+            ValueQueried(res);   // VALUE sort: which values FM still has to give (the list is sorted again once they are in)
+            if (!keepPage) { _page = 0; _scrollTop = true; }   // RenderPage clamps a kept page to the new result count
+            RenderPage();
+            UpdateStatus();
+            RebuildChips();
+            UpdateContractNote();   // its cut-off date moves with the in-game date
+            if (_logQuery != null)
+            {
+                Log.W($"NFHub {_logQuery}: {res.Count} matches (age filter {(GameDate.Today.HasValue ? "on" : "WAITING for in-game date")}, " +
+                      $"age {F.AgeMin}-{F.AgeMax}, CA {F.CaMin}-{F.CaMax}, PA {F.PaMin}-{F.PaMax}; {DescribeFilters()})");
+                _logQuery = null;
+            }
+        }
+
+        static int _clubChecks, _clubMismatches, _clubMismatchLogs;
+        static readonly HashSet<int> _clubChecked = new();   // player indexes already compared (one answer each)
+
+        /// FM's club for a shown player against the club read from memory (the layout check, and how
+        /// loans look): mismatches are logged, plus a tally after 100 and 400 answers. Logs only.
+        static void NoteClubAnswer(PlayerInfo p, string fm)
+        {
+            if (_clubChecks >= 400 || p == null || !_clubChecked.Add(p.Index)) return;
+            _clubChecks++;
+            var c = MemReader.ClubById(p.Club);
+            string f = Fold(fm);
+            bool same = c == null ? f.Length == 0 : f == Fold(c.Short) || f == Fold(c.Name);
+            if (!same)
+            {
+                _clubMismatches++;
+                if (_clubMismatchLogs++ < 30) Log.W($"NFHub club check: {p.Name} - FM says '{fm}', memory says '{(c == null ? "no club" : c.Short)}'");
+            }
+            if (_clubChecks == 100 || _clubChecks == 400) Log.W($"NFHub club check: {_clubChecks - _clubMismatches} of {_clubChecks} shown players agree with FM");
+        }
+
+        /// Attributes where a lower value is better: their slot is a maximum ("Injury Proneness 8 or less").
+        static bool LowerIsBetter(string key) => key == "InjuryProneness" || key == "Dirtiness" || key == "Controversy";
+
+        /// A personality key's index in Personality.Names (its byte in PlayerInfo.Pers), or -1 for any other key.
+        static int PersIndex(string key) => key == null ? -1 : Array.IndexOf(Personality.Names, key);
+
+        /// Preferred foot, the same rule as the player detail: "Either" = both feet 15+ on FM's 1-20
+        /// scale (or exactly equal); otherwise left / right = the stronger foot.
+        static bool FootOk(byte left, byte right, int foot)
+        {
+            int lf = MemReader.Display(left), rf = MemReader.Display(right);
+            bool either = (lf >= 15 && rf >= 15) || left == right;
+            return foot switch { 1 => !either && left > right, 2 => !either && right > left, 3 => either, _ => true };
+        }
+
+        /// grow: each result's growth room (Model.GrowthRoom at today's date), worked out once by the query -
+        /// the age is too slow to work out inside a sort of 99,000 players.
+        static Comparison<PlayerInfo> Comparer(Dictionary<PlayerInfo, int> grow)
+        {
+            int Dob(PlayerInfo p) => p.Rec.DobYear * 400 + p.Rec.DobDay;
+            int Grow(PlayerInfo p) => grow != null && grow.TryGetValue(p, out var g) ? g : Model.GrowthRoom(p.Rec.CA, p.Rec.PA, GameDate.AgeOf(p.Rec));
+            var sort = _sort;
+            EnsureRanks();   // club / nation A-Z places, once per club / nation list
+            Comparison<PlayerInfo> c = sort switch
+            {
+                SortKey.Contract => (a, b) => ContractKey(a).CompareTo(ContractKey(b)),
+                SortKey.Name => (a, b) => string.Compare(a.Name, b.Name, CultureInfo.InvariantCulture, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace),
+                SortKey.Age => (a, b) => Dob(b).CompareTo(Dob(a)),
+                SortKey.CA => (a, b) => a.Rec.CA.CompareTo(b.Rec.CA),
+                SortKey.FmPa => (a, b) => a.Rec.PerceivedPA.CompareTo(b.Rec.PerceivedPA),
+                SortKey.Growth => (a, b) => Grow(a).CompareTo(Grow(b)),
+                SortKey.Pos => (a, b) => PosRank(a.Rec).CompareTo(PosRank(b.Rec)),
+                SortKey.Club => (a, b) => ClubRank(a.Club).CompareTo(ClubRank(b.Club)),
+                SortKey.Nation => (a, b) => NationRank(a.Nation).CompareTo(NationRank(b.Nation)),
+                SortKey.Value => (a, b) => ValueKey(a).CompareTo(ValueKey(b)),
+                _ => (a, b) => a.Rec.PA.CompareTo(b.Rec.PA),
+            };
+            return (a, b) =>
+            {
+                // nothing to sort by (no contract end date, free agent, no nation, no value from FM): last, in either direction
+                bool ma = Missing(sort, a), mb = Missing(sort, b);
+                if (ma != mb) return ma ? 1 : -1;
+                int r = c(a, b);
+                if (_desc) r = -r;
+                if (r != 0) return r;
+                r = b.Rec.CA.CompareTo(a.Rec.CA);
+                // a total order: List.Sort is unstable, and equal keys (thousands share a CA) must not swap
+                // places between queries - keepPage paging relies on the order before the page staying put
+                return r != 0 ? r : a.Index.CompareTo(b.Index);
+            };
+        }
+
+        static string Fold(string s) => MemReader.FoldText(s);
+
+        // ------------------------------------------------------------ POSITION / CLUB / NATION sort keys (0.10.7)
+
+        /// A player with nothing to sort by in this column: sorted last, whichever way the column is sorted.
+        static bool Missing(SortKey sort, PlayerInfo p) => sort switch
+        {
+            SortKey.Contract => p.EndYear <= 0,
+            SortKey.Club => ClubRank(p.Club) == int.MaxValue,
+            SortKey.Nation => NationRank(p.Nation) == int.MaxValue,
+            SortKey.Value => ValueKey(p) < 0,
+            _ => false,
+        };
+
+        // POSITION sorts in this order: goalkeeper first, the back line right to left, wing-backs, DM, midfield,
+        // attacking midfield, striker last (MemReader.PosNames is memory's own order)
+        static readonly string[] PosSortOrder = { "GK", "SW", "DR", "DC", "DL", "WBR", "WBL", "DM", "MR", "MC", "ML", "AMR", "AMC", "AML", "ST" };
+        static int[] _posRankOf;
+
+        /// The place of the position the POSITION cell shows first: the best rating, the first one on a tie (PosString).
+        static int PosRank(PlayerRecord r)
+        {
+            var rankOf = _posRankOf ??= MemReader.PosNames.Select(n => Array.IndexOf(PosSortOrder, n)).ToArray();
+            var pos = r.Positions;
+            int best = 0;
+            for (int i = 1; i < 15; i++) if (pos[i] > pos[best]) best = i;
+            return rankOf[best];
+        }
+
+        static ClubInfo[] _rankedClubs;
+        static NationInfo[] _rankedNations;
+        static Dictionary<int, int> _clubRank = new(), _nationRank = new();
+
+        /// The A-Z places of clubs (the short name the CLUB column shows) and nations (the nationality the NATION column
+        /// shows), worked out once per list: culture-aware compares inside a sort of 112,000 players would be slow.
+        static void EnsureRanks()
+        {
+            var clubs = MemReader.Clubs;
+            if (!ReferenceEquals(clubs, _rankedClubs))
+            {
+                _rankedClubs = clubs;
+                _clubRank = Ranks(clubs, c => c.Id, c => c.Short ?? c.Name);
+            }
+            var nations = MemReader.Nations;
+            if (!ReferenceEquals(nations, _rankedNations))
+            {
+                _rankedNations = nations;
+                _nationRank = Ranks(nations, n => n.Id, n => n.Adj ?? n.Name);
+            }
+        }
+
+        static Dictionary<int, int> Ranks<T>(T[] items, Func<T, int> id, Func<T, string> name) where T : class
+        {
+            var d = new Dictionary<int, int>();
+            if (items == null) return d;
+            var list = items.Where(x => x != null).Select(x => (id: id(x), name: name(x) ?? "")).ToList();
+            list.Sort((x, y) =>
+            {
+                int r = string.Compare(x.name, y.name, CultureInfo.InvariantCulture, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace);
+                return r != 0 ? r : x.id.CompareTo(y.id);
+            });
+            for (int i = 0; i < list.Count; i++) d[list[i].id] = i;
+            return d;
+        }
+
+        /// int.MaxValue: no club (a free agent) / no nation known.
+        static int ClubRank(int id) => id >= 0 && _clubRank.TryGetValue(id, out var r) ? r : int.MaxValue;
+        static int NationRank(int id) => id >= 0 && _nationRank.TryGetValue(id, out var r) ? r : int.MaxValue;
+
+        /// Header clicks that sort the shown mode: staff have no position, transfer value, FM PA or contract here, and
+        /// their job and club come from FM row by row (nothing to sort the whole list by).
+        static bool SortableNow(SortKey key) =>
+            !_staffMode || !(key is SortKey.Pos or SortKey.Club or SortKey.Value or SortKey.FmPa or SortKey.Contract);
+
+        /// The first click on a header: A-Z for names, clubs, nations, positions (goalkeepers first), the soonest contract
+        /// end first; highest first for the rest.
+        static bool AscFirst(SortKey key) => key is SortKey.Name or SortKey.Contract or SortKey.Pos or SortKey.Club or SortKey.Nation;
+
+        // ------------------------------------------------------------ results page
+
+        static void RenderPage()
+        {
+            if (_rows.Count == 0) return;
+            if (_staffMode) { RenderStaffPage(); return; }
+            if (_talliedPages < 2 && _extrasAsked > 0) { _talliedPages++; Log.W($"NFHub extras: {_extrasAnswered}/{_extrasAsked} answered (page shown before this one)"); _extrasAsked = _extrasAnswered = 0; }
+            ReleaseRowKeys();
+            int gen = ++_fetchGen;
+            _refsAtRender = Game.CanMakeReferences;
+            EnsureRows(PageSize);
+            ClearRowFetches();
+            int pages = Math.Max(1, (_results.Count + PageSize - 1) / PageSize);
+            _page = Math.Max(0, Math.Min(_page, pages - 1));
+            int start = _page * PageSize;
+            // the name self-test (once): whichever row with a name to compare asks FM first - rows ask once on screen
+            for (int i = 0; i < _rows.Count; i++)
+            {
+                var row = _rows[i];
+                int k = start + i;
+                if (i >= PageSize || k >= _results.Count) { row.Box.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None); continue; }
+                row.Box.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+                var p = _results[k];
+                var r = p.Rec;
+                row.Name.text = string.IsNullOrEmpty(p.Name) ? "#" + p.Index : p.Name;
+                var age = GameDate.AgeOf(r);
+                row.Age.text = age.HasValue ? age.Value.ToString() : (r.DobYear > 1900 ? "b." + r.DobYear : "");
+                row.Pos.text = PosString(r);
+                row.CA.text = r.CA.ToString();
+                row.CA.style.color = new StyleColor(Th.Tier(r.CA));
+                row.PA.text = r.PA.ToString();
+                row.PA.style.color = new StyleColor(Th.Tier(r.PA));
+                Th.ValueBar(row.CaBar, r.CA);
+                Th.ValueBar(row.PaBar, r.PA);
+                PaintMark(row, !_markStaff && p.Index == _markIdx);
+                // FM's own potential estimate (what its scouts and wonderkid lists go by), dim next to the true PA
+                row.FmPa.text = r.PerceivedPA > 0 ? r.PerceivedPA.ToString() : "–";
+                row.FmPa.style.color = new StyleColor(Dim);
+                // growth: none from FM's "done growing" age ("–"), else PA - CA
+                bool past = Model.PastGrowth(age);
+                int g = Model.GrowthRoom(r.CA, r.PA, age);
+                row.Growth.text = past ? "–" : g > 0 ? "+" + g : "0";
+                row.Growth.style.color = new StyleColor(past ? Dim : g >= 20 ? Th.Hex("#4CD68A") : g > 0 ? Th.Hex("#A8DE6E") : Dim);
+                // contract end from memory (a loanee's parent-club contract); amber within 12 months of the in-game date
+                var end = ContractEnd(p);
+                row.Contract.text = end.HasValue ? end.Value.ToString("MMM yyyy", CultureInfo.InvariantCulture) : "–";
+                bool soon = end.HasValue && GameDate.Today.HasValue && end.Value <= GameDate.Today.Value.AddMonths(12);
+                row.Contract.style.color = new StyleColor(!end.HasValue ? Dim : soon ? Th.Hex("#F0A04B") : Txt);
+                row.Club.text = ""; row.Value.text = CachedValueText(p) ?? "";   // FM's value if a VALUE sort or an earlier page asked it
+                row.Nation.text = MemReader.NationById(p.Nation)?.Adj ?? "";   // from memory (no FM request)
+                row.Pos.style.color = new StyleColor(Txt); row.Club.style.color = new StyleColor(Txt);   // staff mode dims some
+                var club = MemReader.ClubById(p.Club);   // from memory; FM's answer replaces it if it differs (loans?)
+                row.Club.text = club?.Short ?? "Free agent";
+                if (club == null) row.Club.style.color = new StyleColor(Dim);
+                bool test = ExpectedName(p).Length > 0;
+                var rw = row; var pl = p;
+                _rowFetch[i] = () => FetchExtras(rw, pl, gen, test);   // asked once the row is on screen
+            }
+            if (!(_pageLabel is null)) _pageLabel.text = $"{_page + 1} / {pages}";
+            ScrollTopIfAsked();
+            FetchVisibleRows();
+        }
+
+        // ------------------------------------------------------------ long pages: scroll, ask FM for the rows on screen only
+
+        static ScrollView _rowsScroll;
+        static VisualElement _rowsBox;
+        static readonly List<Action> _rowFetch = new();   // per row: its FM requests, until the row has been on screen
+        static bool _scrollTop;                           // a new query or page: show its first row
+
+        static void ClearRowFetches() { for (int i = 0; i < _rowFetch.Count; i++) _rowFetch[i] = null; }
+
+        static void ScrollTopIfAsked()
+        {
+            if (!_scrollTop || _rowsScroll is null) return;
+            _scrollTop = false;
+            try { _rowsScroll.scrollOffset = Vector2.zero; } catch { }
+        }
+
+        /// Every frame while open, and after a page is drawn: rows within (or near) the visible part of the list
+        /// ask FM for their club / value (players) or job / club (staff). Before the first layout the viewport is
+        /// unknown: the first rows a screen holds are asked then.
+        static void FetchVisibleRows()
+        {
+            if (_rowsScroll is null || _rowFetch.Count == 0) return;
+            if (DetailOpen) return;   // the list is hidden behind a detail
+            float off = 0f, h = 0f, screen = 0f;
+            try { off = _rowsScroll.scrollOffset.y; h = _rowsScroll.contentViewport.layout.height; } catch { }
+            try { screen = _rowsScroll.panel?.visualTree?.layout.height ?? 0f; } catch { }
+            bool laidOut = !float.IsNaN(h) && h >= 1f;
+            if (float.IsNaN(off) || off < 0f) off = 0f;
+            if (!laidOut) h = 1100f;
+            if (!float.IsNaN(screen) && screen > 1f && h > screen) h = screen;   // never more than a screen's worth
+            int first = Math.Max(0, (int)(off / RowH) - 3);
+            int last = Math.Min(_rowFetch.Count - 1, (int)((off + h) / RowH) + 3);
+            int ran = 0;
+            for (int i = first; i <= last; i++)
+            {
+                var a = _rowFetch[i];
+                if (a == null) continue;
+                _rowFetch[i] = null;
+                ran++;
+                try { a(); } catch (Exception e) { Log.ErrOnce("NFHub row fetch", e); }
+            }
+            // the list's size on screen, the first few times rows ask FM after layout (checks "only rows on screen")
+            if (ran > 0 && laidOut && _listGeoLogs < 6)
+            {
+                _listGeoLogs++;
+                float content = 0f;
+                try { content = _rowsScroll.contentContainer.layout.height; } catch { }
+                int shownRows = Math.Max(0, Math.Min(PageSize, ResultCount - _page * PageSize));
+                Log.W($"NFHub list: viewport {h:0}px (screen {screen:0}px), scrolled {off:0}px of {content:0}px -> rows {first + 1}-{Math.Min(last + 1, shownRows)} " +
+                      $"of {shownRows} in range, {ran} asked FM now");
+            }
+        }
+
+        static int _listGeoLogs;
+
+        /// Rows are built as the page size needs them (200 rows = 200 buttons, built once).
+        static void EnsureRows(int n)
+        {
+            if (_rowsBox is null || _rows.Count >= n) return;
+            while (_rows.Count < n) MakeRow(_rows.Count);
+            while (_rowFetch.Count < _rows.Count) _rowFetch.Add(null);
+            ShowModeSections();   // the new rows get the shown mode's column widths and players-only cells
+        }
+
+        static void SetPageSize(int size)
+        {
+            if (size == PageSize) return;
+            int firstShown = _page * PageSize;   // keep the first result shown on the page shown
+            _pageSize = size;
+            try { if (Plugin.HubRowsPerPage != null) Plugin.HubRowsPerPage.Value = size; } catch { }
+            _page = firstShown / size;
+            _scrollTop = true;
+            Log.W($"NFHub rows per page: {size}");
+            PaintPageSizes();
+            // staff: a page start that moved back passes people the board check found after they were paged past (kept
+            // in place so far): query again, as going back a page does
+            if (_staffMode && WantJobs && _page * size < firstShown) { RequeryStaff(keepPage: true); return; }
+            RenderPage();
+        }
+
+        /// Club and value come from the game itself, for the visible rows only (nationality is in memory).
+        static void FetchExtras(RowUi row, PlayerInfo p, int gen, bool selfTest)
+        {
+            var tv = Game.MakePersonValue(p.Index);
+            if (tv is null) return;
+            bool tally = _talliedPages < 2;
+            void Req(string path, Action<string> set)
+            {
+                if (tally) _extrasAsked++;
+                bool first = true;
+                var key = Game.RequestValue(tv, path, s =>
+                {
+                    if (tally && first) { first = false; _extrasAnswered++; }
+                    if (gen == _fetchGen && IsOpen) set(s);
+                });
+                if (key.m_key != 0) _rowKeys.Add(key);
+            }
+            Req("Club.Name", s =>
+            {
+                string fm = Clean(s);
+                NoteClubAnswer(p, fm);
+                if (fm.Length == 0) return;
+                row.Club.text = fm;
+                row.Club.style.color = new StyleColor(Txt);
+            });
+            {
+                if (tally) _extrasAsked++;
+                bool firstV = true;
+                var vk = Game.RequestRaw(tv, "TransferValueRange", v =>
+                {
+                    if (tally && firstV) { firstV = false; _extrasAnswered++; }
+                    string text = ValueRead(v, out double num);
+                    if (gen == _fetchGen) NoteValue(p.Index, num, text);   // the VALUE sort needn't ask again
+                    if (gen == _fetchGen && IsOpen) row.Value.text = text;
+                });
+                if (vk.m_key != 0) _rowKeys.Add(vk);
+            }
+            // personality label check (0.9.22): FM's own label where FM knows it (the user's players, scouted ones)
+            // against the PERSONALITY filter's rules on the stored values - logging only, for the first 400 players
+            if (_listLabelChecks < 400 && p.Pers != 0 && !_listLabelChecked.Contains(p.Index))
+                Req("Personality", s => NoteListLabel(p, s));
+
+            if (selfTest) StartSelfTest(tv, p.Name, p.Last, p.Search);
+        }
+
+        static readonly HashSet<int> _listLabelChecked = new();
+        static int _listLabelChecks, _listLabelAgree, _listLabelLogs;
+
+        /// FM's personality label for a listed player against NFHub's (Personality.Label on PlayerInfo.Pers, database
+        /// players' rules, as the PERSONALITY filter uses them): mismatches logged with the values, plus a tally.
+        /// Inside FM's callback: logging only, no exceptions.
+        static void NoteListLabel(PlayerInfo p, string raw)
+        {
+            try
+            {
+                string fm = Clean(raw).Trim();
+                if (fm.Length == 0 || fm.Equals("Scouting Required", StringComparison.OrdinalIgnoreCase) || _listLabelChecks >= 400) return;
+                var v = new byte[8];
+                if (!p.PersInto(v) || !_listLabelChecked.Add(p.Index)) return;
+                var r = p.Rec;
+                int det = MemReader.Display(r.Attrs[MemReader.AttrIndex["Determination"]]), lead = MemReader.Display(r.Attrs[MemReader.AttrIndex["Leadership"]]);
+                var age = GameDate.AgeOf(r);
+                string mine = Personality.Label(v, det, lead, age, false);
+                _listLabelChecks++;
+                if (Personality.SameLabel(fm, mine)) _listLabelAgree++;
+                else if (_listLabelLogs++ < 40)
+                    Log.W($"NFHub label check (list): {p.Name}: FM '{fm}', NFHub '{mine}' ({Personality.Describe(v, det, lead)}, age {(age.HasValue ? age.Value.ToString() : "?")})");
+                if (_listLabelChecks <= 3 || _listLabelChecks % 20 == 0)
+                    Log.W($"NFHub label check (list): {_listLabelAgree} of {_listLabelChecks} FM labels agree with NFHub's");
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub label check (list)", e); }
+        }
+
+        /// The reference self-test (once per session): FM's name for a reference built from a memory
+        /// index must be that person. Used by the player and the staff lists alike.
+        static void StartSelfTest(TypedValue tv, string name, string last, string search)
+        {
+            if (_selfTested) return;
+            // kept out of _rowKeys so paging can't cancel it before it answers; released from Tick
+            ReleaseSelfTest();   // an earlier, cancelled test's node
+            _selfTested = true;
+            _selfTestAt = Time.realtimeSinceStartup;
+            string expectLast = Fold(!string.IsNullOrEmpty(last) ? last : name ?? "");
+            int memGen = MemReader.Generation;
+            _selfTestKey = Game.RequestValue(tv, "Name", s =>
+            {
+                if (_selfTestAt < 0) return;
+                _selfTestAt = -1;
+                if (memGen != MemReader.Generation)
+                {
+                    // the memory table changed meanwhile (e.g. another save): this row's name says nothing
+                    _selfTested = false;
+                    Log.W("reference self-test: memory table changed while waiting - will run again");
+                    return;
+                }
+                string got = Fold(Clean(s));
+                bool ok = expectLast.Length > 0 && got.Length > 0 && (got.Contains(expectLast) || Fold(search ?? "").Contains(got));
+                Log.W($"reference self-test: memory '{name}' vs game '{Clean(s)}' -> {(ok ? "OK" : "MISMATCH")}");
+                if (!ok)
+                {
+                    _fetchGen++;   // every pending row callback is now stale and can't refill the cells
+                    _detailGen++;  // and the open detail's (its keys are released when it closes)
+                    Game.DisableReferences("name self-test failed");
+                    // FM's answers only: in staff mode JOB is FM's, BEST AT is from memory; for players it's the reverse
+                    foreach (var rw in _rows)
+                    {
+                        rw.Club.text = "";   // (nationality is from memory: it stays)
+                        if (_staffMode) rw.Pos.text = ""; else rw.Value.text = "";
+                    }
+                    BlankDetailReferenceData();
+                }
+            });
+        }
+
+        static float _selfTestAt = -1;
+        static Bindings.Key _selfTestKey;
+        static int _extrasAsked, _extrasAnswered, _talliedPages, _selfTestTimeouts;
+
+        /// Last name (or the shown name) folded for comparing with the game's answer; "" = nothing to compare.
+        static string ExpectedName(PlayerInfo p) => Fold(!string.IsNullOrEmpty(p.Last) ? p.Last : p.Name ?? "");
+
+        static void CheckSelfTestTimeout(float now)
+        {
+            if (_selfTestAt > 0 && now - _selfTestAt > 5f)
+            {
+                _selfTestAt = -1;
+                bool again = ++_selfTestTimeouts <= 3;
+                if (again) _selfTested = false;   // nothing was verified: try again on the next page shown
+                Log.W($"reference self-test: no answer from the game in 5 s{(again ? " - will try again" : "")}");
+            }
+            if (_selfTestAt < 0) ReleaseSelfTest();   // answered or timed out: remove its binding node
+        }
+
+        static void ReleaseSelfTest()
+        {
+            if (_selfTestKey.m_key == 0) return;
+            var k = _selfTestKey;
+            _selfTestKey = default;
+            Game.Release(k);
+        }
+
+        static string Clean(string s) => Ui.StripTags(Game.CleanName(s ?? ""));
+
+        static bool _valueLogged;
+
+        /// FM's transfer value is a small record (lower / upper value...). Show the money-looking parts.
+        static string ValueText(TypedValue v) => ValueRead(v, out _);
+
+        /// ValueText, plus a number to sort by (sortValue): the middle of the amounts shown ("$600K - $6M" -> 3.3M);
+        /// -1 when FM gives none ("No information from agent", scouting needed). Runs inside FM's callbacks: no throws.
+        static string ValueRead(TypedValue v, out double sortValue)
+        {
+            sortValue = -1;
+            string type = "";
+            try { type = v.DataType?.Name ?? ""; } catch { }
+            if (type == "String")
+            {
+                string s = Clean(v.AsString());
+                if (LooksMoney(s)) sortValue = MoneyMid(new[] { s });
+                return s;
+            }
+            var entries = Game.RecordEntries(v);
+            if (!_valueLogged && entries.Count > 0)
+            {
+                _valueLogged = true;
+                Log.W("NFHub value record: " + string.Join(" | ", entries.Select(e => e.name + "=" + Clean(e.text))));
+            }
+            var money = entries.Select(e => Clean(e.text)).Where(LooksMoney)
+                .Distinct().OrderBy(MoneyValue).ToList();   // low to high, whatever order the record keeps
+            sortValue = MoneyMid(money);
+            if (money.Count >= 2) return money[0] + " – " + money[money.Count - 1];
+            if (money.Count == 1) return money[0];
+            var words = entries.Select(e => Clean(e.text)).FirstOrDefault(t => !string.IsNullOrEmpty(t) && t.Length > 3 && t.Contains(' '));
+            return words ?? "";
+        }
+
+        /// An amount of money as FM writes it: digits with a currency sign or a K / M ending.
+        static bool LooksMoney(string t) => !string.IsNullOrEmpty(t) && t.Any(char.IsDigit) &&
+            (t.IndexOfAny(new[] { '$', '£', '€', '¥' }) >= 0 || t.EndsWith("M") || t.EndsWith("K") || t.EndsWith("m") || t.EndsWith("k"));
+
+        static readonly System.Text.RegularExpressions.Regex MoneyRx = new(@"(\d+(?:[.,]\d+)?)\s*([KkMmBb]?)");
+
+        /// "$75M", "£500K", "€1.2B" -> comparable number (for ordering only; the first amount in the text).
+        static double MoneyValue(string t)
+        {
+            var m = MoneyRx.Match(t ?? "");
+            return m.Success ? Amount(m) : 0;
+        }
+
+        /// The middle of the lowest and highest amount in these texts (every amount, also two in one text); -1: none.
+        static double MoneyMid(IEnumerable<string> texts)
+        {
+            double lo = double.MaxValue, hi = -1;
+            foreach (var t in texts)
+                foreach (System.Text.RegularExpressions.Match m in MoneyRx.Matches(t ?? ""))
+                {
+                    double n = Amount(m);
+                    if (n < lo) lo = n;
+                    if (n > hi) hi = n;
+                }
+            return hi < 0 ? -1 : (lo + hi) / 2;
+        }
+
+        static double Amount(System.Text.RegularExpressions.Match m)
+        {
+            double.TryParse(m.Groups[1].Value.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out var n);
+            switch (m.Groups[2].Value.ToUpperInvariant())
+            {
+                case "K": n *= 1e3; break;
+                case "M": n *= 1e6; break;
+                case "B": n *= 1e9; break;
+            }
+            return n;
+        }
+
+        static int ResultCount => _staffMode ? _staffResults.Count : _results.Count;
+
+        static void GoPage(int delta)
+        {
+            int pages = Math.Max(1, (ResultCount + PageSize - 1) / PageSize);
+            int target = Math.Max(0, Math.Min(_page + delta, pages - 1));
+            if (target == _page) return;   // already at the first/last page: nothing to re-request
+            bool back = target < _page;
+            _page = target;
+            _scrollTop = true;   // another page: start at its first row
+            // staff, going back: board members / other jobs found on the pages passed were kept in place so far; drop them now
+            if (_staffMode && back && WantJobs) { RequeryStaff(keepPage: true); return; }
+            RenderPage();
+        }
+
+        static void ReleaseRowKeys()
+        {
+            foreach (var k in _rowKeys) Game.Release(k);
+            _rowKeys.Clear();
+        }
+
+        static string PosString(PlayerRecord r)
+        {
+            var best = Enumerable.Range(0, 15).Where(i => r.Positions[i] >= 15)
+                .OrderByDescending(i => r.Positions[i]).Take(3).Select(i => MemReader.PosNames[i]);
+            var s = string.Join(" / ", best);
+            return s.Length > 0 ? s : MemReader.PosNames[Array.IndexOf(r.Positions, r.Positions.Max())];
+        }
+
+        static void UpdateStatus()
+        {
+            if (_status is null) return;
+            if (!(_ageNote is null)) _ageNote.style.display = new StyleEnum<DisplayStyle>(GameDate.Today.HasValue ? DisplayStyle.None : DisplayStyle.Flex);
+            var all = MemReader.All;
+            var staff = MemReader.Staff;
+            string state = all != null
+                ? (_staffMode ? (staff != null && staff.Length > 0
+                                    ? $"{staff.Length:N0} staff in the database" + (_boardHidden > 0 ? $"   ·   {_boardHidden:N0} board members hidden" : "") + (_jobHidden > 0 ? $"   ·   {_jobHidden:N0} in another job hidden" : "")
+                                    : "Staff not recognised in this game's database")
+                              : _clubMode ? ClubStatus()
+                              : $"{all.Length:N0} players in the database")
+                : MemReader.State == MemReader.Status.Ready ? "Reading the game database…"
+                : MemReader.State == MemReader.Status.Searching ? "Locating the game database…"
+                : "Waiting for the game database — open any player once if this stays";
+            // FM's own top-bar date is exact: shown as it is; the age-based estimate keeps its ≈ (~ in Skin) (0.10.5)
+            string date = !GameDate.Today.HasValue ? "   ·   ages appear once FM has shown a few players"
+                : GameDate.FromFm ? $"   ·   in-game date {GameDate.Today:d MMM yyyy}"
+                : $"   ·   in-game date ≈ {GameDate.Today:d MMM yyyy}";
+            _status.text = Th.G(state + date + ValueStatus());
+            if (!(_count is null)) _count.text = all == null ? "" : $"{ResultCount:N0} match";
+            if (!(_panelCount is null)) _panelCount.text = all == null ? "" : $"{ResultCount:N0} match";
+        }
+
+        // ------------------------------------------------------------ building blocks
+
+        static Color Txt => Th.Hex("#E6EDF3");
+        static Color Dim => Th.Hex("#8B949E");
+
+        static Button Btn(string text, Action onClick, float width = -1f, float fontSize = 13f)
+        {
+            var b = new Button { text = text };
+            Il2CppSystem.Action a = onClick;
+            _keep.Add(a);
+            b.add_clicked(a);
+            Ui.Box(b, Th.Hex("#FFFFFF", 0.07f), 4f, Th.Hex("#FFFFFF", 0.16f), 1f);
+            b.style.color = new StyleColor(Txt);
+            b.style.fontSize = new StyleLength(fontSize);
+            Ui.Pad(b, 8f, 3f);
+            Ui.Margin(b, 0f, 0f, 4f, 0f);
+            if (width > 0) b.style.width = new StyleLength(width);
+            Th.Button(b, text);   // Skin: cream outline, 3px corners, the skin's font
+            return b;
+        }
+
+        static Label Heading(string t)
+        {
+            var l = Th.Text(t, 11f, Dim, true);
+            Ui.Margin(l, 0f, 12f, 0f, 5f);
+            return l;
+        }
+
+        static VisualElement Stepper(Func<int> get, Action<int> set, int step, int min, int max) => Stepper(get, set, step, min, () => max);
+
+        static VisualElement Stepper(Func<int> get, Action<int> set, int step, int min, Func<int> maxOf)
+        {
+            var row = new VisualElement();
+            Ui.Row(row);
+            var val = Th.Text(get().ToString(), 13f, Txt, true);
+            val.style.width = new StyleLength(34f);
+            val.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
+            void Change(int d)
+            {
+                set(Math.Max(min, Math.Min(maxOf(), get() + d)));
+                val.text = get().ToString();
+                _dirty = true;
+            }
+            row.Add(Btn("−", () => Change(-step), 26f));
+            row.Add(val);
+            row.Add(Btn("+", () => Change(step), 26f));
+            _refreshers.Add(() => val.text = get().ToString());
+            return row;
+        }
+
+        static VisualElement Range(string label, Func<int> getMin, Action<int> setMin, Func<int> getMax, Action<int> setMax, int step, int min, int max) =>
+            Range(label, getMin, setMin, getMax, setMax, step, min, () => max);
+
+        static VisualElement Range(string label, Func<int> getMin, Action<int> setMin, Func<int> getMax, Action<int> setMax, int step, int min, Func<int> max)
+        {
+            var row = new VisualElement();
+            Ui.Row(row);
+            Ui.Margin(row, 0f, 3f, 0f, 3f);
+            var l = Th.Text(label, 13f, Txt);
+            l.style.width = new StyleLength(44f);
+            row.Add(l);
+            row.Add(Stepper(getMin, setMin, step, min, max));
+            var dash = Th.Text("–", 13f, Dim);
+            Ui.Margin(dash, 2f, 0f, 6f, 0f);
+            row.Add(dash);
+            row.Add(Stepper(getMax, setMax, step, min, max));
+            return row;
+        }
+
+        static string Pretty(string key) => key switch
+        {
+            "Movement" => "Off The Ball",
+            "TendencyToPunch" => "Punching",
+            "RushingOut" => "Rushing Out",
+            "OneOnOnes" => "One On Ones",
+            "FreeKicks" => "Free Kicks",
+            _ => string.Concat(key.Select((c, i) => i > 0 && char.IsUpper(c) ? " " + c : c.ToString())),
+        };
+
+        /// Show the filter sections and column titles that belong to the current mode.
+        static void ShowModeSections()
+        {
+            void Show(VisualElement e, bool on) { if (!(e is null)) e.style.display = new StyleEnum<DisplayStyle>(on ? DisplayStyle.Flex : DisplayStyle.None); }
+            foreach (var e in _playerOnly) Show(e, !_staffMode);
+            foreach (var e in _notClub) Show(e, !_staffMode && !_clubMode);
+            foreach (var e in _staffOnly) Show(e, _staffMode);
+            // job titles ("Head of Youth Development") need more room than position lists
+            // and "Director of football 16 · Recruitment analyst 15" more than a transfer value
+            float pos = _staffMode ? 250f : ColWidth("POSITION"), club = _staffMode ? 200f : ColWidth("CLUB"), nation = _staffMode ? 130f : ColWidth("NATION"),
+                  value = _staffMode ? 340f : ColWidth("VALUE");
+            void W(VisualElement e, float w) { if (!(e is null)) e.style.width = new StyleLength(w); }
+            // the header cells (sort buttons since 0.10.7: their width, not their label's)
+            W(HdrCell("POSITION"), pos); W(HdrCell("CLUB"), club); W(HdrCell("NATION"), nation); W(HdrCell("VALUE"), value);
+            foreach (var r in _rows) { W(r.Pos, pos); W(r.Club, club); W(r.Nation, nation); W(r.Value, value); }
+            // FM's potential estimate and the contract end: players only
+            Show(_hdrFmPa, !_staffMode);
+            Show(_hdrContract, !_staffMode);
+            foreach (var r in _rows) { Show(r.FmPa, !_staffMode); Show(r.Contract, !_staffMode); }
+            PaintSortHeaders();   // the titles of the mode (JOB, BEST AT / ROLE RATING) and its sort
+        }
+
+        static float ColWidth(string title) => Cols.First(c => c.title == title).width;
+
+        /// 0 PLAYERS, 1 STAFF, 2 CLUB (the players of the manager's club: HubClub).
+        static int ModeOf => _staffMode ? 1 : _clubMode ? 2 : 0;
+
+        /// PLAYERS / STAFF / CLUB. Each mode keeps its own filters and sort; the page starts at 1.
+        static void SetMode(int mode)
+        {
+            if (ModeOf == mode) return;
+            CloseDetail();
+            _modeSorts[ModeOf] = (_sort, _desc);
+            _staffMode = mode == 1;
+            _clubMode = mode == 2;
+            bool staff = _staffMode;
+            (_sort, _desc) = _modeSorts[mode];
+            if (_sort == SortKey.Role && (!staff || F.Role == Staff.Role.Any)) (_sort, _desc) = (staff ? SortKey.CA : SortKey.PA, true);
+            if (!SortableNow(_sort)) (_sort, _desc) = (SortKey.CA, true);   // staff: no position / club / value sort
+            RefreshTree();   // most people of the mode now shown first; leagues and clubs only for players
+            RefreshAll();
+            ApplyFilterSearch();   // the attribute list changes with the mode
+            Log.W("NFHub mode: " + (staff ? "staff" : _clubMode ? "club" : "players"));
+            // now, not on the next tick: until then the rows would still show the other mode's
+            // people while a row click already reads this mode's results
+            _dirty = _autoDirty = false;
+            Requery();
+        }
+
+        static void PaintChip(Button chip, bool on)
+        {
+            if (Th.Skin) { Th.Chip(chip, on); return; }
+            Ui.Box(chip, on ? Th.Hex("#F5C542", 0.25f) : Th.Hex("#FFFFFF", 0.07f), 4f,
+                   on ? Th.Hex("#F5C542", 0.8f) : Th.Hex("#FFFFFF", 0.16f), 1f);
+        }
+
+        static void RefreshAll()
+        {
+            if (!(_name is null)) _name.value = F.Name;
+            foreach (var r in _refreshers) r();
+            PaintSortHeaders();
+        }
+
+        // ------------------------------------------------------------ right: results
+
+        static readonly (string title, float width, SortKey? sort)[] Cols =
+        {
+            ("NAME", 330f, SortKey.Name), ("AGE", 64f, SortKey.Age), ("POSITION", 190f, SortKey.Pos),
+            ("CLUB", 260f, SortKey.Club), ("NATION", 180f, SortKey.Nation), ("CA", 70f, SortKey.CA), ("PA", 70f, SortKey.PA),
+            ("FM PA", 76f, SortKey.FmPa), ("+/-", 60f, SortKey.Growth), ("CONTRACT", 104f, SortKey.Contract), ("VALUE", 230f, SortKey.Value),
+        };
+        static VisualElement _hdrFmPa, _hdrContract;   // players only (staff: no FM estimate; contracts not read)
+        static readonly Dictionary<string, VisualElement> _hdrCells = new();   // each column's header cell, by its Cols title (widths per mode)
+
+        static VisualElement HdrCell(string title) => _hdrCells.TryGetValue(title, out var e) ? e : null;
+
+        /// The result list: column headers and the 20 rows (the bar above it is BuildTopBar).
+        static VisualElement BuildResults()
+        {
+            var col = new VisualElement();
+            Ui.Column(col);
+            col.style.flexGrow = new StyleFloat(1f);
+            if (Th.Skin) { Th.Sheet(col); Ui.Pad(col, 8f, 6f); }
+
+            // column headers (click to sort)
+            var hdr = new VisualElement();
+            Ui.Row(hdr);
+            Ui.Margin(hdr, 0f, 4f, 0f, 2f);
+            Ui.Pad(hdr, 10f, 6f);
+            hdr.style.backgroundColor = new StyleColor(Th.Hex("#161B22"));
+            if (Th.Skin)
+            {
+                Ui.Margin(hdr, 0f, 0f, 0f, 0f);
+                hdr.style.borderBottomWidth = new StyleFloat(1f);
+                hdr.style.borderBottomColor = new StyleColor(Th.Rule);
+            }
+            foreach (var (title, width, sort) in Cols)
+            {
+                if (sort.HasValue)
+                {
+                    var key = sort.Value;
+                    var b = new Button { text = "" };
+                    // first click: A-Z / soonest first or highest first (AscFirst); a click again turns it round. Staff:
+                    // JOB / CLUB / BEST AT don't sort (SortableNow)
+                    Il2CppSystem.Action a = (Action)(() =>
+                    {
+                        if (!SortableNow(key)) return;
+                        SetSort(key, _sort == key ? !_desc : !AscFirst(key));
+                        _dirty = true;
+                    });
+                    _keep.Add(a);
+                    b.add_clicked(a);
+                    Ui.Box(b, Color.clear, 0f);
+                    Ui.Pad(b, 0f, 0f);
+                    Ui.Margin(b, 0f, 0f, 0f, 0f);
+                    b.style.width = new StyleLength(width);
+                    b.style.alignItems = new StyleEnum<Align>(Align.FlexStart);
+                    var l = Th.Text(title, 11f, Dim, true);
+                    b.Add(l);
+                    _sortLabels[key] = l;
+                    if (Th.Skin)
+                    {
+                        // the skin's caption font has no ▼ ▲ (0.10.0 showed nothing): the arrow is a label of its own in
+                        // the body font, which has ↓ ↑
+                        Ui.Row(b);
+                        b.style.justifyContent = new StyleEnum<Justify>(Justify.FlexStart);
+                        var arrow = Th.Text("", 11f, Dim);
+                        Ui.Margin(arrow, 3f, 0f, 0f, 0f);
+                        b.Add(arrow);
+                        _sortArrows[key] = arrow;
+                    }
+                    hdr.Add(b);
+                    _hdrCells[title] = b;
+                    if (key == SortKey.FmPa) _hdrFmPa = b;
+                    if (key == SortKey.Contract) _hdrContract = b;
+                    if (key == SortKey.Pos) _hdrPos = l;   // "JOB" in staff mode (HeaderTitle); a caption-font sample (LookCheck)
+                }
+                else
+                {
+                    var l = Th.Text(title, 11f, Dim, true);
+                    l.style.width = new StyleLength(width);
+                    hdr.Add(l);
+                    _hdrCells[title] = l;
+                }
+            }
+            col.Add(hdr);
+
+            // rows, in a scroll view (a page holds up to 200; the column's height is fixed by the screen)
+            _rowsScroll = new ScrollView(ScrollViewMode.Vertical);
+            _rowsScroll.style.flexGrow = new StyleFloat(1f);
+            Th.Scroll(_rowsScroll);   // Skin: FM's thin scroll bar
+            try { _rowsScroll.mouseWheelScrollSize = RowH * 3f; } catch { }   // 3 rows per wheel step
+            col.Add(_rowsScroll);
+            _rowsBox = _rowsScroll.contentContainer;
+            if (Th.Skin) col.Add(Th.Legend());   // what the CA / PA colours mean
+            EnsureRows(PageSize);
+            PaintSortHeaders();
+            return col;
+        }
+
+        /// Result row i: a button (a click opens that row's detail) with one label per column.
+        static void MakeRow(int i)
+        {
+            var box = new Button { text = "" };
+            int ri = i;
+            Il2CppSystem.Action open = (Action)(() => OpenDetail(ri));
+            _keep.Add(open);
+            box.add_clicked(open);
+            Ui.Row(box);
+            box.style.height = new StyleLength(RowH);
+            box.style.flexShrink = new StyleFloat(0f);
+            Ui.Margin(box, 0f, 0f, 0f, 0f);
+            Ui.Pad(box, 10f, 0f);
+            Ui.Box(box, i % 2 == 0 ? Th.Hex("#FFFFFF", 0.025f) : Color.clear, 0f);
+            if (Th.Skin)
+            {
+                Ui.Box(box, Color.clear, 0f);
+                box.style.borderBottomWidth = new StyleFloat(1f);
+                box.style.borderBottomColor = new StyleColor(Th.Rule2);
+            }
+            Label Cell(string title, float size = 13f, bool bold = false)
+            {
+                var l = Th.Text("", size, Txt, bold);
+                l.style.width = new StyleLength(ColWidth(title));
+                l.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+                l.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
+                box.Add(l);
+                return l;
+            }
+            // in Cols order
+            var row = new RowUi { Box = box };
+            row.Name = Cell("NAME", 14f, true);
+            row.Age = Cell("AGE");
+            row.Pos = Cell("POSITION");
+            row.Club = Cell("CLUB");
+            row.Nation = Cell("NATION");
+            row.CA = Cell("CA", 14f, true);
+            row.PA = Cell("PA", 14f, true);
+            if (Th.Skin) { row.CaBar = SkinNumber(row.CA); row.PaBar = SkinNumber(row.PA); }
+            row.FmPa = Cell("FM PA");
+            row.Growth = Cell("+/-");
+            row.Contract = Cell("CONTRACT");
+            row.Value = Cell("VALUE");
+            _rows.Add(row);
+            _rowsBox.Add(box);
+        }
+
+        /// Skin: a CA / PA cell as tall as the row, in the skin's number font, with its value bar under the number.
+        static VisualElement SkinNumber(Label l)
+        {
+            Th.Font(l, Th.FontTitle);
+            l.style.alignSelf = new StyleEnum<Align>(Align.Stretch);
+            l.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleLeft);
+            return Th.NewValueBar(l);
+        }
+
+        // Skin: the row opened last keeps a blue mark (players and staff apart: their indexes are different lists)
+        static int _markIdx = -1;
+        static bool _markStaff;
+
+        static void PaintMark(RowUi row, bool on)
+        {
+            if (!Th.Skin || row?.Box is null) return;
+            row.Box.style.backgroundColor = new StyleColor(on ? Th.Sel : Color.clear);
+        }
+
+        static void MarkOpened(int ri, int index, bool staff)
+        {
+            if (!Th.Skin) return;
+            _markIdx = index;
+            _markStaff = staff;
+            for (int i = 0; i < _rows.Count; i++) PaintMark(_rows[i], i == ri);
+        }
+
+        static void SetSort(SortKey key, bool desc)
+        {
+            _sort = key;
+            _desc = desc;
+            PaintSortHeaders();
+        }
+
+        /// A column's title in the mode shown: staff mode has JOB for POSITION and BEST AT / ROLE RATING for VALUE.
+        static string HeaderTitle(SortKey key)
+        {
+            string t = Cols.First(c => c.sort == key).title;
+            if (!_staffMode) return t;
+            return key == SortKey.Pos ? "JOB" : key == SortKey.Value ? (F.Role != Staff.Role.Any ? "ROLE RATING" : "BEST AT") : t;
+        }
+
+        /// Every header's title (by mode) and the sort shown (gold, ↓ / ↑) - the one place header texts are set.
+        static void PaintSortHeaders()
+        {
+            foreach (var kv in _sortLabels)
+            {
+                string title = HeaderTitle(kv.Key);
+                bool on = kv.Key == _sort && SortableNow(kv.Key);
+                var color = new StyleColor(on ? Th.Hex("#F5C542") : Dim);
+                if (_sortArrows.TryGetValue(kv.Key, out var arrow))
+                {
+                    kv.Value.text = title;
+                    arrow.text = on ? (_desc ? "↓" : "↑") : "";
+                    arrow.style.color = color;
+                }
+                else kv.Value.text = on ? $"{title} {(_desc ? "▼" : "▲")}" : title;
+                kv.Value.style.color = color;
+            }
+        }
+    }
+}

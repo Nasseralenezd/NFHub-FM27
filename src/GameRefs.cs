@@ -1,0 +1,668 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using SI.Bindable;
+using SI.Bindable.Reference.Core;
+using SI.Core;
+using SI.Interop;
+using UnityEngine;
+using UnityEngine.UIElements;
+using System.Text.RegularExpressions;
+using DateTime = System.DateTime;
+
+namespace FM27CAPA
+{
+    static partial class Game
+    {
+        // ------------------------------------------------------------ person references for any player
+        //
+        // FM identifies a person as {UIRecordID=28, <session id>, DatabaseReferenceField = 0x01000000 + Index}.
+        // NFHub copies a reference the UI already uses and swaps the index, so it can ask the game for
+        // any player's club, nationality or value. Only enabled after the rule held for a real person,
+        // and name-checked once per session by NFHub.
+
+        const int DrfBase = 0x01000000;
+        const uint SessionPairId = 1198877028;   // the per-session pair ("Guid") in every reference
+        static int _drfOk, _drfBad, _refSession;
+        static PersonData _template;
+
+        static int SessionOf(InteropReference r)
+        {
+            if (r is null) return 0;
+            try
+            {
+                var l = r.m_id;
+                for (int i = 0; i < l.Count; i++) if (l[i].m_id == SessionPairId) return l[i].m_value;
+            }
+            catch { }
+            return 0;
+        }
+
+        // Sessions left behind (another save was loaded since). Never switched back to, so a leftover
+        // node from the old save can't flip the session again.
+        static readonly HashSet<int> _retiredSessions = new();
+
+        /// People from an earlier FM session (another save) belong to nothing on screen any more.
+        internal static bool InCurrentSession(PersonData pd)
+            => pd == null || pd.Session == 0 || _refSession == 0 || pd.Session == _refSession;
+
+        /// A new session id means another save was loaded (or FM restarted its game session):
+        /// references, the template, the memory table, the old save's people and the date
+        /// estimate are no longer valid. Main thread, outside binding callbacks.
+        static void NoteSession(InteropReference r)
+        {
+            int s = SessionOf(r);
+            if (s == 0 || s == _refSession || _retiredSessions.Contains(s)) return;
+            bool first = _refSession == 0;
+            if (!first) _retiredSessions.Add(_refSession);
+            _refSession = s;
+            if (first) return;
+            Log.W("new FM session detected (another save loaded) - resetting references, memory table and date");
+            _template = null;
+            _madeRefs.Clear();
+            _templateScans = 0;
+            _nextTemplateScan = 0;
+            DropOtherSessions();
+            _tried.Clear();
+            _discovery = _lastCandidate = null;
+            _distinctFailsInRow = 0;
+            MemReader.NewSession();      // the old save's table and index must not be shown or self-tested
+            // the early start works for the new save too (unique ids are the same in every save of a
+            // database); give the old save's memory a few seconds to go first
+            if (MemReader.LastUid >= 0) { _bootUid = MemReader.LastUid; _bootIndex = MemReader.LastIndex; }   // 0 = unusable: no early start
+            _bootTries = 0;
+            _nextBoot = Time.realtimeSinceStartup + 10f;
+            Hub.ResetSession();
+            GameDate.ResetSession();
+        }
+
+        /// Forget the previous save's people: remove their binding nodes, so their late answers
+        /// (ages, ids) can't feed this session, and they can't be picked to locate the new table.
+        static void DropOtherSessions()
+        {
+            var b = B;
+            int n = 0;
+            foreach (var pd in _people.Values.Where(p => !InCurrentSession(p)).ToList())
+            {
+                if (!(b is null))
+                    foreach (var k in pd.Keys) { try { var kk = k; b.Remove(ref kk); } catch { } }
+                pd.Keys.Clear();
+                _people.Remove(pd.Id);
+                n++;
+            }
+            if (n > 0) Log.W($"dropped {n} people from the previous save");
+        }
+
+        static void CheckDrf(PersonData pd)
+        {
+            if (pd.Ref is null || pd.Index < 0) return;
+            if (!PropIds.TryGetValue("DatabaseReferenceField", out var drfId)) return;
+            try
+            {
+                var l = pd.Ref.m_id;
+                for (int i = 0; i < l.Count; i++)
+                {
+                    var p = l[i];
+                    if (p.m_id != drfId) continue;
+                    if (p.m_value - DrfBase == pd.Index)
+                    {
+                        _drfOk++;
+                        // late answers from a previous session must not become the template
+                        if (_template == null && SessionOf(pd.Ref) == _refSession) _template = pd;
+                        if (_drfOk == 1) Log.W("person reference rule confirmed (DatabaseReferenceField = 0x01000000 + Index)");
+                    }
+                    else if (++_drfBad <= 5) Log.W($"person reference rule broken for {pd.Id}: index {pd.Index}");
+                }
+            }
+            catch (Exception e) { Log.ErrOnce("CheckDrf", e); }
+        }
+
+        static float _nextTemplateScan;
+        static int _templateScans;
+
+        /// Looks through FM's live data tree (manager, news, staff...) for person references.
+        /// Without a template: takes a person of this session and asks for its ids like any other
+        /// person (CheckDrf then makes it the template). Backs off to one scan every 30 s but never
+        /// gives up (the main menu has no people; a save loaded later does).
+        /// With a template: a scan every 30 s (and on every NFHub open) only watches for another
+        /// save - people of a session not seen before, even if no profile or table was shown yet.
+        /// A switch needs those people to outnumber the current session's people in the same scan,
+        /// because it can't be undone (the old session is retired for the launch).
+        static void FindTemplate(float now, bool force = false)
+        {
+            bool probe = _template != null;
+            if (!force && now < _nextTemplateScan) return;
+            if (probe) _nextTemplateScan = now + 30f;
+            else
+            {
+                _templateScans++;
+                _nextTemplateScan = now + Math.Min(30f, 2f * _templateScans);
+            }
+            var b = B;
+            if (b is null) return;
+            try
+            {
+                var q = new Queue<(IReadOnlyNode node, int depth)>();
+                var root = b.RootNode;
+                if (root is null) return;
+                q.Enqueue((root, 0));
+                int visited = 0, cur = 0, other = 0, otherS = 0;
+                TypedValue curV = null, otherV = null;
+                InteropReference curR = null, otherR = null;
+                while (q.Count > 0 && visited++ < 4000)
+                {
+                    var (n, d) = q.Dequeue();
+                    TypedValue v = null;
+                    try { v = n.Value; } catch { }
+                    var r = AsRef(v);
+                    if (IsPerson(r))
+                    {
+                        int s = SessionOf(r);
+                        if (_refSession == 0 || s == _refSession)
+                        {
+                            cur++;
+                            if (curR is null) { curV = v; curR = r; }
+                        }
+                        else if (s != 0 && !_retiredSessions.Contains(s) && (otherS == 0 || s == otherS))
+                        {
+                            other++;
+                            if (otherR is null) { otherV = v; otherR = r; otherS = s; }
+                        }
+                    }
+                    if (d >= 7) continue;
+                    IReadOnlyNode c = null;
+                    try { c = n.FirstChild; } catch { }
+                    int k = 0;
+                    while (!(c is null) && k++ < 200) { q.Enqueue((c, d + 1)); try { c = c.NextSibling; } catch { break; } }
+                }
+
+                TypedValue pick = null; InteropReference pickR = null;
+                if (!(otherR is null) && other > cur)
+                {
+                    Log.W($"data tree: {other} people of a new session vs {cur} of the current one");
+                    NoteSession(otherR);   // another save is loaded: its first person can be the template
+                    pick = otherV; pickR = otherR;
+                }
+                else
+                {
+                    if (!(otherR is null) && _otherSeenLogs++ < 3)
+                        Log.W($"data tree: {other} people of an unknown session, outnumbered by {cur} of the current one - ignored");
+                    if (!probe && !(curR is null)) { pick = curV; pickR = curR; }
+                }
+                if (pickR is null) return;
+                var pd = Person(pick, pickR);
+                EnsureCAPA(pd, false);
+                Log.W($"template person found in the data tree ({visited} nodes): {pd.Id}");
+                _nextTemplateScan = now + 30f; // wait for its ids to arrive (CheckDrf sets _template)
+            }
+            catch (Exception e) { Log.ErrOnce("FindTemplate", e); }
+        }
+
+        static int _otherSeenLogs;
+
+        /// The game's person Index in a person reference (DatabaseReferenceField - 0x01000000), or -1.
+        public static int IndexOfRef(InteropReference r)
+        {
+            if (r is null || !PropIds.TryGetValue("DatabaseReferenceField", out var drfId)) return -1;
+            try
+            {
+                var l = r.m_id;
+                for (int i = 0; i < l.Count; i++)
+                {
+                    var p = l[i];
+                    if (p.m_id == drfId) { int v = p.m_value - DrfBase; return v >= 0 ? v : -1; }
+                }
+            }
+            catch { }
+            return -1;
+        }
+
+        /// NFHub opening: notice a newly loaded save before the first page asks for club/nation/value.
+        public static void CheckSessionNow() => FindTemplate(Time.realtimeSinceStartup, true);
+
+        public static bool CanMakeReferences => _drfOk >= 1 && _drfBad == 0 && _template != null;
+
+        /// The DatabaseReferenceField rule held for a real person, was never contradicted, and the
+        /// NFHub name self-test hasn't turned it off (table sorting maps rows to players with it).
+        public static bool RefRuleTrusted => _drfOk >= 1 && _drfBad == 0;
+
+        /// References are off for the rest of this launch (the rule broke for a real person, or a
+        /// name check failed) - as opposed to "not ready yet" (no save loaded / no template yet).
+        public static bool ReferencesDisabled => _drfBad > 0;
+
+        static readonly Dictionary<int, TypedValue> _madeRefs = new();
+
+        /// A PersonReference value for any database index (null if not possible).
+        public static TypedValue MakePersonValue(int index)
+        {
+            if (!CanMakeReferences) return null;
+            if (_madeRefs.TryGetValue(index, out var cached)) return cached;
+            try
+            {
+                uint drfId = PropIds["DatabaseReferenceField"];
+                var src = _template.Ref.m_id;
+                var list = new Il2CppSystem.Collections.Generic.List<InteropReference.Pair>();
+                for (int i = 0; i < src.Count; i++)
+                {
+                    var p = src[i];
+                    list.Add(p.m_id == drfId ? new InteropReference.Pair(drfId, DrfBase + index) : p);
+                }
+                if (!InteropUtils.TryCreateReference(list, out IDataReference dr) || dr is null) return null;
+                var tv = TypedValue.CreateCopyFrom(_template.Src);
+                tv.SetValue(new Il2CppSystem.Object(dr.Pointer));
+                if (_madeRefs.Count > 2000) _madeRefs.Clear();
+                _madeRefs[index] = tv;
+                return tv;
+            }
+            catch (Exception e) { Log.ErrOnce("MakePersonValue", e); return null; }
+        }
+
+        /// Turn the reference feature off (e.g. a self-test name mismatch). Stays off for this launch.
+        public static void DisableReferences(string why)
+        {
+            if (_drfBad >= 99) return;
+            _drfBad = 99;
+            Log.W("person references disabled - " + why);
+        }
+
+        // Delegates handed to FM's binding system, kept alive exactly as long as their binding node.
+        static readonly Dictionary<ulong, object> _reqCallbacks = new();
+
+        static Bindings.Key Track(Bindings.Key key, object cb)
+        {
+            if (key.m_key != 0) _reqCallbacks[key.m_key] = cb;
+            return key;
+        }
+
+        /// Ask the game for one value of a reference; onValue gets the text (main thread), onNull
+        /// (optional) is told when the game answers "no value". The caller must Release the returned key when done.
+        public static Bindings.Key RequestValue(TypedValue src, string path, Action<string> onValue, Action onNull = null)
+        {
+            var b = B;
+            if (b is null || src is null) return default;
+            try
+            {
+                Action<Bindings.Key, TypedValue> a = (k, v) =>
+                {
+                    try
+                    {
+                        if (v is null || v.IsNull) { onNull?.Invoke(); return; }
+                        onValue(v.AsString());
+                    }
+                    catch (Exception e) { Log.ErrOnce("RequestValue cb " + path, e); }
+                };
+                Bindings.ValueChangedCallback cb = a;
+                return Track(BindingUtils.Request(b, src, path, Owner, cb), cb);
+            }
+            catch (Exception e) { Log.ErrOnce("RequestValue " + path, e); return default; }
+        }
+
+        /// Like RequestValue, but hands over the raw value (records, numbers...). onNull (optional): the game answered
+        /// "no value".
+        public static Bindings.Key RequestRaw(TypedValue src, string path, Action<TypedValue> onValue, Action onNull = null)
+        {
+            var b = B;
+            if (b is null || src is null) return default;
+            try
+            {
+                Action<Bindings.Key, TypedValue> a = (k, v) =>
+                {
+                    try
+                    {
+                        if (v is null || v.IsNull) { onNull?.Invoke(); return; }
+                        onValue(v);
+                    }
+                    catch (Exception e) { Log.ErrOnce("RequestRaw cb " + path, e); }
+                };
+                Bindings.ValueChangedCallback cb = a;
+                return Track(BindingUtils.Request(b, src, path, Owner, cb), cb);
+            }
+            catch (Exception e) { Log.ErrOnce("RequestRaw " + path, e); return default; }
+        }
+
+        // ---- requests with context values (0.9.7)
+        //
+        // Some properties need values from the screen around them: the property's reference class lists them
+        // (PersonReference.GetContextsInternal, disassembled: PositionalAbilitiesRoleTable = human, PositionMask,
+        // InPossession, team; JobString, MoraleString and SquadNumber need team, which is why they never answer
+        // without it). FM looks a context up by node name, from the request's parent up to the root of its tree.
+        // The contexts sit on an empty scope node ABOVE the person, as on FM's own panel. Not under the person
+        // (RequestBuilder.AddContext): names ignore case, so "team" there IS the person's property Team; FM fills
+        // it with the player's own club a frame later and asks again with that (0.9.7: every role of another
+        // club's player turned into "No Rating"; own players hid it). "human" is found at the root.
+
+        static readonly Dictionary<string, Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<char>> _spanChars = new();
+
+        /// The text as the span FM's binding calls take. The characters stay referenced here: the span itself holds
+        /// only a pointer to them.
+        static Il2CppSystem.ReadOnlySpan<char> Span(string s)
+        {
+            if (!_spanChars.TryGetValue(s, out var a))
+                _spanChars[s] = a = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<char>(s.ToCharArray());
+            return new Il2CppSystem.ReadOnlySpan<char>(a);
+        }
+
+        /// Like RequestRaw, with context values. onValue runs inside FM's callback (no exceptions, no releases there);
+        /// the caller must Release the returned key.
+        public static Bindings.Key RequestWithContext(TypedValue src, string path, (string name, TypedValue value)[] contexts, Action<TypedValue> onValue)
+        {
+            var b = B;
+            if (b is null || src is null) return default;
+            Bindings.Key scope = default;
+            try
+            {
+                Action<Bindings.Key, TypedValue> a = (k, v) =>
+                {
+                    try { if (!(v is null) && !v.IsNull) onValue(v); }
+                    catch (Exception e) { Log.ErrOnce("RequestWithContext cb " + path, e); }
+                };
+                Bindings.ValueChangedCallback cb = a;
+                // no value on the scope, so FM opens nothing under it; set flags 0: nothing is written back to FM
+                scope = BindingUtils.CreateUniqueChild(b, Bindings.RootKey, Span("NFHubScope-"), Bindings.NodeFlags.None);
+                if (scope.m_key == 0) return default;
+                foreach (var (name, value) in contexts)
+                {
+                    var n = Span(name);
+                    b.Set(ref scope, ref n, value, Bindings.NodeFlags.None, (Bindings.SetFlags)0);
+                }
+                BindingUtils.BuildRequest(b, scope, src).Bind(Span(path), Owner, cb);
+                return Track(scope, cb);   // the scope: removing it removes the request below it
+            }
+            catch (Exception e)
+            {
+                Log.ErrOnce("RequestWithContext " + path, e);
+                Release(scope);
+                return default;
+            }
+        }
+
+        const uint HumanPairId = 0x50625059;   // the "human" context id in a reference FM made from the manager's side (contract, report)
+
+        /// The human manager's person index from such a reference value (ContractReference...), or -1.
+        public static int HumanIndexOf(TypedValue v)
+        {
+            try
+            {
+                var r = v?.Get()?.TryCast<InteropReference>();
+                if (r is null) return -1;
+                var l = r.m_id;
+                for (int i = 0; i < l.Count; i++)
+                {
+                    var p = l[i];
+                    if (p.m_id == HumanPairId) { int x = p.m_value - DrfBase; return x >= 0 ? x : -1; }
+                }
+            }
+            catch (Exception e) { Log.ErrOnce("HumanIndexOf", e); }
+            return -1;
+        }
+
+        /// The team id of a team reference (DatabaseReferenceField = 0x18000000 + id, the team object's +0x08), or -1.
+        public static int TeamIdOf(TypedValue v)
+        {
+            var r = AsRef(v);
+            if (r is null || !PropIds.TryGetValue("DatabaseReferenceField", out var drfId)) return -1;
+            try
+            {
+                var l = r.m_id;
+                for (int i = 0; i < l.Count; i++)
+                {
+                    var p = l[i];
+                    if (p.m_id == drfId) return p.m_value >> 24 == 0x18 ? p.m_value & 0xFFFFFF : -1;
+                }
+            }
+            catch (Exception e) { Log.ErrOnce("TeamIdOf", e); }
+            return -1;
+        }
+
+        /// Copies of a list value's elements (FM's own values are pooled: a callback must not keep them).
+        public static List<TypedValue> ListItems(TypedValue v)
+        {
+            var res = new List<TypedValue>();
+            var l = v?.Get()?.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>();
+            if (l is null) return res;
+            for (int i = 0; i < l.Count; i++)
+            {
+                var e = l[i];
+                if (!(e is null) && !e.IsNull) res.Add(TypedValue.CreateCopyFrom(e));
+            }
+            return res;
+        }
+
+        /// Entries of a record value (FM's DynamicReference = dictionary of property -> value) as (name, text).
+        public static List<(string name, string text)> RecordEntries(TypedValue v)
+        {
+            var res = new List<(string, string)>();
+            try
+            {
+                var dict = v?.Get()?.TryCast<Il2CppSystem.Collections.Generic.Dictionary<uint, TypedValue>>();
+                if (dict is null) return res;
+                foreach (var kv in dict)
+                {
+                    string t = null;
+                    try { t = kv.Value is null || kv.Value.IsNull ? null : kv.Value.AsString(); } catch { }
+                    res.Add((PN(kv.Key), t));
+                }
+            }
+            catch (Exception e) { Log.ErrOnce("RecordEntries", e); }
+            return res;
+        }
+
+        /// One entry of a record value by property name (null: not a record, no such entry, or no value).
+        public static TypedValue RecordValue(TypedValue v, string name)
+        {
+            try
+            {
+                var dict = v?.Get()?.TryCast<Il2CppSystem.Collections.Generic.Dictionary<uint, TypedValue>>();
+                if (dict is null) return null;
+                foreach (var kv in dict)
+                    if (PN(kv.Key) == name) return kv.Value is null || kv.Value.IsNull ? null : kv.Value;
+            }
+            catch (Exception e) { Log.ErrOnce("RecordValue", e); }
+            return null;
+        }
+
+        /// Remove a binding node made by RequestValue/RequestRaw (main thread, outside callbacks).
+        public static void Release(Bindings.Key key)
+        {
+            if (key.m_key == 0) return;
+            var b = B;
+            if (!(b is null)) { try { b.Remove(ref key); } catch { } }
+            _reqCallbacks.Remove(key.m_key);
+        }
+
+        // ------------------------------------------------------------ early start
+
+        static string BootFile => Path.Combine(Path.GetDirectoryName(Log.Dir) ?? ".", "bootstrap.txt");
+        static int _bootUid = -2, _bootIndex = -1, _bootTries, _savedGen = -1;
+        static float _nextBoot;
+
+        /// Called every frame: start the memory reader from a remembered player as soon as
+        /// a save is loaded, keep the full index fresh, remember the key for next time.
+        static void BootTick(float now)
+        {
+            FindTemplate(now);
+            if (_bootUid == -2)
+            {
+                _bootUid = -1;
+                try
+                {
+                    if (File.Exists(BootFile))
+                    {
+                        var parts = File.ReadAllText(BootFile).Split(' ');
+                        _bootUid = int.Parse(parts[0]);
+                        _bootIndex = parts.Length > 1 ? int.Parse(parts[1]) : -1;
+                        Log.W($"remembered player for early start: uid {_bootUid}");
+                    }
+                }
+                catch { _bootUid = -1; }
+            }
+
+            var st = MemReader.State;
+            if (st == MemReader.Status.Ready)
+            {
+                MemReader.EnsureIndex();
+                MemReader.RefreshIndexIfOlderThan(600);   // only with RereadListMinutes > 0: new players (youth intakes...) join over time
+                if (_savedGen != MemReader.Generation)
+                {
+                    _savedGen = MemReader.Generation;
+                    if (MemReader.LastUid > 0)
+                    {
+                        try { File.WriteAllText(BootFile, $"{MemReader.LastUid} {MemReader.LastIndex}"); } catch { }
+                    }
+                    else if (MemReader.LastUid == 0)
+                    {
+                        // located by attributes: unique ids aren't where the early start looks for them
+                        _bootUid = 0;
+                        try { File.Delete(BootFile); } catch { }
+                    }
+                }
+                return;
+            }
+
+            // nobody on screen to locate the table with (or only people already tried, e.g. the
+            // manager): try the remembered player every 15 s (up to ~10 minutes per save)
+            if (st == MemReader.Status.Idle && _bootUid > 0 && _bootTries < 40 && now >= _nextBoot)
+            {
+                _nextBoot = now + 15f;
+                if (!_people.Values.Any(p => p.Uid > 0 && !_tried.Contains(p.Id) && InCurrentSession(p)))
+                {
+                    _bootTries++;
+                    MemReader.BeginBootstrap(_bootUid, _bootIndex);
+                }
+            }
+        }
+    }
+
+    /// Today's in-game date: FM's own top-bar date when readable, otherwise an estimate from
+    /// players whose age the game reports and whose date of birth is in memory
+    /// (age N means: N-th birthday passed, (N+1)-th not yet).
+    static class GameDate
+    {
+        static readonly List<(DateTime lo, DateTime hi)> _obs = new();
+        static DateTime? _today, _uiDate;
+        static bool? _dayFirst;   // learned from unambiguous top-bar dates; belongs to the launch (language)
+        static float _nextUi, _nextWide;
+        static readonly Regex DateRx = new Regex(@"(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})");
+
+        public static DateTime? Today => _uiDate ?? _today;
+
+        /// Today is FM's own top-bar date (exact). False: the age-based estimate, or not known yet.
+        public static bool FromFm => _uiDate.HasValue;
+
+        /// Another save was loaded: its date and players are different.
+        public static void ResetSession()
+        {
+            _obs.Clear();
+            _today = null;
+            _uiDate = null;
+        }
+
+        /// Every few seconds: read the date text in FM's top bar ("TUE 10/20/2026").
+        public static void TickUi(float now)
+        {
+            if (now < _nextUi) return;
+            _nextUi = now + 5f;
+            try
+            {
+                var root = Ui.MainRoot();
+                if (root is null) return;
+                var scope = Ui.Q(root, "MainNav", null);
+                bool wide = scope is null;
+                if (wide) { if (now < _nextWide) return; _nextWide = now + 30f; scope = root; }
+                var list = UQueryExtensions.Query(scope).ToList();
+                for (int i = 0; i < list.Count; i++)
+                {
+                    var te = list[i].TryCast<TextElement>();
+                    if (te is null) continue;
+                    var m = DateRx.Match(Ui.StripTags(te.text ?? ""));
+                    if (!m.Success) continue;
+                    var d = Choose(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value), wide);
+                    if (d == null) continue;
+                    if (_uiDate != d) Log.W($"in-game date from FM's top bar: {d:yyyy-MM-dd} ('{m.Value}')");
+                    _uiDate = d;
+                    return;
+                }
+            }
+            catch (Exception e) { Log.ErrOnce("GameDate ui", e); }
+        }
+
+        static bool InWindow(DateTime x)
+        {
+            if (_obs.Count == 0) return false;
+            var lo = _obs.Max(o => o.lo).AddDays(-3);
+            var hi = _obs.Min(o => o.hi).AddDays(3);
+            return x >= lo && x <= hi;
+        }
+
+        /// "a/b/y": decide day/month order. Unambiguous dates teach the order; ambiguous ones use it,
+        /// or the age-based window; otherwise no date (Today falls back to the estimate).
+        /// Text found by the wide fallback scan is only trusted inside the age-based window.
+        static DateTime? Choose(int a, int b, int y, bool wide)
+        {
+            if (!wide)
+            {
+                if (a > 12 && b <= 12) _dayFirst = true;
+                else if (b > 12 && a <= 12) _dayFirst = false;
+            }
+            var c = new List<DateTime>();
+            try { if (a >= 1 && a <= 12 && b >= 1 && b <= DateTime.DaysInMonth(y, a)) c.Add(new DateTime(y, a, b)); } catch { }
+            try { if (b >= 1 && b <= 12 && a >= 1 && a <= DateTime.DaysInMonth(y, b)) c.Add(new DateTime(y, b, a)); } catch { }
+            c = c.Distinct().ToList();
+            if (c.Count == 0) return null;
+            DateTime? pick = null;
+            if (c.Count == 1) pick = c[0];
+            else if (_dayFirst.HasValue) pick = _dayFirst.Value ? new DateTime(y, b, a) : new DateTime(y, a, b);
+            else
+            {
+                var inW = c.Where(InWindow).ToList();
+                if (inW.Count == 1) pick = inW[0];
+            }
+            if (pick != null && wide && !InWindow(pick.Value)) return null;
+            return pick;
+        }
+
+        public static void Observe(PersonData pd)
+        {
+            if (!Game.InCurrentSession(pd)) return;   // a late answer about the previous save's player
+            if (pd.Age < 0 || pd.Rec == null || pd.Rec.DobYear < 1900 || pd.Rec.DobDay < 1) return;
+            try
+            {
+                var dob = new DateTime(pd.Rec.DobYear, 1, 1).AddDays(pd.Rec.DobDay - 1);
+                var lo = dob.AddYears(pd.Age);
+                var hi = dob.AddYears(pd.Age + 1).AddDays(-1);
+                _obs.Add((lo, hi));
+                if (_obs.Count > 40) _obs.RemoveAt(0);
+                // the game moves on: drop the oldest observations until they agree again
+                while (_obs.Count > 1)
+                {
+                    var l = _obs.Max(o => o.lo);
+                    var h = _obs.Min(o => o.hi);
+                    if (l <= h) break;
+                    _obs.RemoveAt(0);
+                }
+                var before = _today;
+                _today = _obs.Max(o => o.lo);
+                if (before == null) Log.W($"in-game date estimated: {_today:yyyy-MM-dd} or later");
+            }
+            catch { }
+        }
+
+        /// Age in whole years on today's in-game date (null until known).
+        public static int? AgeOf(PlayerRecord r) => r == null ? null : AgeOf(r.DobDay, r.DobYear);
+
+        public static int? AgeOf(StaffRecord r) => r == null ? null : AgeOf(r.DobDay, r.DobYear);
+
+        /// Age in whole years for a date of birth stored as day-of-year + year (null until the date is known).
+        public static int? AgeOf(int dobDay, int dobYear)
+        {
+            var today = Today;
+            if (today == null || dobYear < 1900 || dobDay < 1) return null;
+            var dob = new DateTime(dobYear, 1, 1).AddDays(dobDay - 1);
+            var t = today.Value;
+            int age = t.Year - dob.Year;
+            if (t < dob.AddYears(age)) age--;
+            return age;
+        }
+    }
+}

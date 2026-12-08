@@ -1,0 +1,719 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using SI.Bindable;
+using SI.Core;
+using UnityEngine;
+using UnityEngine.UIElements;
+using DateTime = System.DateTime;
+
+namespace FM27CAPA
+{
+    /// NFHub STAFF mode: search over every staff member in the game database (true CA/PA and all
+    /// 22 staff attributes from memory, job / club / nation from FM for the shown rows), and a
+    /// staff detail shown in place of the results when a row is clicked.
+    ///
+    /// The same rules as the player side: the name is plain text (never FM link text, see
+    /// HubDetail), FM's answers for a reference are only shown when FM's name for it is this
+    /// person, and the profile opens only for FM report type NonPlayer.
+    static partial class Hub
+    {
+        static bool _staffMode;
+        static List<StaffInfo> _staffResults = new();
+        static StaffInfo[] _queriedStaff;
+        static Label _hdrPos;   // the POSITION / JOB header's label
+
+        // ------------------------------------------------------------ query
+
+        /// keepPage: the people listed before the current page stay listed even if they turned out to be
+        /// board members, so hiding them can't push anyone from this page onto a page already seen (they
+        /// go on the next full query, or when the user pages back - GoPage). boardOnly: re-run because
+        /// board members were found (HubBoard); the rows are only redrawn when the people on the page,
+        /// the memory snapshot or the known date changed.
+        static void RequeryStaff(bool keepPage, bool boardOnly = false)
+        {
+            HashSet<int> before = null;
+            if (keepPage && _page > 0)
+            {
+                before = new HashSet<int>();
+                for (int k = 0; k < Math.Min(_page * PageSize, _staffResults.Count); k++) before.Add(_staffResults[k].Index);
+            }
+            var prevStaff = _queriedStaff;
+            var prevDate = _dateAtQuery;
+            var all = MemReader.Staff;
+            _queriedStaff = all;
+            _queriedAll = MemReader.All;
+            _dateAtQuery = GameDate.Today;
+            var res = new List<StaffInfo>(4096);
+            int boardHidden = 0, jobHidden = 0;
+            if (all != null)
+            {
+                string q = Fold(F.Name.Trim());
+                var slots = Enumerable.Range(0, AttrSlots).Where(j => F.StaffAttrKey[j] != null && F.StaffAttrMin[j] > 0)
+                    .Select(j => (slot: Staff.ByKey[F.StaffAttrKey[j]].Slot, min: F.StaffAttrMin[j])).ToArray();
+                bool ageFilter = GameDate.Today.HasValue && (F.AgeMin > 14 || F.AgeMax < AgeTop);
+                var nations = F.Nations.Count > 0 ? F.Nations : null;
+                foreach (var s in all)
+                {
+                    var r = s.Rec;
+                    if (!GenderOk(s.Female)) continue;   // MEN / WOMEN / ALL (0.10.8)
+                    if (r.CA < F.CaMin || r.CA > F.CaMax || r.PA < F.PaMin || r.PA > F.PaMax) continue;
+                    if (F.GrowthMin > 0 && r.PA - r.CA < F.GrowthMin) continue;
+                    if (nations != null && !nations.Contains(s.Nation)) continue;
+                    if (ageFilter)
+                    {
+                        var age = GameDate.AgeOf(r);
+                        if (age.HasValue && (age < F.AgeMin || age > F.AgeMax)) continue;
+                    }
+                    bool attrsOk = true;
+                    foreach (var a in slots)
+                        if (r.Vals[a.slot] < a.min) { attrsOk = false; break; }
+                    if (!attrsOk) continue;
+                    if (q.Length > 0 && (s.Search == null || s.Search.IndexOf(q, StringComparison.Ordinal) < 0)) continue;
+                    if (KnownBoard(s) && !(before?.Contains(s.Index) ?? false)) { boardHidden++; continue; }   // president, owner, chairperson... (HubBoard)
+                    if (JobMismatch(s) && !(before?.Contains(s.Index) ?? false)) { jobHidden++; continue; }   // another job (a head coach in a coach search)
+                    res.Add(s);
+                }
+                if (_sort == SortKey.Role)
+                    foreach (var s in res) s.SortScore = Staff.Score(s.Rec, F.Role);   // once per person, not per comparison
+                res.Sort(StaffComparer());
+            }
+            _staffResults = res;
+            _boardHidden = boardHidden;
+            _jobHidden = jobHidden;
+            if (!keepPage) { _page = 0; _scrollTop = true; }
+            // (if board members emptied the last page, RenderStaffPage clamps back to the page before: deliberate)
+            if (boardOnly && ReferenceEquals(all, prevStaff) && prevDate == _dateAtQuery && ShowsSamePeople())
+            {
+                // nobody on this page went: keep the rows (and their FM answers), refresh the counts only
+                int pages = Math.Max(1, (res.Count + PageSize - 1) / PageSize);
+                if (!(_pageLabel is null)) _pageLabel.text = $"{_page + 1} / {pages}";
+                UpdateStatus();
+                return;
+            }
+            RenderPage();
+            UpdateStatus();
+            RebuildChips();
+            if (_logQuery != null)
+            {
+                Log.W($"NFHub staff {_logQuery}: {res.Count} matches (role {F.Role}, age {F.AgeMin}-{F.AgeMax}, CA {F.CaMin}-{F.CaMax}, PA {F.PaMin}-{F.PaMax}; {DescribeFilters()})");
+                _logQuery = null;
+            }
+        }
+
+        static Comparison<StaffInfo> StaffComparer()
+        {
+            int Dob(StaffInfo p) => p.Rec.DobYear * 400 + p.Rec.DobDay;
+            EnsureRanks();   // nation A-Z places (0.10.7)
+            var sort = _sort;
+            Comparison<StaffInfo> c = sort switch
+            {
+                SortKey.Name => (a, b) => string.Compare(a.Name, b.Name, CultureInfo.InvariantCulture, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace),
+                SortKey.Age => (a, b) => Dob(b).CompareTo(Dob(a)),
+                SortKey.CA => (a, b) => a.Rec.CA.CompareTo(b.Rec.CA),
+                SortKey.Growth => (a, b) => (a.Rec.PA - a.Rec.CA).CompareTo(b.Rec.PA - b.Rec.CA),
+                SortKey.Role => (a, b) => a.SortScore.CompareTo(b.SortScore),
+                SortKey.Nation => (a, b) => NationRank(a.Nation).CompareTo(NationRank(b.Nation)),
+                _ => (a, b) => a.Rec.PA.CompareTo(b.Rec.PA),
+            };
+            return (a, b) =>
+            {
+                // by nation: nobody's nation known last, in either direction
+                if (sort == SortKey.Nation)
+                {
+                    bool ma = NationRank(a.Nation) == int.MaxValue, mb = NationRank(b.Nation) == int.MaxValue;
+                    if (ma != mb) return ma ? 1 : -1;
+                }
+                int r = c(a, b);
+                if (_desc) r = -r;
+                if (r != 0) return r;
+                r = b.Rec.CA.CompareTo(a.Rec.CA);
+                // a total order: List.Sort is unstable, and equal keys (thousands share a CA) must not swap
+                // places between queries - keepPage paging relies on the order before the page staying put
+                return r != 0 ? r : a.Index.CompareTo(b.Index);
+            };
+        }
+
+        /// The last column: the chosen role's rating, or the two roles this person rates best in.
+        static string RoleText(StaffRecord r) =>
+            F.Role != Staff.Role.Any ? $"{Staff.RoleName(F.Role)} {Staff.Rating(r, F.Role):0.0}" : Staff.BestAt(r);
+
+        // ------------------------------------------------------------ results page
+
+        static readonly List<int> _shownStaff = new();   // person indexes on the staff page shown, in order
+
+        /// The current page of _staffResults holds exactly the people shown now, in the same order.
+        static bool ShowsSamePeople()
+        {
+            int pages = Math.Max(1, (_staffResults.Count + PageSize - 1) / PageSize);
+            int page = Math.Max(0, Math.Min(_page, pages - 1)), start = page * PageSize;
+            int n = Math.Max(0, Math.Min(PageSize, _staffResults.Count - start));
+            if (n != _shownStaff.Count || page != _page) return false;
+            for (int i = 0; i < n; i++) if (_staffResults[start + i].Index != _shownStaff[i]) return false;
+            return true;
+        }
+
+        static void RenderStaffPage()
+        {
+            LogJobTally();   // what FM answered for the page shown before (first pages only)
+            ReleaseRowKeys();
+            int gen = ++_fetchGen;
+            _refsAtRender = Game.CanMakeReferences;
+            EnsureRows(PageSize);
+            ClearRowFetches();
+            int pages = Math.Max(1, (_staffResults.Count + PageSize - 1) / PageSize);
+            _page = Math.Max(0, Math.Min(_page, pages - 1));
+            int start = _page * PageSize;
+            _shownStaff.Clear();
+            for (int k = start; k < Math.Min(start + PageSize, _staffResults.Count); k++) _shownStaff.Add(_staffResults[k].Index);
+            // the name self-test (once): whichever row with a name to compare asks FM first - rows ask once on screen
+            for (int i = 0; i < _rows.Count; i++)
+            {
+                var row = _rows[i];
+                int k = start + i;
+                if (i >= PageSize || k >= _staffResults.Count) { row.Box.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None); continue; }
+                row.Box.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+                var s = _staffResults[k];
+                var r = s.Rec;
+                row.Name.text = string.IsNullOrEmpty(s.Name) ? "#" + s.Index : s.Name;
+                var age = GameDate.AgeOf(r);
+                row.Age.text = age.HasValue ? age.Value.ToString() : (r.DobYear > 1900 ? "b." + r.DobYear : "");
+                row.Pos.text = "";   // job, from FM
+                row.CA.text = r.CA.ToString();
+                row.CA.style.color = new StyleColor(Th.Tier(r.CA));
+                row.PA.text = r.PA.ToString();
+                row.PA.style.color = new StyleColor(Th.Tier(r.PA));
+                Th.ValueBar(row.CaBar, r.CA);
+                Th.ValueBar(row.PaBar, r.PA);
+                PaintMark(row, _markStaff && s.Index == _markIdx);
+                int g = r.PA - r.CA;
+                row.Growth.text = g > 0 ? "+" + g : "0";
+                row.Growth.style.color = new StyleColor(g >= 20 ? Th.Hex("#4CD68A") : g > 0 ? Th.Hex("#A8DE6E") : Dim);
+                row.Club.text = "";
+                row.Nation.text = MemReader.NationById(s.Nation)?.Adj ?? "";   // from memory (no FM request)
+                row.Pos.style.color = new StyleColor(Txt); row.Club.style.color = new StyleColor(Txt);
+                row.Value.text = RoleText(r);
+                bool test = ExpectedStaffName(s).Length > 0;
+                var rw = row; var st = s;
+                _rowFetch[i] = () => FetchStaffExtras(rw, st, gen, test);   // asked once the row is on screen
+            }
+            if (!(_pageLabel is null)) _pageLabel.text = $"{_page + 1} / {pages}";
+            ScrollTopIfAsked();
+            FetchVisibleRows();
+        }
+
+        /// Job and club come from the game itself, for the visible rows only (nationality is in memory).
+        static void FetchStaffExtras(RowUi row, StaffInfo s, int gen, bool selfTest)
+        {
+            var tv = Game.MakePersonValue(s.Index);
+            if (tv is null) return;
+            void Req(string path, Action<string> set)
+            {
+                var key = Game.RequestValue(tv, path, v => { if (gen == _fetchGen && IsOpen) set(v); });
+                if (key.m_key != 0) _rowKeys.Add(key);
+            }
+            var ask = new JobAsk { At = Time.realtimeSinceStartup };
+            if (_jobTallyPages < 3) _jobAsks.Add(ask);   // what FM answers, summed up in the log for the first pages
+            Req("Club.Name", v =>
+            {
+                var c = Clean(v);
+                if (c.Length == 0) return;
+                row.Club.text = c;
+                row.Club.style.color = new StyleColor(Txt);
+            });
+            RequestJob(tv, () => gen == _fetchGen && IsOpen, (text, source) =>
+            {
+                row.Pos.text = text;
+                row.Pos.style.color = new StyleColor(source == PreferredJobSource ? Dim : Txt);   // a free agent's wish, not a job
+            }, unemployed =>
+            {
+                if (!unemployed)
+                {
+                    if (row.Club.text == "Free agent") { row.Club.text = ""; row.Club.style.color = new StyleColor(Txt); }
+                    return;
+                }
+                if (row.Club.text.Length > 0) return;
+                row.Club.text = "Free agent";
+                row.Club.style.color = new StyleColor(Dim);
+            }, _rowKeys, ask);
+            if (selfTest) StartSelfTest(tv, s.Name, s.Last, s.Search);
+        }
+
+        // ------------------------------------------------------------ job title (FM's line under a staff member's name)
+
+        /// Where FM keeps a staff member's job title: Job records (JobString, JobType, Team). FM's own staff
+        /// table columns: "clubjob" sorts by PrimaryClubJobRecord.JobString and shows that record,
+        /// "internationaljob" sorts by NationContractJob.JobType and shows that record (the same record type,
+        /// so its JobString is inferred, not yet seen with a real title), "preferredjob" = PreferredJob.JobString.
+        /// FM answers "-" for no such job.
+        /// In game (0.6.1): the person's plain JobString and "PrimaryClubJob.JobString" never answer outside
+        /// FM's screens; NationContractJob says "-" for people without a national-team job; PreferredJob
+        /// answers for everyone, but for someone employed it is only his wish (Ferguson: "Head Coach"), so
+        /// it is shown only for free agents - as FM's profile does ("Head of Youth Development").
+        static readonly string[] JobPaths = { "PrimaryClubJobRecord.JobString", "NationContractJob.JobString", "PreferredJob.JobString" };
+        const int PreferredJobSource = 2;
+
+        /// FM's text for "no job of this kind".
+        static bool NoJob(string t) => string.IsNullOrEmpty(t) || t == "-" || t == "–" || t == "—";
+
+        /// One person's job answers. Seen = the latest answer per path, for the log ('text', '' or null);
+        /// the last slot is IsUnemployed (FM's raw text).
+        sealed class JobAsk
+        {
+            public readonly string[] Got = new string[JobPaths.Length];
+            public readonly string[] Seen = new string[JobPaths.Length + 1];
+            public bool? Unemployed, SaidUnemployed;   // SaidUnemployed: FM's answer even when the row was no longer shown
+            public string Who;
+            public float At;
+            /// Every source answered with a real value (a null or empty one may still change: the 5 s timeout covers those)
+            public bool Complete => Seen.All(x => x != null && x != "null" && x != "''");
+        }
+
+        static readonly List<JobAsk> _jobAsks = new();
+        static int _jobTallyPages, _jobDetailLogs;
+
+        /// Asks FM for every job source and whether the person is unemployed. show(text, source) gets the
+        /// best answer so far ("" = none); answers arrive in any order, so a better one can replace a worse one.
+        static void RequestJob(TypedValue tv, Func<bool> live, Action<string, int> show, Action<bool> unemployed, List<Bindings.Key> keys, JobAsk a)
+        {
+            void Pick()
+            {
+                // club job, then national-team job; the preferred job only once FM said "unemployed"
+                for (int j = 0; j < JobPaths.Length; j++)
+                {
+                    if (j == PreferredJobSource && a.Unemployed != true) continue;
+                    if (!NoJob(a.Got[j])) { show(a.Got[j], j); return; }
+                }
+                show("", -1);
+            }
+            for (int i = 0; i < JobPaths.Length; i++)
+            {
+                int src = i;
+                var k = Game.RequestValue(tv, JobPaths[src], v =>
+                {
+                    string t = Clean(v).Trim();
+                    a.Seen[src] = "'" + t + "'";
+                    if (!live()) return;
+                    a.Got[src] = t;
+                    Pick();
+                }, () =>
+                {
+                    a.Seen[src] = "null";
+                    if (!live() || a.Got[src] == null) return;
+                    a.Got[src] = null;   // the job went away
+                    Pick();
+                });
+                if (k.m_key != 0) keys.Add(k);
+            }
+            var uk = Game.RequestValue(tv, "IsUnemployed", v =>
+            {
+                bool u = IsTrue(v);
+                a.Seen[JobPaths.Length] = "'" + (v ?? "").Trim() + "'";
+                a.SaidUnemployed = u;
+                if (!live()) return;
+                a.Unemployed = u;
+                unemployed(u);
+                Pick();
+            }, () => a.Seen[JobPaths.Length] = "null");
+            if (uk.m_key != 0) keys.Add(uk);
+        }
+
+        /// "PrimaryClubJobRecord 'Manager', NationContractJob '-', PreferredJob 'Head Coach', IsUnemployed 'False'" - a path without an answer shows as "no answer".
+        static string JobSeen(JobAsk a) =>
+            string.Join(", ", JobPaths.Select((p, i) => p.Replace(".JobString", "") + " " + (a.Seen[i] ?? "no answer")))
+            + ", IsUnemployed " + (a.Seen[JobPaths.Length] ?? "no answer");
+
+        /// The first staff pages: per job source, how many rows got text / '' / null / no answer.
+        static void LogJobTally()
+        {
+            if (_jobTallyPages >= 3 || _jobAsks.Count == 0) return;
+            // a page replaced within 1.5 s (typing, a refresh) had no time for FM to answer: drop it, keep the budget
+            if (Time.realtimeSinceStartup - _jobAsks[0].At < 1.5f) { _jobAsks.Clear(); return; }
+            _jobTallyPages++;
+            var parts = new List<string>();
+            for (int i = 0; i <= JobPaths.Length; i++)
+            {
+                string name = i < JobPaths.Length ? JobPaths[i].Replace(".JobString", "") : "IsUnemployed";
+                bool Empty(string seen) => seen == "''" || seen == "'-'" || seen == "'–'" || seen == "'—'";   // FM's "no job"
+                int text = _jobAsks.Count(x => x.Seen[i] != null && x.Seen[i] != "null" && !Empty(x.Seen[i]));
+                int empty = _jobAsks.Count(x => Empty(x.Seen[i])), nul = _jobAsks.Count(x => x.Seen[i] == "null"), none = _jobAsks.Count(x => x.Seen[i] == null);
+                parts.Add($"{name} {text}/{empty}/{nul}/{none}");
+            }
+            Log.W($"NFHub staff job answers on the page before (text/empty or dash/null/no answer of {_jobAsks.Count}): " + string.Join(", ", parts));
+            var sample = _jobAsks.FirstOrDefault(x => x.SaidUnemployed == true);
+            if (sample != null) Log.W("NFHub staff job, a free agent on that page: " + JobSeen(sample));
+            _jobAsks.Clear();
+        }
+
+        static JobAsk _sJobDiag;   // the open staff detail's answers, logged once (first 10 details)
+        static string _lastJobDiagWho;
+
+        /// Another save: the rows' pending answers belong to the old one.
+        static void ResetJobDiagnostics() { _jobAsks.Clear(); _sJobDiag = null; }
+
+        static void FlushStaffJobDiag()
+        {
+            var a = _sJobDiag;
+            if (a == null) return;
+            _sJobDiag = null;
+            Log.W($"NFHub staff detail job: {a.Who} - {JobSeen(a)}");
+        }
+
+        static bool IsTrue(string v) { v = (v ?? "").Trim(); return v == "1" || v.Equals("True", StringComparison.OrdinalIgnoreCase); }
+
+        static string ExpectedStaffName(StaffInfo s) => Fold(!string.IsNullOrEmpty(s.Last) ? s.Last : s.Name ?? "");
+
+        /// The reference self-test failed: whatever FM gave for the open detail belongs to someone else.
+        static void BlankDetailReferenceData()
+        {
+            if (_detail != null && !(_dClub is null))
+            {
+                _dClub.text = MemClubName(_detail.Club);   // back to the memory club
+                _dValue.text = "–";
+                _dNameOk = false;
+                UpdateNameHint();
+            }
+            if (_sdetail != null && !(_sJob is null))
+            {
+                _sJob.text = _sClub.text = "–";
+                _sNameOk = false;
+                UpdateStaffNameHint();
+            }
+        }
+
+        // ------------------------------------------------------------ staff detail
+
+        static VisualElement _sdetailCol, _sAttrs, _sRoles;
+        static StaffInfo _sdetail;
+        static Label _sName, _sNameHint, _sSub, _sJob, _sClub, _sNation, _sCa, _sPa, _sGrowth, _sBest, _sNote, _sOpenNote;
+        static Image _sPhoto;                     // facepack photo (DF11 and similar packs include staff)
+        static Label _sInitials, _sPhotoNote;
+        static bool _sRefsAt, _sAgeKnown;
+        static bool _sNameOk;    // FM's name for the person reference is exactly this person (safe to open the profile)
+        static bool _sIsStaff;   // FM's report type for the person is NonPlayer (FM opens its staff screen for those)
+
+        static void ShowStaffDetail(StaffInfo s)
+        {
+            FlushLabelCheck();   // a player detail open before this one
+            FlushStaffJobDiag();   // the previous detail's answers, as far as they came
+            ReleaseDetailKeys();
+            _detailGen++;
+            _sdetail = s;
+            _detail = null;
+            _sNameOk = _sIsStaff = false;
+            _closeAfterOpen = false;
+            if (!(_resultsCol is null)) _resultsCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            if (!(_detailCol is null)) _detailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            _sdetailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+            RenderStaffDetail();
+            FetchStaffDetailExtras(s);
+            Log.W($"NFHub staff detail: {s.Name} (index {s.Index}, CA {s.Rec.CA}, PA {s.Rec.PA}, best at {Staff.BestAt(s.Rec)})");
+        }
+
+        /// From DetailTick while the staff detail is open.
+        static void StaffDetailTick()
+        {
+            // the memory index was dropped (re-discovery) or switched off: its numbers can't be trusted
+            if (MemReader.All == null || MemReader.Staff == null) { CloseDetail(); return; }
+            // FM's person references turned on (or off) since the detail was filled: fill it again
+            if (Game.CanMakeReferences != _sRefsAt) { ShowStaffDetail(_sdetail); return; }
+            // the in-game date became known: show the real age
+            if (!_sAgeKnown && GameDate.Today.HasValue) RenderStaffDetailBody();
+            // the job answers are all in (or FM stays quiet on some): log them once
+            if (_sJobDiag != null && (_sJobDiag.Complete || Time.realtimeSinceStartup - _sJobDiag.At > 5f)) FlushStaffJobDiag();
+        }
+
+        static bool CanOpenStaffProfile => Plugin.OpenProfileFromHub.Value && _sNameOk && _sIsStaff && Game.CanMakeReferences;
+
+        static void UpdateStaffNameHint()
+        {
+            if (_sNameHint is null) return;
+            _sNameHint.text = CanOpenStaffProfile && ProfileOpener.SceneAllowsOpen()
+                ? "click the name: open the profile in FM (also copies the name)"
+                : "click the name to copy it";
+        }
+
+        static void OnStaffNameClicked()
+        {
+            try
+            {
+                var s = _sdetail;
+                if (s == null || _closeAfterOpen) return;   // already opening
+                bool copied = ProfileOpener.Copy(s.Name);
+                if (CanOpenStaffProfile)
+                {
+                    var tv = Game.MakePersonValue(s.Index);
+                    if (ProfileOpener.TryOpen(tv, $"{s.Name} (staff, index {s.Index})", true, out var why))
+                    {
+                        _sOpenNote.text = "Opening the profile in FM…";
+                        _closeAfterOpen = true;
+                        return;
+                    }
+                    _sOpenNote.text = $"Couldn't open the profile ({why})" + (copied ? " - name copied to the clipboard" : "");
+                    return;
+                }
+                _sOpenNote.text = copied ? $"'{s.Name}' copied to the clipboard" : "Couldn't copy the name";
+            }
+            catch (Exception e) { Log.Err("NFHub staff name click", e); }
+        }
+
+        static void FetchStaffDetailExtras(StaffInfo s)
+        {
+            _sJob.text = _sClub.text = "";
+            _sRefsAt = Game.CanMakeReferences;   // StaffDetailTick fills the detail again when this changes
+            var tv = Game.MakePersonValue(s.Index);
+            if (tv is null)
+            {
+                _sJob.text = "–"; _sClub.text = "–";
+                _sOpenNote.text = Game.ReferencesDisabled
+                    ? "FM's person references are off for this session (a name check failed) - job and club not shown."
+                    : "Job and club need FM's person references (not available yet).";
+                return;
+            }
+            int gen = _detailGen;
+            bool Live() => gen == _detailGen && ReferenceEquals(_sdetail, s) && IsOpen;
+            void Req(string path, Action<string> set)
+            {
+                var k = Game.RequestValue(tv, path, v => { if (Live()) set(v); });
+                if (k.m_key != 0) _detailKeys.Add(k);
+            }
+            Req("Club.Name", v => { var c = Clean(v); if (c.Length > 0) _sClub.text = c; });
+            Req("IsPersonFemale", v => NoteGenderCheck(s.Name, s.Index, s.Female, v));   // the memory bit vs FM (0.10.8)
+            var ask = new JobAsk { Who = $"{s.Name} (index {s.Index})", At = Time.realtimeSinceStartup };
+            // logged for the first 10 people (filling the same person again, e.g. references back on, costs no slot)
+            if (_jobDetailLogs < 10 || ask.Who == _lastJobDiagWho)
+            {
+                if (ask.Who != _lastJobDiagWho) _jobDetailLogs++;
+                _lastJobDiagWho = ask.Who;
+                _sJobDiag = ask;
+            }
+            RequestJob(tv, Live,
+                (text, source) => _sJob.text = source == PreferredJobSource ? text + "  (preferred)" : text,
+                unemployed =>
+                {
+                    if (unemployed) { if (_sClub.text.Length == 0) _sClub.text = "Free agent"; }
+                    else if (_sClub.text == "Free agent") _sClub.text = "";
+                },
+                _detailKeys, ask);
+            Req("Name", v => CheckStaffName(s, v));
+            // FM's own routing key for person screens: NonPlayer (1) gets the staff screen
+            Req("PersonReportTypeGroup", v =>
+            {
+                string t = (v ?? "").Trim();
+                _sIsStaff = t == "1" || t.Equals("NonPlayer", StringComparison.OrdinalIgnoreCase);
+                if (_reportTypeLogs++ < 10) Log.W($"NFHub staff detail: {s.Name} report type '{t}' -> {(_sIsStaff ? "staff screen" : "copy only")}");
+                UpdateStaffNameHint();
+            });
+        }
+
+        /// FM's name for the reference must be this person (the same check as for players);
+        /// otherwise job / club / nation belong to someone else.
+        static void CheckStaffName(StaffInfo s, string raw)
+        {
+            string got = Fold(Clean(raw));
+            string expect = ExpectedStaffName(s);
+            bool same = got.Length > 0 && expect.Length > 0 && (got.Contains(expect) || Fold(s.Search ?? "").Contains(got));
+            if (!same)
+            {
+                Log.W($"NFHub staff detail: FM names index {s.Index} '{Clean(raw)}', memory says '{s.Name}' - reference data not shown");
+                _detailGen++;   // later answers for this reference are dropped too
+                _sJob.text = _sClub.text = "–";
+                _sOpenNote.text = "FM's name for this person doesn't match - job and club not shown.";
+                if (expect.Length > 0) Game.DisableReferences("staff detail name mismatch");   // the rule is wrong: the list stops using it too
+                return;
+            }
+            // opening a profile needs FM's name to be the shown name, the common name, or contain first and last name
+            string full = Fold(s.Name ?? ""), first = Fold(s.First ?? ""), last = Fold(s.Last ?? ""), common = Fold(s.Common ?? "");
+            _sNameOk = got == full || (common.Length > 0 && got == common) ||
+                       (first.Length > 0 && last.Length > 0 && got.Contains(first) && got.Contains(last));
+            if (!_sNameOk) Log.W($"NFHub staff detail: FM's name '{Clean(raw)}' only loosely matches '{s.Name}' - name copy only");
+            UpdateStaffNameHint();
+        }
+
+        static void RenderStaffDetail()
+        {
+            var s = _sdetail;
+            if (s == null) return;
+            _sName.text = string.IsNullOrEmpty(s.Name) ? "#" + s.Index : s.Name;
+            _sOpenNote.text = "";
+            UpdateStaffNameHint();
+            SetPhoto(_sPhoto, _sInitials, _sPhotoNote, s.Uid, s.Name);
+            RenderStaffDetailBody();
+        }
+
+        static void RenderStaffDetailBody()
+        {
+            var s = _sdetail;
+            if (s == null) return;
+            var r = s.Rec;
+
+            var age = GameDate.AgeOf(r);
+            _sAgeKnown = GameDate.Today.HasValue;
+            var parts = new List<string> { age.HasValue ? $"Age {age.Value}" : "Age ?" };
+            if (r.DobYear > 1900 && r.DobDay > 0)
+                parts.Add("born " + new DateTime(r.DobYear, 1, 1).AddDays(r.DobDay - 1).ToString("d MMM yyyy", CultureInfo.InvariantCulture));
+            parts.Add("Staff");
+            _sSub.text = string.Join("   ·   ", parts);
+            _sNation.text = MemReader.NationById(s.Nation)?.Name ?? "–";   // from memory
+
+            Tile(_sCa, r.CA);
+            Tile(_sPa, r.PA);
+            int g = r.PA - r.CA;
+            _sGrowth.text = g > 0 ? "+" + g : "0";
+            _sGrowth.style.color = new StyleColor(g >= 20 ? Th.Hex("#4CD68A") : g > 0 ? Th.Hex("#A8DE6E") : Dim);
+
+            // role ratings, best first
+            var roles = Staff.Roles.Select(x => (x.label, score: Staff.Rating(r, x.role), raw: Staff.Score(r, x.role)))
+                .OrderByDescending(x => x.score).ThenByDescending(x => x.raw).ToList();   // ties at 20: the same order as the tile and BEST AT
+            // the tile picks from the same jobs as BEST AT (head-of variants only in the chips below)
+            var best = Staff.RoleDefs.Where(d => d.InBestAt).Select(d => (label: d.Label, score: Staff.Rating(r, d.Role), raw: Staff.Score(r, d.Role))).OrderByDescending(x => x.score).ThenByDescending(x => x.raw).First();
+            _sBest.text = $"{best.label} {best.score:0.0}";
+            _sBest.style.color = new StyleColor(Th.Attr(Staff.Round(best.score)));
+            _sRoles.Clear();
+            foreach (var (label, score, _) in roles)
+            {
+                var c = Th.Attr(Staff.Round(score));
+                var chip = Th.Text($"{label}  {score:0.0}", 12f, c, true);
+                Th.Box(chip, Th.Hex("#FFFFFF", 0.06f), 4f, c, 1f);
+                Ui.Pad(chip, 8f, 3f);
+                Ui.Margin(chip, 0f, 0f, 6f, 6f);
+                _sRoles.Add(chip);
+            }
+
+            // attributes in FM's four groups
+            _sAttrs.Clear();
+            foreach (var group in Staff.Groups)
+            {
+                var col = new VisualElement();
+                Ui.Column(col);
+                col.style.width = new StyleLength(250f);
+                Ui.Margin(col, 0f, 0f, 22f, 0f);
+                var h = Th.Text(group.ToUpperInvariant(), 11f, Dim, true);
+                Ui.Margin(h, 0f, 0f, 0f, 6f);
+                col.Add(h);
+                foreach (var a in Staff.Attrs.Where(a => a.Group == group))
+                {
+                    int v = r.Vals[a.Slot];
+                    var row = new VisualElement();
+                    Ui.Row(row);
+                    row.style.height = new StyleLength(21f);
+                    var name = Th.Text(a.Label, 13f, Txt);
+                    name.style.width = new StyleLength(190f);
+                    var val = Th.Text(v.ToString(), 14f, Th.Attr(v), true);
+                    val.style.width = new StyleLength(26f);
+                    val.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleRight);
+                    row.Add(name); row.Add(val);
+                    col.Add(row);
+                }
+                _sAttrs.Add(col);
+            }
+
+            _sNote.text = "Role ratings are NFHub's own: the average of the attributes each role needs (not FM's stars). " +
+                          "Staff CA/PA come from the game's memory; FM doesn't show them anywhere, so they can't be checked on an FM screen. " +
+                          "Attributes FM hides for this person (unscouted) are shown anyway.";
+        }
+
+        // ------------------------------------------------------------ build (once)
+
+        static VisualElement BuildStaffDetail()
+        {
+            var col = new VisualElement { name = "nfhub-staff-detail" };
+            Ui.Column(col);
+            col.style.flexGrow = new StyleFloat(1f);
+            Ui.Margin(col, 0f, 0f, 0f, 0f);
+            if (Th.Skin) { Th.Sheet(col); Ui.Pad(col, 14f, 10f); }
+            col.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+
+            // bar: back / note / close
+            var bar = new VisualElement();
+            Ui.Row(bar);
+            bar.style.justifyContent = new StyleEnum<Justify>(Justify.SpaceBetween);
+            bar.Add(Btn("‹  Back to results", CloseDetail, -1f, 14f));
+            var right = new VisualElement();
+            Ui.Row(right);
+            _sOpenNote = Th.Text("", 12f, Th.Hex("#F0A04B"));
+            Ui.Margin(_sOpenNote, 0f, 0f, 10f, 0f);
+            right.Add(_sOpenNote);
+            var close = Btn("✕  Close", CloseButton);
+            Ui.Margin(close, 12f, 0f, 0f, 0f);
+            right.Add(close);
+            bar.Add(right);
+            col.Add(bar);
+
+            var scroll = new ScrollView(ScrollViewMode.Vertical);
+            scroll.style.flexGrow = new StyleFloat(1f);
+            Th.Scroll(scroll);   // Skin: FM's thin scroll bar
+            col.Add(scroll);
+            var body = scroll.contentContainer;
+
+            // header card: photo | name (a plain button: copy / open profile, never FM link text), details, job / club / nation
+            var card = new VisualElement();
+            Ui.Row(card, center: false);
+            card.style.alignItems = new StyleEnum<Align>(Align.FlexStart);
+            Th.Box(card, Th.Hex("#161B22"), 8f, Th.Hex("#FFFFFF", 0.08f), 1f);
+            Ui.Pad(card, 16f, 12f);
+            Ui.Margin(card, 0f, 12f, 0f, 0f);
+            card.Add(PhotoBox("nfhub-staff-detail-photo", out _sPhoto, out _sInitials, out _sPhotoNote));
+            var head = new VisualElement();
+            Ui.Column(head);
+            head.style.flexGrow = new StyleFloat(1f);
+            head.style.flexShrink = new StyleFloat(1f);
+            Ui.Margin(head, 18f, 4f, 0f, 0f);
+            card.Add(head);
+            var nameRow = new VisualElement();
+            Ui.Row(nameRow);
+            var nameBtn = new Button { text = "", name = "nfhub-staff-detail-name" };
+            Il2CppSystem.Action onName = (Action)OnStaffNameClicked;
+            _keep.Add(onName);
+            nameBtn.add_clicked(onName);
+            Ui.Box(nameBtn, Color.clear, 0f);
+            Ui.Pad(nameBtn, 0f, 0f);
+            Ui.Margin(nameBtn, 0f, 0f, 0f, 0f);
+            _sName = Th.Text("", 28f, Txt, true);
+            nameBtn.Add(_sName);
+            nameRow.Add(nameBtn);
+            _sNameHint = Th.Text("", 12f, Dim);
+            Ui.Margin(_sNameHint, 14f, 0f, 0f, 0f);
+            nameRow.Add(_sNameHint);
+            head.Add(nameRow);
+            _sSub = Th.Text("", 14f, Dim);
+            Ui.Margin(_sSub, 0f, 6f, 0f, 10f);
+            head.Add(_sSub);
+            var info = new VisualElement();
+            Ui.Row(info);
+            info.Add(Field("JOB", out _sJob, 320f));
+            info.Add(Field("CLUB", out _sClub, 300f));
+            info.Add(Field("NATION", out _sNation, 220f));
+            head.Add(info);
+            body.Add(card);
+
+            var tiles = new VisualElement();
+            Ui.Row(tiles);
+            Ui.Margin(tiles, 0f, 12f, 0f, 0f);
+            tiles.Add(BigTile("CURRENT ABILITY", out _sCa));
+            tiles.Add(BigTile("POTENTIAL ABILITY", out _sPa));
+            tiles.Add(BigTile("GROWTH  (PA − CA)", out _sGrowth));
+            tiles.Add(BigTile("BEST ROLE", out _sBest));
+            body.Add(tiles);
+
+            body.Add(Heading("ROLE RATINGS  (1-20)"));
+            _sRoles = new VisualElement();
+            _sRoles.style.flexDirection = new StyleEnum<FlexDirection>(FlexDirection.Row);
+            _sRoles.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
+            body.Add(_sRoles);
+
+            body.Add(Heading("ATTRIBUTES  (1-20)"));
+            _sAttrs = new VisualElement();
+            Ui.Row(_sAttrs, center: false);
+            _sAttrs.style.alignItems = new StyleEnum<Align>(Align.FlexStart);
+            body.Add(_sAttrs);
+
+            _sNote = Th.Text("", 11f, Dim);
+            _sNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
+            Ui.Margin(_sNote, 0f, 12f, 0f, 0f);
+            body.Add(_sNote);
+            return col;
+        }
+    }
+}

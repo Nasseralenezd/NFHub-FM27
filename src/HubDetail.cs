@@ -1,0 +1,983 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using SI.Bindable;
+using SI.Core;
+using UnityEngine;
+using UnityEngine.UIElements;
+using DateTime = System.DateTime;
+
+namespace FM27CAPA
+{
+    /// NFHub player detail: shown in place of the results when a row is clicked.
+    /// Everything comes from the memory index (true CA/PA, every attribute incl. hidden ones,
+    /// position ratings, date of birth), plus club / nationality / value from FM.
+    ///
+    /// No FM name link here: in 0.5.0/0.5.1 the name was FM's link text in an SIText, and a click
+    /// ran FM's PersonReferenceClickedHandler, which looks up a "team context" from the screen the
+    /// text sits in. NFHub isn't an FM screen, so that lookup threw inside FM's data update and FM
+    /// shut down ("Application Error"). The name is plain text; FM's link text is never shown.
+    static partial class Hub
+    {
+        static VisualElement _resultsCol, _detailCol, _dAttrs;
+        static PlayerInfo _detail;
+        static Label _dName, _dNameHint, _dSub, _dClub, _dNation, _dValue, _dCa, _dPa, _dGrowth, _dEstimate, _dHidden, _dNote, _dOpenNote, _dAttrHead;
+        static Image _dPhoto;                                  // facepack photo (Facepack.cs)
+        static Label _dInitials, _dPhotoNote, _dBestPos;
+        static readonly Label[] _dDots = new Label[15];        // pitch dots, in MemReader.PosNames order
+
+        /// FM facts: cells of the header grid, after club / nation / value (hidden until FM answers; plain text only).
+        sealed class Fact { public string Path, Caption; public VisualElement Cell; public Label Value; }
+        static readonly List<Fact> _dFacts = new();
+        static readonly Dictionary<string, int> _factLogs = new();
+        static bool _dRefsAt;
+        static DateTime? _dAgeDate;   // the in-game date the detail body was drawn at (age, growth from 28)
+        static bool _dNameOk;          // FM's name for the person reference is exactly this player (safe to open its profile)
+        static bool _dIsPlayer;        // FM's report type for the person is Player (FM opens the player screen only for those)
+        static bool _closeAfterOpen;   // FM accepted the open request: close NFHub on the next frame
+        static int _reportTypeLogs;
+        static readonly List<Bindings.Key> _detailKeys = new();
+        static int _detailGen;
+
+        public static bool DetailOpen => _detail != null || _sdetail != null;
+
+        // ------------------------------------------------------------ open / close
+
+        static void OpenDetail(int row)
+        {
+            try
+            {
+                int k = _page * PageSize + row;
+                if (_staffMode)
+                {
+                    if (k < 0 || k >= _staffResults.Count || _sdetailCol is null) return;
+                    MarkOpened(row, _staffResults[k].Index, true);
+                    ShowStaffDetail(_staffResults[k]);
+                    return;
+                }
+                if (k < 0 || k >= _results.Count || _detailCol is null) return;
+                MarkOpened(row, _results[k].Index, false);
+                ShowDetail(_results[k]);
+            }
+            catch (Exception e) { Log.Err("NFHub detail", e); }
+        }
+
+        static void ShowDetail(PlayerInfo p)
+        {
+            FlushLabelCheck();   // the previous player's FM labels vs NFHub's, now that everything about him is in
+            ReleaseDetailKeys();
+            _detailGen++;
+            _detail = p;
+            _sdetail = null;
+            _dNameOk = _dIsPlayer = false;
+            _closeAfterOpen = false;
+            if (!(_resultsCol is null)) _resultsCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            if (!(_sdetailCol is null)) _sdetailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            _detailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+            _rolePos = BestPosition(p.Rec);
+            RenderDetail();
+            FetchDetailExtras(p);
+            StartRoles(p);
+            Log.W($"NFHub detail: {p.Name} (index {p.Index}, CA {p.Rec.CA}, PA {p.Rec.PA})");
+        }
+
+        /// Back to the results from either detail (player or staff).
+        static void CloseDetail()
+        {
+            if (_detail == null && _sdetail == null) return;
+            FlushLabelCheck();
+            FlushStaffJobDiag();
+            ReleaseDetailKeys();
+            _detailGen++;
+            _detail = null;
+            _sdetail = null;
+            _dNameOk = _dIsPlayer = false;
+            _sNameOk = _sIsStaff = false;
+            _closeAfterOpen = false;
+            if (!(_detailCol is null)) _detailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            if (!(_sdetailCol is null)) _sdetailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            if (!(_resultsCol is null)) _resultsCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+        }
+
+        static void ReleaseDetailKeys()
+        {
+            foreach (var k in _detailKeys) Game.Release(k);
+            _detailKeys.Clear();
+            ReleaseRoleKeys();
+        }
+
+        /// From Hub.Tick (main thread, outside binding callbacks). Returns true when NFHub was closed.
+        static bool DetailTick(float now)
+        {
+            // FM accepted "open profile": get out of the way (not inside the click, where FM may
+            // still be working on the request)
+            if (_closeAfterOpen) { _closeAfterOpen = false; Close("profile opened"); return true; }
+            if (_sdetail != null) { StaffDetailTick(); return false; }
+            if (_detail == null) return false;
+            // the memory index was dropped (re-discovery) or switched off (layout check): its numbers can't be trusted
+            if (MemReader.All == null) { CloseDetail(); return false; }
+            // FM's person references turned on (or off) since the detail was filled: fill it again
+            if (Game.CanMakeReferences != _dRefsAt) { ShowDetail(_detail); return false; }
+            // the in-game date became known: ages and projections can use the real age now
+            if (_dAgeDate != GameDate.Today) RenderDetailBody();   // date known or moved on: age and growth
+            RolesTick(now);   // FM's role ratings: ask, take the answers, draw (outside FM's callbacks)
+            return false;
+        }
+
+        static bool CanOpenProfile => Plugin.OpenProfileFromHub.Value && _dNameOk && _dIsPlayer && Game.CanMakeReferences;
+
+        static void UpdateNameHint()
+        {
+            if (_dNameHint is null) return;
+            _dNameHint.text = CanOpenProfile && ProfileOpener.SceneAllowsOpen()
+                ? "click the name: open the profile in FM (also copies the name)"
+                : "click the name to copy it";
+        }
+
+        /// Click on the name: copy it, and open the player's FM profile when that is possible
+        /// (FM's name for the reference was checked to be this player).
+        static void OnNameClicked()
+        {
+            try
+            {
+                var p = _detail;
+                if (p == null || _closeAfterOpen) return;   // already opening
+                bool copied = ProfileOpener.Copy(p.Name);
+                if (CanOpenProfile)
+                {
+                    var tv = Game.MakePersonValue(p.Index);
+                    if (ProfileOpener.TryOpen(tv, $"{p.Name} (index {p.Index})", out var why))
+                    {
+                        _dOpenNote.text = "Opening the profile in FM…";
+                        _closeAfterOpen = true;
+                        return;
+                    }
+                    _dOpenNote.text = $"Couldn't open the profile ({why})" + (copied ? " - name copied to the clipboard" : "");
+                    return;
+                }
+                _dOpenNote.text = copied ? $"'{p.Name}' copied to the clipboard" : "Couldn't copy the name";
+            }
+            catch (Exception e) { Log.Err("NFHub name click", e); }
+        }
+
+        // ------------------------------------------------------------ game data (club, nation, value, name check)
+
+        static void FetchDetailExtras(PlayerInfo p)
+        {
+            _dValue.text = "";   // (club and nation are from memory, set in RenderDetailBody)
+            HideFacts();
+            _dRefsAt = Game.CanMakeReferences;   // DetailTick fills the detail again when this changes
+            var tv = Game.MakePersonValue(p.Index);
+            if (tv is null)
+            {
+                _dValue.text = "–";
+                _dOpenNote.text = Game.ReferencesDisabled
+                    ? "FM's person references are off for this session (a name check failed) - value not shown (the club is from memory)."
+                    : "The value needs FM's person references (not available yet).";
+                return;
+            }
+            int gen = _detailGen;
+            bool Live() => gen == _detailGen && ReferenceEquals(_detail, p) && IsOpen;
+            void Req(string path, Action<string> set)
+            {
+                var k = Game.RequestValue(tv, path, s => { if (Live()) set(s); });
+                if (k.m_key != 0) _detailKeys.Add(k);
+            }
+            Req("Club.Name", s => { var fm = Clean(s); NoteClubAnswer(p, fm); if (fm.Length > 0) _dClub.text = fm; });
+            Req("Name", s => CheckName(p, s));
+            Req("IsPersonFemale", s => NoteGenderCheck(p.Name, p.Index, p.Female, s));   // the memory bit vs FM (0.10.8)
+            var vk = Game.RequestRaw(tv, "TransferValueRange", v => { if (Live()) _dValue.text = ValueText(v); });
+            if (vk.m_key != 0) _detailKeys.Add(vk);
+            // FM's own routing key for person screens: only Player (0) gets the player screen
+            Req("PersonReportTypeGroup", s =>
+            {
+                string t = (s ?? "").Trim();
+                _dIsPlayer = t == "0" || t.Equals("Player", StringComparison.OrdinalIgnoreCase);
+                if (_reportTypeLogs++ < 5) Log.W($"NFHub detail: {p.Name} report type '{t}' -> {(_dIsPlayer ? "player screen" : "copy only")}");
+                UpdateNameHint();
+            });
+            // newgen? (FM's portraits bind this on every screen): labels only newgens get apply then. Asked before
+            // the facts so it is usually known when FM's own personality label arrives for the check.
+            Req("Regenerated", s =>
+            {
+                bool ng = string.Equals((s ?? "").Trim(), "True", StringComparison.OrdinalIgnoreCase) || (s ?? "").Trim() == "1";
+                if (_regenLogs++ < 5) Log.W($"NFHub detail: {p.Name} Regenerated '{(s ?? "").Trim()}'");
+                if (ng != _dNewgen) { _dNewgen = ng; UpdatePersonalityLabels(); }
+            });
+            // facts (cells of the header grid): person properties that need no screen context
+            foreach (var f in _dFacts)
+            {
+                var fact = f;
+                var fk = Game.RequestRaw(tv, fact.Path, v => { if (Live()) ShowFact(fact, v); });
+                if (fk.m_key != 0) _detailKeys.Add(fk);
+            }
+        }
+
+        /// Hide every FM fact; NFHub's own personality / media handling (from memory) stay, in their colour.
+        static void HideFacts()
+        {
+            foreach (var f in _dFacts)
+            {
+                f.Value.text = "";
+                f.Value.style.color = new StyleColor(Txt);
+                f.Cell.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            }
+            _dPersFm = _dMediaFm = false;
+            ShowComputed(PersonalityPath, _dPersLabel);
+            ShowComputed(MediaPath, _dMediaLabel);
+        }
+
+        const string PersonalityPath = "Personality", MediaPath = "MediaHandling";
+        static readonly Color Computed = Ui.Hex("#79C0FF");   // NFHub's own label (FM shows "Scouting Required"); FM's profile
+        static Color ComputedHub => Th.Lit("#79C0FF");         // the same on NFHub's screens: FM's darker blue on light paper
+
+        static void ShowComputed(string path, string label)
+        {
+            if (string.IsNullOrEmpty(label)) return;
+            var f = _dFacts.FirstOrDefault(x => x.Path == path);
+            if (f == null) return;
+            f.Value.text = label;
+            f.Value.style.color = new StyleColor(ComputedHub);
+            f.Cell.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+        }
+
+        /// One FM answer for a fact cell (inside FM's callback: no exceptions, no key releases).
+        static void ShowFact(Fact f, TypedValue v)
+        {
+            try
+            {
+                string type = "";
+                try { type = v.DataType?.Name ?? ""; } catch { }
+                string raw = "";
+                try { raw = Clean(v.AsString()); } catch { }
+                string text = FactText(f.Path, raw);
+                _factLogs.TryGetValue(f.Path, out int n);
+                if (n < 3)
+                {
+                    _factLogs[f.Path] = n + 1;
+                    Log.W($"NFHub fact {f.Path}: {type} '{raw}' -> '{text}'");
+                }
+                // personality / media handling: FM's own label wins when FM knows it (it is the truth, and it checks
+                // NFHub's rules); when FM says "Scouting Required", NFHub's label from memory stays
+                if (f.Path == PersonalityPath || f.Path == MediaPath)
+                {
+                    bool pers = f.Path == PersonalityPath;
+                    string mine = pers ? _dPersLabel : _dMediaLabel;
+                    bool unknown = text.Length == 0 || text.Equals("Scouting Required", StringComparison.OrdinalIgnoreCase);
+                    if (!unknown) { if (pers) _dPersFmText = text; else _dMediaFmText = text; }   // compared when the detail closes
+                    if (unknown && !string.IsNullOrEmpty(mine)) return;   // keep NFHub's
+                    if (pers) _dPersFm = !unknown; else _dMediaFm = !unknown;
+                    f.Value.style.color = new StyleColor(Txt);
+                }
+                if (f.Path == ContractEndPath) NoteContractCheck(raw);
+                if (f.Path == TransferStatusPath || f.Path == LoanStatusPath)
+                {
+                    NoteListingCheck(raw, f.Path == TransferStatusPath ? 0 : 1);
+                    if (raw.Trim().Equals("Not set", StringComparison.OrdinalIgnoreCase)) text = "";
+                }
+                f.Value.text = text;
+                f.Cell.style.display = new StyleEnum<DisplayStyle>(text.Length > 0 ? DisplayStyle.Flex : DisplayStyle.None);
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub fact " + f.Path, e); }
+        }
+
+        // FM's FullContract is a reference (FM.UI.ContractReference), not a record: its parts are asked as
+        // child paths, the way FM's own screens bind them (diag/values_probe: EndDateDescription = "6/30/2030"
+        // or "N/A"; Wage is a record whose DisplayValue is FM's formatted text, e.g. "$17.51M p/a", in the
+        // player's currency setting).
+        const string ContractEndPath = "FullContract.EndDateDescription", WagePath = "FullContract.Wage.DisplayValue";
+        /// FM's listings ("Listed" / "Not set"): the transfer listing (TransferStatusDetails, 0.9.22) and the loan
+        /// listing (LoanStatusDetails), kept apart by FM like the two flags in memory.
+        const string TransferStatusPath = "TransferStatusDetails.TransferStatusDescription.Text";
+        const string LoanStatusPath = "LoanStatusDetails.TransferStatusDescription.Text";
+
+        static readonly HashSet<int>[] _listChecked = { new HashSet<int>(), new HashSet<int>() };   // 0 transfer, 1 loan
+        static readonly int[] _listChecks = new int[2], _listAgree = new int[2], _listLogs = new int[2];
+
+        /// FM's transfer (kind 0) or loan (kind 1) listing for the open player against the contract flags read from
+        /// memory (PlayerInfo.Listed): logged once per player, with a tally. Inside FM's callback: logging only, no exceptions.
+        static void NoteListingCheck(string raw, int kind)
+        {
+            try
+            {
+                var p = _detail;
+                string t = (raw ?? "").Trim();
+                if (p == null || t.Length == 0 || !_listChecked[kind].Add(p.Index)) return;
+                byte bit = kind == 0 ? PlayerInfo.ListedTransfer : PlayerInfo.ListedLoan;
+                string what = kind == 0 ? "transfer" : "loan";
+                bool fm = !t.Equals("Not set", StringComparison.OrdinalIgnoreCase), mem = (p.Listed & bit) != 0;
+                _listChecks[kind]++;
+                if (fm == mem) _listAgree[kind]++;
+                else if (_listLogs[kind]++ < 20) Log.W($"NFHub {what}-list check: {p.Name}: FM '{t}', memory {(mem ? "listed" : "not listed")}");
+                if (_listChecks[kind] <= 3 || _listChecks[kind] % 10 == 0)
+                    Log.W($"NFHub {what}-list check: {_listAgree[kind]} of {_listChecks[kind]} agree with FM (last: {p.Name} '{t}')");
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub listing check", e); }
+        }
+
+        /// Plain text for a fact, or "" when FM's answer isn't something to show (an object name, "-", "N/A"...).
+        /// Height and squad number come as FM numbers (DynamicNumber), e.g. "196".
+        static string FactText(string path, string raw)
+        {
+            string t = (raw ?? "").Trim();
+            if (t.Length == 0 || t == "-" || t == "–" || t.Equals("N/A", StringComparison.OrdinalIgnoreCase) ||
+                t.StartsWith("SI.") || t.StartsWith("FM.") || t.StartsWith("Il2Cpp") || t.Contains("Bindable")) return "";
+            bool num = double.TryParse(t, NumberStyles.Float, CultureInfo.InvariantCulture, out double d);
+            if (path == "Height" && num && d >= 1.2 && d <= 2.3) d *= 100;   // metres
+            if (path == "Height")
+            {
+                if (!num) return t;
+                if (d < 120 || d > 230) return "";
+                int inches = (int)Math.Round(d / 2.54);   // both units: FM shows feet and inches or cm, by setting
+                return $"{Math.Round(d)} cm  ({inches / 12}'{inches % 12}\")";
+            }
+            if (path == "SquadNumberBlankIfInvalid") return num && d >= 1 && d < 100 ? "#" + Math.Round(d) : "";
+            if (num && path != "InternationalSeniorCapsAndGoalsString") return "";   // a code where text was expected
+            if (path == ContractEndPath) return "until " + t;
+            return t.Length > 60 ? t.Substring(0, 60) + "…" : t;
+        }
+
+        // ------------------------------------------------------------ personality (Personality.cs)
+
+        static byte[] _dPers;                        // the 8 personality attributes from memory, or null
+        static string _dPersLabel, _dMediaLabel;     // NFHub's labels from them (null: not worked out)
+        static bool _dNewgen;                        // FM's "Regenerated" for this player (newgen-only labels apply)
+        static bool _dPersFm, _dMediaFm;             // the cell shows FM's own label (not NFHub's)
+        static string _dPersFmText, _dMediaFmText;   // FM's own labels for the open player (null: FM doesn't know them)
+        static readonly HashSet<string> _labelChecked = new();
+        static int _labelChecks, _labelAgree, _labelLogs, _regenLogs;
+
+        /// When a player detail is left: compare FM's labels with NFHub's (by then FM's "Regenerated", the age and the
+        /// name check are as final as they get). Main thread, outside FM's callbacks.
+        static void FlushLabelCheck()
+        {
+            try
+            {
+                if (_detail != null)   // (a failed name check cleared FM's labels: they were someone else's)
+                {
+                    if (_dPersFmText != null) NoteLabelCheck(PersonalityPath, _dPersFmText, _dPersLabel);
+                    if (_dMediaFmText != null) NoteLabelCheck(MediaPath, _dMediaFmText, _dMediaLabel);
+                }
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub label check", e); }
+            _dPersFmText = _dMediaFmText = null;
+        }
+
+        static readonly HashSet<int> _contractChecked = new();
+        static int _contractChecks, _contractAgree, _contractLogs;
+
+        /// FM's contract end for the open player (FullContract.EndDateDescription, in the user's date format, or
+        /// "N/A") against the one read from memory (MemReader.ReadContract): logged, once per player, with a tally.
+        /// Inside FM's callback: logging only, no exceptions.
+        static void NoteContractCheck(string raw)
+        {
+            try
+            {
+                var p = _detail;
+                if (p == null || string.IsNullOrWhiteSpace(raw) || !_contractChecked.Add(p.Index)) return;
+                var end = ContractEnd(p);
+                // the numbers in FM's text: a 4-digit year, and day + month in the user's order ("6/30/2030", "30.06.2030")
+                var nums = new List<int>();
+                int cur = -1;
+                foreach (char ch in raw + " ")
+                {
+                    if (ch >= '0' && ch <= '9') cur = (cur < 0 ? 0 : cur * 10) + (ch - '0');
+                    else if (cur >= 0) { nums.Add(cur); cur = -1; }
+                }
+                bool same;
+                if (nums.Count == 0) same = p.EndYear <= 0;   // "N/A": a contract without an end date (or a free agent's none)
+                else
+                {
+                    int year = nums.FirstOrDefault(n => n >= 1900);
+                    var dm = nums.Where(n => n < 1900).ToList();
+                    same = end.HasValue && year == end.Value.Year &&
+                           (dm.Count == 2 ? (dm[0] == end.Value.Month && dm[1] == end.Value.Day) || (dm[0] == end.Value.Day && dm[1] == end.Value.Month)
+                            : dm.Count == 1 && dm[0] == end.Value.Day);   // month as a word
+                }
+                _contractChecks++;
+                if (same) _contractAgree++;
+                if (!same && _contractLogs < 20)
+                {
+                    _contractLogs++;
+                    string mem = end.HasValue ? end.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : p.EndYear < 0 ? "no end date" : "no contract";
+                    Log.W($"NFHub contract check: {p.Name}: FM '{raw}', memory {mem}");
+                }
+                if (_contractChecks <= 3 || _contractChecks % 10 == 0)
+                    Log.W($"NFHub contract check: {_contractAgree} of {_contractChecks} contract end dates agree with FM");
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub contract check", e); }
+        }
+
+        /// Another save: the label check counts again.
+        static void ResetLabelCheck()
+        {
+            _contractChecked.Clear();
+            _contractChecks = _contractAgree = _contractLogs = 0;
+            for (int k = 0; k < 2; k++) { _listChecked[k].Clear(); _listChecks[k] = _listAgree[k] = _listLogs[k] = 0; }
+            _listLabelChecked.Clear();
+            _listLabelChecks = _listLabelAgree = _listLabelLogs = 0;
+            _labelChecked.Clear();
+            _labelChecks = _labelAgree = _labelLogs = 0;
+            _dPersFmText = _dMediaFmText = null;
+        }
+
+        static int PersDet(PlayerInfo p) => MemReader.Display(p.Rec.Attrs[MemReader.AttrIndex["Determination"]]);
+        static int PersLead(PlayerInfo p) => MemReader.Display(p.Rec.Attrs[MemReader.AttrIndex["Leadership"]]);
+
+        /// NFHub's labels for the open player (age, newgen and the memory values as known now), into the
+        /// personality / media cells unless they show FM's own label.
+        static void UpdatePersonalityLabels()
+        {
+            var p = _detail;
+            if (p == null) return;
+            _dPersLabel = _dPers == null ? null : Personality.Label(_dPers, PersDet(p), PersLead(p), GameDate.AgeOf(p.Rec), _dNewgen);
+            _dMediaLabel = _dPers == null ? null : Personality.Media(_dPers);
+            if (!_dPersFm) ShowComputed(PersonalityPath, _dPersLabel);
+            if (!_dMediaFm) ShowComputed(MediaPath, _dMediaLabel);
+        }
+
+        /// FM knows this player's label: compare it with NFHub's (counts in capa.log; the rules can be tuned from it).
+        /// Inside FM's callback: no exceptions, logging only.
+        static void NoteLabelCheck(string path, string fm, string mine)
+        {
+            var p = _detail;
+            if (p == null || string.IsNullOrEmpty(mine) || !_labelChecked.Add(path + "|" + p.Index)) return;
+            bool same = Personality.SameLabel(fm, mine);
+            _labelChecks++;
+            if (same) _labelAgree++;
+            if (!same && _labelLogs < 40)
+            {
+                _labelLogs++;
+                var age = GameDate.AgeOf(p.Rec);
+                Log.W($"NFHub {path.ToLowerInvariant()} check: {p.Name}: FM '{fm}', NFHub '{mine}' " +
+                      $"({Personality.Describe(_dPers, PersDet(p), PersLead(p))}, age {(age.HasValue ? age.Value.ToString() : "?")}, newgen {_dNewgen})");
+            }
+            if (_labelChecks % 10 == 0 || _labelChecks <= 3)
+                Log.W($"NFHub label check: {_labelAgree} of {_labelChecks} FM labels agree with NFHub's");
+        }
+
+        /// FM's name for the reference must be this player (the same check as the reference
+        /// self-test); otherwise club / nation / value belong to someone else. The name itself is
+        /// only compared, never displayed (it is FM link text - see the class comment).
+        static void CheckName(PlayerInfo p, string raw)
+        {
+            string got = Fold(Clean(raw));
+            string expect = ExpectedName(p);
+            bool same = got.Length > 0 && expect.Length > 0 && (got.Contains(expect) || Fold(p.Search ?? "").Contains(got));
+            if (!same)
+            {
+                // the reference names someone else: everything it gave (club, nation, value) is that
+                // other person's. Drop it, now and for later answers (keys are released on close).
+                Log.W($"NFHub detail: FM names index {p.Index} '{Clean(raw)}', memory says '{p.Name}' - reference data not shown");
+                _detailGen++;
+                _dClub.text = MemClubName(p.Club);   // FM's answer may have been someone else's
+                _dValue.text = "–";
+                _dNewgen = false;   // FM's "Regenerated" may have been the other person's too
+                _dPersFmText = _dMediaFmText = null;
+                HideFacts();   // they were the other person's too
+                UpdatePersonalityLabels();
+                _dOpenNote.text = "FM's name for this player doesn't match - value not shown (the club is from memory).";
+                if (expect.Length > 0) Game.DisableReferences("detail name mismatch");   // the rule is wrong: the list stops using it too
+                return;
+            }
+            // opening a profile needs more than "same surname": FM's name must be the shown name,
+            // the common name, or contain both the first and the last name
+            string full = Fold(p.Name ?? ""), first = Fold(p.First ?? ""), last = Fold(p.Last ?? ""), common = Fold(p.Common ?? "");
+            _dNameOk = got == full || (common.Length > 0 && got == common) ||
+                       (first.Length > 0 && last.Length > 0 && got.Contains(first) && got.Contains(last));
+            if (!_dNameOk) Log.W($"NFHub detail: FM's name '{Clean(raw)}' only loosely matches '{p.Name}' - name copy only");
+            UpdateNameHint();
+        }
+
+        // ------------------------------------------------------------ render
+
+        static void RenderDetail()
+        {
+            var p = _detail;
+            if (p == null) return;
+            var r = p.Rec;
+            _dName.text = string.IsNullOrEmpty(p.Name) ? "#" + p.Index : p.Name;
+            _dClub.text = MemClubName(p.Club);   // memory; FM's answer replaces it if it differs (once per open: a body re-render must not undo that)
+            _dOpenNote.text = "";
+            UpdateNameHint();
+            // photo from the facepack (by the unique id in memory); initials when there is none
+            SetPhoto(_dPhoto, _dInitials, _dPhotoNote, p.Uid, p.Name);
+            // personality attributes from memory (person +0x70); the labels are worked out in RenderDetailBody (they need the age)
+            _dPers = Personality.Read(p.Ptr, p.Uid);
+            _dNewgen = false;   // until FM answers "Regenerated"
+            _dPersFm = _dMediaFm = false;
+            RenderDetailBody();
+        }
+
+        /// The memory club as FM names it in its own lists ("Man City"), or "Free agent".
+        static string MemClubName(int club)
+        {
+            var c = MemReader.ClubById(club);
+            if (c == null) return "Free agent";
+            return string.IsNullOrEmpty(c.Short) ? c.Name ?? "" : c.Short;
+        }
+
+        static string Initials(string fullName)
+        {
+            var words = (fullName ?? "").Split(new[] { ' ', '-' }, StringSplitOptions.RemoveEmptyEntries);
+            if (words.Length == 0) return "?";
+            string s = words[0].Substring(0, 1);
+            if (words.Length > 1) s += words[words.Length - 1].Substring(0, 1);
+            return s.ToUpperInvariant();
+        }
+
+        /// Everything except the name and the Open profile button (re-run when the in-game date arrives).
+        static void RenderDetailBody()
+        {
+            var p = _detail;
+            if (p == null) return;
+            var r = p.Rec;
+            UpdatePersonalityLabels();   // the age (23+ labels) may have just become known
+
+            // age, birth date, positions, feet
+            var age = GameDate.AgeOf(r);
+            _dAgeDate = GameDate.Today;   // "date at render": a missing birth date must not re-render every frame
+            string born = "";
+            if (r.DobYear > 1900 && r.DobDay > 0)
+                born = new DateTime(r.DobYear, 1, 1).AddDays(r.DobDay - 1).ToString("d MMM yyyy", CultureInfo.InvariantCulture);
+            int Attr(string k) => MemReader.Display(r.Attrs[MemReader.AttrIndex[k]]);
+            byte lRaw = r.Attrs[MemReader.AttrIndex["LeftFoot"]], rRaw = r.Attrs[MemReader.AttrIndex["RightFoot"]];
+            int lf = MemReader.Display(lRaw), rf = MemReader.Display(rRaw);
+            // decided on the exact 1-100 values (the 1-20 ones are rounded)
+            string foot = (lf >= 15 && rf >= 15) || lRaw == rRaw ? "Either foot" : lRaw > rRaw ? "Left foot" : "Right foot";
+            var parts = new List<string>();
+            parts.Add(age.HasValue ? $"Age {age.Value}" : "Age ?");
+            if (born.Length > 0) parts.Add($"born {born}");
+            parts.Add($"{foot} (L {lf} · R {rf})");
+            _dSub.text = string.Join("   ·   ", parts);
+            _dNation.text = MemReader.NationById(p.Nation)?.Name ?? "–";   // from memory
+
+            // ability tiles
+            Tile(_dCa, r.CA);
+            Tile(_dPa, r.PA);
+            // growth: none from FM's "done growing" age (Model.GrowthEndAge), else PA - CA
+            bool past = Model.PastGrowth(age);
+            int g = Model.GrowthRoom(r.CA, r.PA, age);
+            _dGrowth.text = past ? "none" : g > 0 ? "+" + g : "0";
+            _dGrowth.style.color = new StyleColor(past ? Dim : g >= 20 ? Th.Hex("#4CD68A") : g > 0 ? Th.Hex("#A8DE6E") : Dim);
+            _dEstimate.text = r.PerceivedPA > 0 ? r.PerceivedPA.ToString() : "–";
+            _dEstimate.style.color = new StyleColor(Dim);
+
+            // positions on the pitch: a numbered dot for 10+, a faint dot for the rest; the best ones ringed
+            int bestV = r.Positions.Max();
+            bool rolesOn = Plugin.HubRoleRatings.Value;
+            for (int i = 0; i < 15; i++)
+            {
+                var dot = _dDots[i];
+                if (dot is null) continue;
+                int v = r.Positions[i];
+                bool shown = v >= 10;
+                float size = shown ? DotSize : 10f;
+                dot.text = shown ? v.ToString() : "";
+                var ds = dot.style;
+                ds.width = new StyleLength(size);
+                ds.height = new StyleLength(size);
+                ds.left = new StyleLength(PitchX[i] * PitchW - size / 2f);
+                ds.top = new StyleLength(PitchY[i] * PitchH - size / 2f);
+                bool picked = rolesOn && i == _rolePos;
+                Ui.Box(dot, shown ? PosColor(v) : Th.Hex("#FFFFFF", 0.16f), size / 2f,
+                       picked ? Th.Hex("#F5C542") : v == bestV && shown ? Th.Hex("#FFFFFF") : Color.clear, (picked || v == bestV) && shown ? 2f : 0f);
+                var hit = _dDotHits[i];   // click: the roles of that position
+                if (!(hit is null)) hit.style.display = new StyleEnum<DisplayStyle>(rolesOn && shown && PosMask[i] != 0 ? DisplayStyle.Flex : DisplayStyle.None);
+            }
+            var top = Enumerable.Range(0, 15).Where(i => r.Positions[i] >= 15).OrderByDescending(i => r.Positions[i]).ToList();
+            if (top.Count == 0) top = Enumerable.Range(0, 15).Where(i => r.Positions[i] == bestV).ToList();
+            _dBestPos.text = "Best:  " + string.Join("  ·  ", top.Take(6).Select(i => $"{MemReader.PosNames[i]} {r.Positions[i]}"));
+
+            // attributes: now, and where they could be at PA (the Projection estimate; none past growing age)
+            var group = Model.GroupFromRatings(r.Positions);
+            int ageY = age ?? 24;
+            double growth = Model.Growth(r.CA, r.PA, age);
+            _dAttrHead.text = Th.G(past ? "ATTRIBUTES" : "ATTRIBUTES  (now → at PA)");
+            _dAttrs.Clear();
+            foreach (var (title, attrs) in Model.Columns(group))
+            {
+                var col = new VisualElement();
+                Ui.Column(col);
+                col.style.width = new StyleLength(250f);
+                Ui.Margin(col, 0f, 0f, 22f, 0f);
+                var h = Th.Text(title.ToUpperInvariant(), 11f, Dim, true);
+                Ui.Margin(h, 0f, 0f, 0f, 6f);
+                col.Add(h);
+                foreach (var a in attrs)
+                {
+                    if (!MemReader.AttrIndex.TryGetValue(a.Key, out var ai)) continue;
+                    byte rv = r.Attrs[ai];
+                    int cur = MemReader.Display(rv);
+                    double w = Model.Weight(group, a.Key, ageY);
+                    int proj = Math.Max(cur, MemReader.Display((byte)Math.Min(100, Math.Round(rv + (100 - rv) * growth * w))));
+                    var row = new VisualElement();
+                    Ui.Row(row);
+                    row.style.height = new StyleLength(21f);
+                    var name = Th.Text(a.Label, 13f, Txt);
+                    name.style.width = new StyleLength(150f);
+                    var c = Th.Text(cur.ToString(), 14f, Th.Attr(cur), true);
+                    c.style.width = new StyleLength(26f);
+                    c.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleRight);
+                    row.Add(name); row.Add(c);
+                    if (proj > cur)
+                    {
+                        var arrow = Th.Text("→", 11f, Th.Hex("#6E7681"));
+                        arrow.style.width = new StyleLength(18f);
+                        arrow.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
+                        var pr = Th.Text(proj.ToString(), 13f, Th.Attr(proj), true);
+                        pr.style.width = new StyleLength(22f);
+                        var d = Th.Text("+" + (proj - cur), 11f, Th.Hex("#4CD68A"));
+                        Ui.Margin(d, 4f, 0f, 0f, 0f);
+                        row.Add(arrow); row.Add(pr); row.Add(d);
+                    }
+                    col.Add(row);
+                }
+                _dAttrs.Add(col);
+            }
+
+            _dHidden.text = $"Hidden:   Consistency {Attr("Consistency")}   ·   Important Matches {Attr("ImportantMatches")}   ·   " +
+                            $"Injury Proneness {Attr("InjuryProneness")}   ·   Versatility {Attr("Versatility")}   ·   Dirtiness {Attr("Dirtiness")}" +
+                            (_dPers == null ? "" : "\nPersonality:   " + string.Join("   ·   ",
+                                Personality.Names.Select((nm, i) => $"{Personality.Labels[i]} {_dPers[i]}")) +
+                                (string.IsNullOrEmpty(_dPersLabel) ? "" : "   (blue labels above: NFHub's reading of these, where FM says \"Scouting Required\")"));
+            _dNote.text = past
+                ? $"No growth expected at {ageY}: from {Model.GrowthEndAge} FM's own potential estimate equals a player's current ability" +
+                  (r.PA > r.CA ? $", so PA {r.PA} is not reachable any more (PA - CA is ability lost or never reached)" : $" (he is at his PA {r.PA})") +
+                  ". No arrows, no growth in the list." +
+                  (ageY >= 30 ? " Physical attributes usually decline from about 30." : "")
+                : $"Arrows: where each attribute could be at PA {r.PA} ({Model.GroupName(group)}). Estimate only - FM doesn't store " +
+                  "future attributes; growth depends on training, playing time, personality and injuries" +
+                  (!age.HasValue ? ". Age not known yet (in-game date) - the arrows assume age 24 until it is." : ".") +
+                  $" Growth stops counting at {Model.GrowthEndAge}.";
+        }
+
+        static void Tile(Label l, int v)
+        {
+            l.text = Ui.Num(v);
+            l.style.color = new StyleColor(Th.Tier(v));
+        }
+
+        static Color PosColor(int v) => Th.PosDot(v, ClassicPosColor(v));   // NFHub's own detail pitch: follows the look
+
+        /// FM's own screens (profile pitch dots, player card and training pitches: HubPitch / HubTipPitch) keep the
+        /// 0.9.22 colours whatever NFHub's look (literal values: Th.Hex and Dim follow the look).
+        static Color FmPosColor(int v) =>
+            v >= 18 ? Ui.Hex("#4CD68A") : v >= 15 ? Ui.Hex("#A8DE6E") : v >= 12 ? Ui.Hex("#E8D25A") : v >= 10 ? Ui.Hex("#F0A04B") : Ui.Hex("#8B949E");
+
+        static Color ClassicPosColor(int v) =>
+            v >= 18 ? Th.Hex("#4CD68A") : v >= 15 ? Th.Hex("#A8DE6E") : v >= 12 ? Th.Hex("#E8D25A") : v >= 10 ? Th.Hex("#F0A04B") : Dim;
+
+        // ------------------------------------------------------------ build (once)
+
+        static VisualElement BuildDetail()
+        {
+            var col = new VisualElement { name = "nfhub-detail" };
+            Ui.Column(col);
+            col.style.flexGrow = new StyleFloat(1f);
+            Ui.Margin(col, 0f, 0f, 0f, 0f);
+            if (Th.Skin) { Th.Sheet(col); Ui.Pad(col, 14f, 10f); }
+            col.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+
+            // bar: back / note / close
+            var bar = new VisualElement();
+            Ui.Row(bar);
+            bar.style.justifyContent = new StyleEnum<Justify>(Justify.SpaceBetween);
+            bar.Add(Btn("‹  Back to results", CloseDetail, -1f, 14f));
+            var right = new VisualElement();
+            Ui.Row(right);
+            _dOpenNote = Th.Text("", 12f, Th.Hex("#F0A04B"));
+            Ui.Margin(_dOpenNote, 0f, 0f, 10f, 0f);
+            right.Add(_dOpenNote);
+            var close = Btn("✕  Close", CloseButton);
+            Ui.Margin(close, 12f, 0f, 0f, 0f);
+            right.Add(close);
+            bar.Add(right);
+            col.Add(bar);
+
+            // everything below the bar scrolls (small screens)
+            var scroll = new ScrollView(ScrollViewMode.Vertical);
+            scroll.style.flexGrow = new StyleFloat(1f);
+            Th.Scroll(scroll);   // Skin: FM's thin scroll bar
+            col.Add(scroll);
+            var body = scroll.contentContainer;
+
+            // header card (0.9.1: compact, as tall as the pitch):
+            // photo | name, details, best positions, then one wrapping grid of club / nation / value + FM's facts | pitch | ability tiles
+            var head = new VisualElement();
+            Ui.Row(head, center: false);
+            head.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
+            head.style.alignItems = new StyleEnum<Align>(Align.FlexStart);
+            Th.Box(head, Th.Hex("#161B22"), 8f, Th.Hex("#FFFFFF", 0.08f), 1f);
+            Ui.Pad(head, 16f, 12f);
+            Ui.Margin(head, 0f, 10f, 0f, 0f);
+            head.Add(BuildPhoto());
+
+            var mid = new VisualElement();
+            Ui.Column(mid);
+            mid.style.flexGrow = new StyleFloat(1f);
+            mid.style.flexShrink = new StyleFloat(1f);
+            mid.style.flexBasis = new StyleLength(0f);
+            mid.style.minWidth = new StyleLength(420f);
+            Ui.Margin(mid, 18f, 0f, 0f, 0f);
+            // the name is a plain button (copy / open profile through ProfileOpener), never FM link text
+            var nameBtn = new Button { text = "", name = "nfhub-detail-name" };
+            Il2CppSystem.Action onName = (Action)OnNameClicked;
+            _keep.Add(onName);
+            nameBtn.add_clicked(onName);
+            Ui.Box(nameBtn, Color.clear, 0f);
+            Ui.Pad(nameBtn, 0f, 0f);
+            Ui.Margin(nameBtn, 0f, 0f, 0f, 0f);
+            nameBtn.style.alignSelf = new StyleEnum<Align>(Align.FlexStart);
+            _dName = Th.Text("", 30f, Txt, true);
+            _dName.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
+            nameBtn.Add(_dName);
+            mid.Add(nameBtn);
+            _dNameHint = Th.Text("", 11f, Dim);
+            Ui.Margin(_dNameHint, 0f, 2f, 0f, 0f);
+            mid.Add(_dNameHint);
+            _dSub = Th.Text("", 14f, Dim);
+            _dSub.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
+            Ui.Margin(_dSub, 0f, 6f, 0f, 0f);
+            mid.Add(_dSub);
+            // the best positions (15+), next to the pitch's dots: here the line has room and adds no height
+            _dBestPos = Th.Text("", 13f, Txt, true);
+            _dBestPos.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
+            Ui.Margin(_dBestPos, 0f, 4f, 0f, 12f);
+            mid.Add(_dBestPos);
+            // club / nation / value side by side, then FM's facts in the same grid
+            var grid = new VisualElement();
+            Ui.Row(grid, center: false);
+            grid.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
+            foreach (var fld in new[] { Field("CLUB", out _dClub, FactW), Field("NATION", out _dNation, FactW), Field("VALUE", out _dValue, FactW) })
+            {
+                Ui.Margin(fld, 0f, 0f, 14f, 10f);
+                grid.Add(fld);
+            }
+            AddFacts(grid);
+            mid.Add(grid);
+            head.Add(mid);
+
+            head.Add(BuildPitch());
+            head.Add(BuildTiles());
+            body.Add(head);
+
+            _dAttrHead = Heading("ATTRIBUTES  (now → at PA)");   // "ATTRIBUTES" past growing age (no arrows)
+            body.Add(_dAttrHead);
+            _dAttrs = new VisualElement();
+            Ui.Row(_dAttrs, center: false);
+            _dAttrs.style.alignItems = new StyleEnum<Align>(Align.FlexStart);
+            var attrRow = new VisualElement();   // attributes | role ratings (under them on a narrow screen)
+            Ui.Row(attrRow, center: false);
+            attrRow.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
+            attrRow.style.alignItems = new StyleEnum<Align>(Align.FlexStart);
+            attrRow.Add(_dAttrs);
+            attrRow.Add(BuildRoles());
+            body.Add(attrRow);
+
+            _dHidden = Th.Text("", 13f, Txt);
+            Ui.Margin(_dHidden, 0f, 12f, 0f, 0f);
+            body.Add(_dHidden);
+            _dNote = Th.Text("", 11f, Dim);
+            _dNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
+            Ui.Margin(_dNote, 0f, 8f, 0f, 0f);
+            body.Add(_dNote);
+            return col;
+        }
+
+        static VisualElement BuildPhoto() => PhotoBox("nfhub-detail-photo", out _dPhoto, out _dInitials, out _dPhotoNote);
+
+        /// A photo frame (player and staff detail): the facepack picture, or initials and a note when there is none.
+        static VisualElement PhotoBox(string name, out Image photo, out Label initials, out Label note)
+        {
+            var box = new VisualElement { name = name };
+            box.style.width = new StyleLength(156f);
+            box.style.height = new StyleLength(156f);
+            box.style.flexShrink = new StyleFloat(0f);
+            box.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            Th.Box(box, Th.Hex("#0D1117"), 8f, Th.Hex("#FFFFFF", 0.10f), 1f);
+            initials = Th.Text("", 46f, Th.Hex("#FFFFFF", 0.22f), true);
+            Ui.Absolute(initials, 0f, 0f, 0f, 0f);
+            initials.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
+            box.Add(initials);
+            photo = new Image { scaleMode = ScaleMode.ScaleToFit };
+            photo.pickingMode = PickingMode.Ignore;
+            Ui.Absolute(photo, 0f, 0f, 0f, 0f);
+            box.Add(photo);
+            note = Th.Text("", 10f, Dim);
+            Ui.Absolute(note, 0f, null, 0f, 8f);
+            note.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
+            box.Add(note);
+            return box;
+        }
+
+        /// Fill a photo frame for a person's unique id (Facepack.cs; initials when the pack has no picture).
+        static void SetPhoto(Image photo, Label initials, Label note, int uid, string name)
+        {
+            if (photo is null) return;
+            var tex = Facepack.Get(uid, out var why);
+            photo.image = tex;
+            initials.text = tex is null ? Initials(name) : "";
+            note.text = tex is null ? why : "";
+        }
+
+        // pitch (attack at the top); x / y as a share of the pitch, in MemReader.PosNames order:
+        //                                GK     SW     DL     DC     DR     DM     ML     MC     MR     AML    AMC    AMR    ST     WBL    WBR
+        static readonly float[] PitchX = { 0.50f, 0.50f, 0.14f, 0.50f, 0.86f, 0.50f, 0.14f, 0.50f, 0.86f, 0.14f, 0.50f, 0.86f, 0.50f, 0.14f, 0.86f };
+        static readonly float[] PitchY = { 0.93f, 0.81f, 0.69f, 0.69f, 0.69f, 0.56f, 0.42f, 0.42f, 0.42f, 0.26f, 0.26f, 0.26f, 0.10f, 0.56f, 0.56f };
+        const float PitchW = 162f, PitchH = 214f, DotSize = 24f;
+
+        static VisualElement BuildPitch()
+        {
+            var col = new VisualElement();
+            Ui.Column(col);
+            col.style.flexShrink = new StyleFloat(0f);
+            Ui.Margin(col, 18f, 0f, 0f, 0f);
+            var cap = Th.Text(Plugin.HubRoleRatings.Value ? "POSITIONS  (1-20, click for roles)" : "POSITIONS  (1-20)", 10f, Dim, true);
+            Ui.Margin(cap, 0f, 0f, 0f, 5f);
+            col.Add(cap);
+
+            var pitch = new VisualElement { name = "nfhub-detail-pitch" };
+            pitch.style.width = new StyleLength(PitchW);
+            pitch.style.height = new StyleLength(PitchH);
+            pitch.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            Th.Box(pitch, Th.Hex("#1D4D2E"), 6f, Th.Hex("#FFFFFF", 0.30f), 1f);
+            var line = Th.Hex("#FFFFFF", 0.22f);
+            void Mark(float l, float t, float w, float h, float radius, bool fill)
+            {
+                var m = new VisualElement();
+                m.pickingMode = PickingMode.Ignore;
+                Ui.Absolute(m, l, t);
+                m.style.width = new StyleLength(w);
+                m.style.height = new StyleLength(h);
+                if (fill) Ui.Box(m, line, 0f);
+                else Ui.Box(m, Color.clear, radius, line, 1f);
+                pitch.Add(m);
+            }
+            Mark(0f, PitchH / 2f, PitchW, 1f, 0f, true);                                   // halfway line
+            Mark(PitchW / 2f - 22f, PitchH / 2f - 22f, 44f, 44f, 22f, false);              // centre circle
+            float bw = PitchW * 0.58f, bh = PitchH * 0.15f, gw = PitchW * 0.28f, gh = PitchH * 0.06f;
+            Mark((PitchW - bw) / 2f, -1f, bw, bh, 0f, false);                               // penalty areas
+            Mark((PitchW - bw) / 2f, PitchH - bh + 1f, bw, bh, 0f, false);
+            Mark((PitchW - gw) / 2f, -1f, gw, gh, 0f, false);                               // goal areas
+            Mark((PitchW - gw) / 2f, PitchH - gh + 1f, gw, gh, 0f, false);
+
+            for (int i = 0; i < 15; i++)
+            {
+                var dot = Th.Text("", 12f, Th.DotInk, true);
+                Ui.Absolute(dot, PitchX[i] * PitchW - DotSize / 2f, PitchY[i] * PitchH - DotSize / 2f);
+                dot.style.width = new StyleLength(DotSize);
+                dot.style.height = new StyleLength(DotSize);
+                dot.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
+                _dDots[i] = dot;
+                pitch.Add(dot);
+                int hi = i;
+                var hit = new Button { text = "" };   // over the dot: click = the roles of that position
+                Il2CppSystem.Action pick = (Action)(() => SelectRolePosition(hi));
+                _keep.Add(pick);
+                hit.add_clicked(pick);
+                Ui.Absolute(hit, PitchX[i] * PitchW - DotSize / 2f - 2f, PitchY[i] * PitchH - DotSize / 2f - 2f);
+                hit.style.width = new StyleLength(DotSize + 4f);
+                hit.style.height = new StyleLength(DotSize + 4f);
+                Ui.Pad(hit, 0f, 0f);
+                Ui.Margin(hit, 0f, 0f, 0f, 0f);
+                Ui.Box(hit, Color.clear, DotSize / 2f + 2f);
+                hit.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+                _dDotHits[i] = hit;
+                pitch.Add(hit);
+            }
+            col.Add(pitch);
+            return col;
+        }
+
+        const float FactW = 196f;   // one cell of the club / nation / value / facts grid
+
+        /// Right of the header: the four ability tiles in a column (as tall as the pitch).
+        static VisualElement BuildTiles()
+        {
+            var col = new VisualElement();
+            Ui.Column(col);
+            col.style.flexShrink = new StyleFloat(0f);
+            Ui.Margin(col, 18f, 0f, 0f, 0f);
+            col.Add(HeadTile("CURRENT ABILITY", out _dCa));
+            col.Add(HeadTile("POTENTIAL ABILITY", out _dPa));
+            col.Add(HeadTile("GROWTH  (PA − CA)", out _dGrowth));
+            col.Add(HeadTile("FM'S PERCEIVED PA", out _dEstimate));
+            return col;
+        }
+
+        /// FM's facts about the player, as cells of the header grid (hidden until FM answers).
+        static void AddFacts(VisualElement facts)
+        {
+            _dFacts.Clear();
+            foreach (var (path, caption) in new[]
+            {
+                ("Height", "HEIGHT"), ("SquadNumberBlankIfInvalid", "SQUAD NO."),
+                ("Personality", "PERSONALITY"), ("MediaHandling", "MEDIA HANDLING"),
+                ("InternationalSeniorCapsAndGoalsString", "CAPS / GOALS"), ("MoraleString", "MORALE"),
+                (ContractEndPath, "CONTRACT"), (WagePath, "WAGE"),
+                ("ConditionString", "CONDITION"), (TransferStatusPath, "TRANSFER STATUS"), (LoanStatusPath, "LOAN STATUS"),
+            })
+            {
+                var cell = new VisualElement();
+                Ui.Column(cell);
+                cell.style.width = new StyleLength(FactW);
+                Ui.Margin(cell, 0f, 0f, 14f, 10f);
+                cell.Add(Th.Text(caption, 10f, Dim, true));
+                var v = Th.Text("", 15f, Txt, true);   // the same size as club / nation / value in the grid
+                v.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+                v.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
+                v.style.textOverflow = new StyleEnum<TextOverflow>(TextOverflow.Ellipsis);
+                Ui.Margin(v, 0f, 2f, 0f, 0f);
+                cell.Add(v);
+                cell.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+                facts.Add(cell);
+                _dFacts.Add(new Fact { Path = path, Caption = caption, Cell = cell, Value = v });
+            }
+        }
+
+        static VisualElement HeadTile(string caption, out Label value)
+        {
+            var t = new VisualElement();
+            Ui.Column(t);
+            Th.Box(t, Th.Hex("#FFFFFF", 0.05f), 6f, Th.Hex("#FFFFFF", 0.12f), 1f);
+            Ui.Pad(t, 12f, 4f);
+            Ui.Margin(t, 0f, 0f, 0f, 6f);
+            t.style.width = new StyleLength(186f);
+            t.Add(Th.Text(caption, 10f, Dim, true));
+            value = Th.Text("…", 24f, Txt, true);
+            t.Add(value);
+            return t;
+        }
+
+        static VisualElement Field(string caption, out Label value, float width)
+        {
+            var f = new VisualElement();
+            Ui.Column(f);
+            f.style.width = new StyleLength(width);
+            f.Add(Th.Text(caption, 10f, Dim, true));
+            value = Th.Text("", 15f, Txt, true);
+            value.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            value.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
+            value.style.textOverflow = new StyleEnum<TextOverflow>(TextOverflow.Ellipsis);   // long club / nation names
+            Ui.Margin(value, 0f, 2f, 0f, 0f);
+            f.Add(value);
+            return f;
+        }
+
+        static VisualElement BigTile(string caption, out Label value)
+        {
+            var t = new VisualElement();
+            Ui.Column(t);
+            Th.Box(t, Th.Hex("#FFFFFF", 0.05f), 6f, Th.Hex("#FFFFFF", 0.12f), 1f);
+            Ui.Pad(t, 14f, 8f);
+            Ui.Margin(t, 0f, 0f, 10f, 0f);
+            t.style.minWidth = new StyleLength(170f);
+            t.Add(Th.Text(caption, 10f, Dim, true));
+            value = Th.Text("…", 30f, Txt, true);
+            t.Add(value);
+            return t;
+        }
+    }
+}
