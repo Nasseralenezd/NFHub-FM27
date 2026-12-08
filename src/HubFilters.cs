@@ -96,6 +96,8 @@ namespace FM27CAPA
             Ui.Margin(counts, 20f, 0f, 0f, 0f);
             _count = Th.Text("", 20f, Txt, true);
             _status = Th.Text("", 12f, Dim);
+            // 0.10.16: one line - "2027" fell onto a line of its own (the column was squeezed with room to spare)
+            _status.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
             counts.Add(_count);
             counts.Add(_status);
             counts.Add(BuildUpdateNote());   // 0.10.9: what the update check found
