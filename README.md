@@ -204,9 +204,10 @@ in NFHub's top bar (it applies at the next start).
 <details>
 <summary><b>Something went wrong. What should I send?</b></summary>
 
-Open an [issue](https://github.com/Nasseralenezd/NFHub-FM27/issues) and attach these two files from the game folder:
+Open an [issue](https://github.com/Nasseralenezd/NFHub-FM27/issues) and attach these files from the game folder:
 
-- `BepInEx\plugins\FM27CAPA\diag\capa.log`
+- `BepInEx\plugins\FM27CAPA\diag\capa.log` (this game), and `capa-1.log` / `capa-2.log` next to it (the two games
+  before) if the problem happened earlier
 - `BepInEx\LogOutput.log`
 </details>
 
