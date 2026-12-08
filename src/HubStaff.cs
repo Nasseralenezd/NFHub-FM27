@@ -386,7 +386,7 @@ namespace FM27CAPA
 
         static VisualElement _sdetailCol, _sAttrs, _sRoles;
         static StaffInfo _sdetail;
-        static Label _sName, _sNameHint, _sSub, _sJob, _sClub, _sNation, _sCa, _sPa, _sGrowth, _sBest, _sNote, _sOpenNote;
+        static Label _sName, _sNameHint, _sSub, _sJob, _sClub, _sNation, _sCa, _sPa, _sGrowth, _sBest, _sBestNum, _sNote, _sOpenNote;
         static Image _sPhoto;                     // facepack photo (DF11 and similar packs include staff)
         static Label _sInitials, _sPhotoNote;
         static bool _sRefsAt, _sAgeKnown;
@@ -568,17 +568,36 @@ namespace FM27CAPA
                 .OrderByDescending(x => x.score).ThenByDescending(x => x.raw).ToList();   // ties at 20: the same order as the tile and BEST AT
             // the tile picks from the same jobs as BEST AT (head-of variants only in the chips below)
             var best = Staff.RoleDefs.Where(d => d.InBestAt).Select(d => (label: d.Label, score: Staff.Rating(r, d.Role), raw: Staff.Score(r, d.Role))).OrderByDescending(x => x.score).ThenByDescending(x => x.raw).First();
-            _sBest.text = $"{best.label} {best.score:0.0}";
-            _sBest.style.color = new StyleColor(Th.Attr(Staff.Round(best.score)));
+            // 0.10.15: the job in plain text, only the number in the attribute colour (as FM writes its attributes)
+            _sBest.text = best.label;
+            _sBestNum.text = best.score.ToString("0.0");
+            _sBestNum.style.color = new StyleColor(Th.Attr(Staff.Round(best.score)));
+            // role ratings: a box right of the attributes, rows like the attribute rows (name, number in its colour),
+            // best first down the left column, then the right one
             _sRoles.Clear();
-            foreach (var (label, score, _) in roles)
+            int perCol = (roles.Count + 1) / 2;
+            VisualElement rcol = null;
+            for (int i = 0; i < roles.Count; i++)
             {
-                var c = Th.Attr(Staff.Round(score));
-                var chip = Th.Text($"{label}  {score:0.0}", 12f, c, true);
-                Th.Box(chip, Th.Hex("#FFFFFF", 0.06f), 4f, c, 1f);
-                Ui.Pad(chip, 8f, 3f);
-                Ui.Margin(chip, 0f, 0f, 6f, 6f);
-                _sRoles.Add(chip);
+                if (i % perCol == 0)
+                {
+                    rcol = new VisualElement();
+                    Ui.Column(rcol);
+                    rcol.style.width = new StyleLength(236f);
+                    Ui.Margin(rcol, 0f, 0f, i == 0 ? 22f : 0f, 0f);
+                    _sRoles.Add(rcol);
+                }
+                var (label, score, _) = roles[i];
+                var row = new VisualElement();
+                Ui.Row(row);
+                row.style.height = new StyleLength(21f);
+                var name = Th.Text(label, 13f, Txt);
+                name.style.width = new StyleLength(196f);
+                var val = Th.Text(score.ToString("0.0"), 14f, Th.Attr(Staff.Round(score)), true);
+                val.style.width = new StyleLength(40f);
+                val.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleRight);
+                row.Add(name); row.Add(val);
+                rcol.Add(row);
             }
 
             // attributes in FM's four groups
@@ -694,20 +713,45 @@ namespace FM27CAPA
             tiles.Add(BigTile("CURRENT ABILITY", out _sCa));
             tiles.Add(BigTile("POTENTIAL ABILITY", out _sPa));
             tiles.Add(BigTile("GROWTH  (PA − CA)", out _sGrowth));
-            tiles.Add(BigTile("BEST ROLE", out _sBest));
+            var bestTile = BigTile("BEST ROLE", out _sBest);
+            _sBest.style.color = new StyleColor(Txt);
+            var bestRow = new VisualElement();   // job in text colour, number in its attribute colour
+            Ui.Row(bestRow);
+            bestRow.style.alignItems = new StyleEnum<Align>(Align.FlexEnd);
+            bestTile.Remove(_sBest);
+            bestRow.Add(_sBest);
+            _sBestNum = Th.Text("", 30f, Txt, true);
+            Ui.Margin(_sBestNum, 12f, 0f, 0f, 0f);
+            bestRow.Add(_sBestNum);
+            bestTile.Add(bestRow);
+            tiles.Add(bestTile);
             body.Add(tiles);
 
-            body.Add(Heading("ROLE RATINGS  (1-20)"));
-            _sRoles = new VisualElement();
-            _sRoles.style.flexDirection = new StyleEnum<FlexDirection>(FlexDirection.Row);
-            _sRoles.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
-            body.Add(_sRoles);
-
+            // attributes | role ratings in a box on their right (under them on a narrow screen)
             body.Add(Heading("ATTRIBUTES  (1-20)"));
+            var attrRow = new VisualElement();
+            Ui.Row(attrRow, center: false);
+            attrRow.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
+            attrRow.style.alignItems = new StyleEnum<Align>(Align.FlexStart);
             _sAttrs = new VisualElement();
             Ui.Row(_sAttrs, center: false);
             _sAttrs.style.alignItems = new StyleEnum<Align>(Align.FlexStart);
-            body.Add(_sAttrs);
+            attrRow.Add(_sAttrs);
+
+            var roleBox = new VisualElement { name = "nfhub-staff-roles" };
+            Ui.Column(roleBox);
+            Th.Box(roleBox, Th.Hex("#161B22"), 8f, Th.Hex("#FFFFFF", 0.08f), 1f);   // the header card's look
+            Ui.Pad(roleBox, 16f, 10f);
+            Ui.Margin(roleBox, 8f, 0f, 0f, 10f);
+            var rh = Th.Text("ROLE RATINGS  (1-20)", 11f, Dim, true);
+            Ui.Margin(rh, 0f, 0f, 0f, 6f);
+            roleBox.Add(rh);
+            _sRoles = new VisualElement();
+            Ui.Row(_sRoles, center: false);
+            _sRoles.style.alignItems = new StyleEnum<Align>(Align.FlexStart);
+            roleBox.Add(_sRoles);
+            attrRow.Add(roleBox);
+            body.Add(attrRow);
 
             _sNote = Th.Text("", 11f, Dim);
             _sNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
