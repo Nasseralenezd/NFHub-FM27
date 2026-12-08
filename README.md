@@ -62,7 +62,8 @@ The mod only **reads** the game. It never writes to memory and never changes you
 
 ### 🖼️ Face packs
 - Player photos come from any face pack FM shows (DF11, Cut-Out and others, PNG or JPG). NFHub finds it by
-  itself in `Documents\Football Manager 27\graphics`.
+  itself in FM's graphics folder, `Documents\Sports Interactive\Football Manager 27\graphics`, even if you moved
+  FM's user folder.
 
 ### 🔄 Updates by itself
 - Checks GitHub when FM starts. A new version is downloaded, checked, and installed at your next game start.
@@ -188,8 +189,9 @@ FM's stars and its wonderkid lists use what your scouts *believe* the potential 
 <details>
 <summary><b>No player photos in NFHub</b></summary>
 
-NFHub looks for face packs in `Documents\Football Manager 27\graphics`. If your pack is somewhere else, set
-`FacepackFolder` to its folder.
+NFHub looks for face packs in FM's graphics folder: `Documents\Sports Interactive\Football Manager 27\graphics`, or
+the user folder of your last save if you moved it. If your pack is somewhere else, set `FacepackFolder` to its
+folder. A player whose id has no picture in your pack shows no photo in FM either.
 </details>
 
 <details>

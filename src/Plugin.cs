@@ -13,7 +13,7 @@ namespace FM27CAPA
     public class Plugin : BasePlugin
     {
         public const string GUID = "local.fm27.capa";
-        public const string VERSION = "0.10.11";
+        public const string VERSION = "0.10.12";
 
         public static ConfigEntry<bool> CheckForUpdates, ShowProfileBadge, ShowInTables, UseAbilityColumns, SortByTrueValues, ShowHub, OpenProfileFromHub, HideBoardInStaffSearch, HubRoleRatings, RoleNumbersInProfile, PositionNumbersInProfile, LogChannels;
         public static ConfigEntry<string> FacepackFolder, HubLook, CaPaColours, SkinPalette, HubGender;
@@ -45,7 +45,7 @@ namespace FM27CAPA
                 "Their jobs are asked from FM for the pages you look at, so they drop out a moment after they first show up.");
             FacepackFolder = Config.Bind("General", "FacepackFolder", "",
                 "Folder(s) with player photos named <unique id>.png, separated by ';'. Empty: the facepacks in " +
-                "Documents\\Football Manager 27\\graphics (each folder whose config.xml maps person pictures). " +
+                "FM's graphics folder (Documents\\Sports Interactive\\Football Manager 27\\graphics, the user folder of your last save, and Documents\\Football Manager 27\\graphics). " +
                 "Packs are found anywhere below the graphics folder (DF11, Cut-Out and other packs whose config.xml maps person pictures, PNG or JPG). Used for the photo in the NFHub player detail.");
             RereadListMinutes = Config.Bind("General", "RereadListMinutes", 0,
                 "0: the player list (CA, PA, attributes, contracts, clubs) is read from FM's memory once, when a save is loaded. " +

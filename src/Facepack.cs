@@ -13,7 +13,8 @@ namespace FM27CAPA
     /// Player and staff photos from the user's facepack, read straight from disk (never through FM's image bindings).
     ///
     /// 0.10.8 (the user's friend has another face pack): any pack FM itself can show is found.
-    /// - Where: the graphics folder of FM's user folder (Documents\Football Manager 27\graphics; also the plain
+    /// - Where (0.10.12): the graphics folder of FM's user folder: Documents\Sports Interactive\Football Manager 27\graphics
+    ///   (FM27's own), the user folder of the last save in FM's preferences, and Documents\Football Manager 27\graphics; also the plain
     ///   %USERPROFILE%\Documents and OneDrive's Documents when Windows' Documents is elsewhere), searched down to
     ///   MaxDepth folders deep: FM lets a pack sit anywhere below graphics (graphics\faces\<pack>\<part 1>...).
     /// - What: a folder whose config.xml maps pictures to people ("graphics/pictures/person/<unique id>/portrait",
@@ -44,8 +45,9 @@ namespace FM27CAPA
 
         static readonly string[] Exts = { ".png", ".jpg", ".jpeg" };
         static readonly Regex RecordRx = new(@"<record\b[^>]*>", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-        static readonly Regex FromRx = new(@"\bfrom\s*=\s*""([^""]*)""", RegexOptions.Compiled | RegexOptions.IgnoreCase);
-        static readonly Regex ToRx = new(@"\bto\s*=\s*""graphics/pictures/person/(\d+)/portrait""", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        static readonly Regex FromRx = new(@"\bfrom\s*=\s*[""']([^""']*)[""']", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        static readonly Regex ToRx = new(@"\bto\s*=\s*[""']graphics/pictures/person/(\d+)/portrait[""']", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+        static readonly Regex PrefPathRx = new(@"\b(?:value|path)\s*=\s*""([^""]+)""", RegexOptions.Compiled | RegexOptions.IgnoreCase);
         static readonly string[] FaceWords = { "face", "portrait", "cutout", "cut-out", "cut out", "player pictures", "players" };
 
         public static int FolderCount => _packs?.Count ?? 0;
@@ -94,17 +96,30 @@ namespace FM27CAPA
                         string o = Environment.GetEnvironmentVariable(od);
                         if (!string.IsNullOrEmpty(o)) { Doc(Path.Combine(o, "Documents")); Doc(Path.Combine(o, "Dokumente")); }
                     }
-                    foreach (var d in docs)
+                    // 0.10.12: FM27's own user folder is Documents\Sports Interactive\Football Manager 27 (its saves, and the
+                    // graphics folder FM reads); 0.10.8-0.10.11 searched only Documents\Football Manager 27 and missed the
+                    // packs of everyone who installed theirs where FM looks. A user folder moved in FM's preferences is
+                    // found from FM's own record of the last save (<user folder>\games\<save>.fm).
+                    var users = new List<string>();
+                    void User(string u) { if (!string.IsNullOrEmpty(u) && !users.Exists(x => string.Equals(x, u, StringComparison.OrdinalIgnoreCase))) users.Add(u); }
+                    foreach (var u in UserFoldersFromPrefs()) User(u);
+                    foreach (var d in docs) User(Path.Combine(d, "Sports Interactive", "Football Manager 27"));
+                    foreach (var d in docs) User(Path.Combine(d, "Football Manager 27"));
+                    foreach (var u in users)
                     {
-                        var g = Path.Combine(d, "Football Manager 27", "graphics");
+                        var g = Path.Combine(u, "graphics");
                         if (Directory.Exists(g) && !roots.Exists(x => string.Equals(x, g, StringComparison.OrdinalIgnoreCase))) roots.Add(g);
                     }
-                    if (roots.Count == 0) _log.Enqueue($"facepack: no graphics folder found (looked in {string.Join(" | ", docs)}\\Football Manager 27\\graphics)");
+                    if (roots.Count == 0) _log.Enqueue($"facepack: no graphics folder found (looked in {string.Join(" | ", users)}: \\graphics)");
                 }
                 int folders = 0;
                 bool named = setting.Length > 0;
                 foreach (var r in roots) Walk(r, 0, packs, ref folders, named);
                 if (folders >= MaxFolders) _log.Enqueue($"facepack: stopped after {MaxFolders} folders - a pack further down may be missed (config FacepackFolder can name it)");
+                // 0.10.12: a pack reached twice (FM's folder linking to the pack in another) is kept once
+                var keys = new HashSet<string>();
+                int twice = packs.RemoveAll(p => !keys.Add(PackKey(p)));
+                if (twice > 0) _log.Enqueue($"facepack: {twice} pack(s) reached twice (a link to the same folder) kept once");
                 // packs FM maps by config.xml first, plain face folders after them
                 packs.Sort((a, b) => (b.Mapped > 0).CompareTo(a.Mapped > 0));
                 var parts = new List<string>();
@@ -122,7 +137,7 @@ namespace FM27CAPA
         /// A pack, or a folder to search below. A folder with a config.xml owns its subfolders (a pack of faces, logos
         /// or kits): nothing below it is searched (a pack folder can hold 250,000 files). named: a folder from config
         /// FacepackFolder - one without a config.xml mapping people is taken as a pack of files named by unique id.
-        static void Walk(string dir, int depth, List<Pack> packs, ref int folders, bool named)
+        static void Walk(string dir, int depth, List<Pack> packs, ref int folders, bool named, bool other = false)
         {
             if (depth > MaxDepth || folders >= MaxFolders) return;
             folders++;
@@ -132,13 +147,84 @@ namespace FM27CAPA
                 bool hasCfg = File.Exists(cfg);
                 var pack = hasCfg ? ReadConfig(dir, cfg) : null;
                 if (pack != null) { packs.Add(pack); return; }
-                if ((depth == 0 && named) || (depth > 0 && !hasCfg && LooksLikeFaces(Path.GetFileName(dir))))
+                string name = Path.GetFileName(dir);
+                // 0.10.12: club logos, kits, flags... are named by their own ids: never taken for faces, nor anything below them
+                other = other || (depth > 0 && LooksLikeOther(name));
+                if ((depth == 0 && named) || (depth > 0 && !hasCfg && !other && (LooksLikeFaces(name) || HasIdFiles(dir))))
                     packs.Add(new Pack { Dir = dir, Map = new Dictionary<int, string>() });   // files named by id; mapped packs may sit below
                 if (hasCfg && depth > 0) return;   // logos, kits...: their own folders
                 foreach (var sub in Directory.EnumerateDirectories(dir))
-                    Walk(sub, depth + 1, packs, ref folders, named);
+                    Walk(sub, depth + 1, packs, ref folders, named, other);
             }
             catch (Exception e) { _log.Enqueue($"facepack: skipped '{dir}' ({e.GetType().Name})"); }
+        }
+
+        static readonly string[] OtherWords = { "logo", "badge", "kit", "flag", "club", "competition", "comp", "nation", "background", "stadium", "trophy", "trophies", "city", "cities", "icon" };
+
+        static bool LooksLikeOther(string name)
+        {
+            name = (name ?? "").ToLowerInvariant();
+            if (LooksLikeFaces(name)) return false;
+            foreach (var w in OtherWords) if (name.Contains(w)) return true;
+            return false;
+        }
+
+        /// FM's user folders named in its preferences: the folder above "games" in the last saved game / career
+        /// (%LOCALAPPDATA%\Sports Interactive\Football Manager 27\Preferences\version N\last_saved_*.xml).
+        static List<string> UserFoldersFromPrefs()
+        {
+            var found = new List<string>();
+            try
+            {
+                string local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                var prefs = Path.Combine(local, "Sports Interactive", "Football Manager 27", "Preferences");
+                if (!Directory.Exists(prefs)) return found;
+                foreach (var ver in Directory.EnumerateDirectories(prefs))
+                    foreach (var f in Directory.EnumerateFiles(ver, "last_saved_*.xml"))
+                    {
+                        string text;
+                        try { text = File.ReadAllText(f); } catch { continue; }
+                        foreach (Match m in PrefPathRx.Matches(text))
+                        {
+                            string p = m.Groups[1].Value.Replace('\\', '/');
+                            int i = p.LastIndexOf("/games/", StringComparison.OrdinalIgnoreCase);
+                            if (i <= 0) continue;
+                            string u = p.Substring(0, i).Replace('/', Path.DirectorySeparatorChar);
+                            if (!found.Exists(x => string.Equals(x, u, StringComparison.OrdinalIgnoreCase))) found.Add(u);
+                        }
+                    }
+            }
+            catch (Exception e) { _log.Enqueue($"facepack: FM's preferences not read ({e.GetType().Name})"); }
+            return found;
+        }
+
+        /// A folder of pictures named by unique id ("12345678.png") whatever its name: a pack without a config.xml.
+        static bool HasIdFiles(string dir)
+        {
+            int seen = 0, ids = 0;
+            foreach (var f in Directory.EnumerateFiles(dir))
+            {
+                if (++seen > 60) break;
+                string ext = Path.GetExtension(f).ToLowerInvariant();
+                if (Array.IndexOf(Exts, ext) < 0) continue;
+                string n = Path.GetFileNameWithoutExtension(f);
+                if (n.Length >= 4 && n.Length <= 10 && long.TryParse(n, out _)) ids++;
+            }
+            return ids >= 10 && ids * 2 >= Math.Min(seen, 60);
+        }
+
+        /// The same pack reached twice (a junction or shortcut folder into it): the same config.xml.
+        static string PackKey(Pack p)
+        {
+            try
+            {
+                var cfg = new FileInfo(Path.Combine(p.Dir, "config.xml"));
+                if (p.Mapped > 0 && cfg.Exists) return $"{cfg.Length}|{cfg.LastWriteTimeUtc.Ticks}|{p.Mapped}";
+                var di = new DirectoryInfo(p.Dir);
+                var target = di.LinkTarget != null ? di.ResolveLinkTarget(true)?.FullName : null;
+                return (target ?? di.FullName).TrimEnd('\\', '/').ToLowerInvariant();
+            }
+            catch { return p.Dir.ToLowerInvariant(); }
         }
 
         static bool LooksLikeFaces(string name)

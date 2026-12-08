@@ -445,7 +445,13 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   (person +0x0C). The DF11 megapack and similar packs name every file that way, and their
   config.xml maps it to `graphics/pictures/person/<id>/portrait`.
   **0.10.8 (src/Facepack.cs; the user's friend has another pack):** any pack FM can show is found. A background
-  search from the game's start goes up to 6 folders deep under `Documents\Football Manager 27\graphics` (also the
+  search from the game's start goes up to 6 folders deep under the graphics folder of FM's user folder (**0.10.12**:
+  `Documents\Sports Interactive\Football Manager 27`, FM27's own, where its saves go; the user folder of the last
+  save in FM's preferences, `%LOCALAPPDATA%\Sports Interactive\Football Manager 27\Preferences\version N\last_saved_*.xml`,
+  for a moved user folder; and the old `Documents\Football Manager 27`. 0.10.8-0.10.11 searched only the old one and
+  missed packs installed where FM reads them. Also 0.10.12: any folder whose pictures are mostly named by id counts
+  as a pack whatever its name, except below logo / kit / flag / club / competition... folders; config.xml quotes may
+  be ' or "; a pack reached twice through a junction is kept once) (also the
   plain `%USERPROFILE%\Documents` and OneDrive's Documents when Windows' Documents is elsewhere). A folder whose
   config.xml maps person pictures is a pack (its own folders aren't searched further). Its map is read: a file
   named other than `<id>` (DF11 has 60 such of 264,000; some packs use names or subfolders) is found through the
