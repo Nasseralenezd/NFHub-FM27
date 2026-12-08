@@ -221,6 +221,8 @@ bash build.sh                    # compiles bin\FM27CAPA.dll against the game's 
 powershell -File install.ps1     # waits for FM to close, then copies it into BepInEx\plugins\FM27CAPA
 ```
 
+Game in another folder? Set `FM27_DIR`. Build Tools somewhere else? Set `CSC` to the path of `csc.exe`.
+
 How the mod reads the game and how each feature works is in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ### Tech stack
