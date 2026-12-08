@@ -53,7 +53,8 @@ The mod only **reads** the game. It never writes to memory and never changes you
 - **FM underrates:** players whose true PA is well above what FM's scouts believe.
 - **Player detail:** attributes, position pitch, FM's role ratings, contract, personality, and the photo from
   your face pack. Click the name to open FM's own profile.
-- **Fast:** the list is read once when a save loads (a few seconds), then every search is instant.
+- **Fast:** the list is read when a save loads (a few seconds), then every search is instant. Opening NFHub in a new in-game
+  month reads it again in the background, so new youth players join.
 
 ### 🎨 Fits your skin
 - Made to match **Jonukas Skin Enhanced**, on its dark and light looks. NFHub uses FM's own fonts, scroll bars and

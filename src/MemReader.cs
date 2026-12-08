@@ -53,6 +53,10 @@ namespace FM27CAPA
 
         public static readonly string[] PosNames = { "GK", "SW", "DL", "DC", "DR", "DM", "ML", "MC", "MR", "AML", "AMC", "AMR", "ST", "WBL", "WBR" };
 
+        /// 0.10.14: FM writes a person's unique id twice (+0x0C and +0x10), but the people it makes during a game (youth
+        /// intakes, 14,246 of them in the user's save in Apr 2027, born 2010-2011) have 0 at +0x10. Both count.
+        internal static bool SecondUidOk(int uid, int uid2) => uid2 == uid || (uid2 == 0 && uid > 0);
+
         static bool ReadRec(long p, byte[] rec) => Read(p - Pre, rec, RecLen);
         public const int AttrCount = 54;
 
@@ -129,7 +133,7 @@ namespace FM27CAPA
         static PlayerRecord Parse(byte[] r, int wantIndex, int wantUid)
         {
             if (wantIndex >= 0 && BitConverter.ToInt32(r, OffIndex) != wantIndex) return null;
-            if (wantUid > 0 && (BitConverter.ToInt32(r, OffUid) != wantUid || BitConverter.ToInt32(r, OffUid2) != wantUid)) return null;
+            if (wantUid > 0 && (BitConverter.ToInt32(r, OffUid) != wantUid || !SecondUidOk(wantUid, BitConverter.ToInt32(r, OffUid2)))) return null;
             if (_typePtr != 0 && BitConverter.ToInt64(r, OffType) != _typePtr) return null;
             for (int i = 0; i < 15; i++) { byte p = r[OffPositions + i]; if (p < 1 || p > 20) return null; }
             for (int i = 0; i < AttrCount; i++) { byte v = r[OffAttrs + i]; if (v < 1 || v > 100) return null; }
@@ -178,10 +182,9 @@ namespace FM27CAPA
                 long bufLo = (long)h.AddrOfPinnedObject(), bufHi = bufLo + buf.Length;
                 try
                 {
-                    // 1) the object: [uid][uid] at +0x0C, object 8-aligned, validated as a player record
-                    var pat = new byte[8];
-                    BitConverter.GetBytes(uid).CopyTo(pat, 0);
-                    BitConverter.GetBytes(uid).CopyTo(pat, 4);
+                    // 1) the object: [uid] at +0x0C (and uid or 0 at +0x10: 0.10.14, youth players FM made during the game),
+                    // object 8-aligned, validated as a player record
+                    var pat = BitConverter.GetBytes(uid);
                     var objects = new List<long>();
                     var rec = new byte[RecLen];
                     foreach (var (rb, rs) in HeapRegions())
@@ -503,7 +506,7 @@ namespace FM27CAPA
         static PlayerRecord AtObj(long p, int wantIndex, int wantUid)
         {
             if (p == 0 || !ReadRec(p, _rec)) return null;
-            if (BitConverter.ToInt32(_rec, OffUid) != BitConverter.ToInt32(_rec, OffUid2)) return null;
+            if (!SecondUidOk(BitConverter.ToInt32(_rec, OffUid), BitConverter.ToInt32(_rec, OffUid2))) return null;
             return Parse(_rec, wantIndex, wantUid);
         }
 

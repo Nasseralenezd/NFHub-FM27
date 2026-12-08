@@ -55,7 +55,7 @@ P, and the player data sits directly *before* it:
 | P−0x022 | int16 | Potential Ability |
 | P−0x013 | byte | perceived PA |
 | P+0x008 | int32 | internal index (= the game's `Index`; *not* always the slot in the person table) |
-| P+0x00C, +0x010 | int32 | unique ID (= the game's `UniqueId`) |
+| P+0x00C, +0x010 | int32 | unique ID (= the game's `UniqueId`). **0.10.14:** people FM creates during a game (youth intakes) have 0 at +0x010; 0.10.13 and before skipped them (14,246 in a test save in Apr 2027, checked read-only on the live game: 87,063 players read, 101,309 with the fix) |
 
 Verified live against the game's screens for Donnarumma (168/170), Yarmoliuk (147/165)
 and Olise (185/190).

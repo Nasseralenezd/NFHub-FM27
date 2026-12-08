@@ -378,6 +378,7 @@ namespace FM27CAPA
             public Dictionary<int, LeagueInfo> LeagueById;
             public DateTime? LatestSeasonStart;             // the latest season start of any league (when the in-game date isn't known)
             public DateTime BuiltAt;
+            public DateTime? GameDay;                       // the in-game date when it was read (0.10.14: read again in a new month)
         }
 
         public static LeagueInfo[] Leagues => CurrentSnap()?.Leagues;
@@ -470,7 +471,7 @@ namespace FM27CAPA
             {
                 var p = all[i];
                 tried++;
-                if (ReadRec(p.Ptr, rec) && BitConverter.ToInt32(rec, OffUid) == BitConverter.ToInt32(rec, OffUid2) && Parse(rec, -1, p.Uid) != null) ok++;
+                if (ReadRec(p.Ptr, rec) && SecondUidOk(BitConverter.ToInt32(rec, OffUid), BitConverter.ToInt32(rec, OffUid2)) && Parse(rec, -1, p.Uid) != null) ok++;
             }
             return ok * 4 >= tried * 3;
         }
@@ -486,6 +487,19 @@ namespace FM27CAPA
             _indexGen = -1;
             EnsureIndex();
             return true;
+        }
+
+        /// 0.10.14 (the user: new young players should join "when the time move"): when NFHub opens in another in-game month
+        /// than the list was read in, it is read again (youth intakes, new staff); about a second in the background, the old
+        /// list shown meanwhile. A list read before the date was known takes today as its month.
+        public static void RereadIfNewMonth(DateTime? today)
+        {
+            var s = CurrentSnap();
+            if (s == null || !today.HasValue) return;
+            if (!s.GameDay.HasValue) { s.GameDay = today; return; }
+            var d = s.GameDay.Value;
+            if (d.Year == today.Value.Year && d.Month == today.Value.Month) return;
+            ForceReread($"new in-game month ({d:MMM yyyy} -> {today.Value:MMM yyyy}): new players join");
         }
 
         /// Players from the list to find the table with again if it moves: the strongest ones (most likely still in
@@ -591,6 +605,7 @@ namespace FM27CAPA
             _indexBuilding = true;
             int gen = Generation;
             _indexGen = gen;   // one build per generation (plus refreshes), even if it fails
+            var gameDay = GameDate.Today;   // main thread: the date this list belongs to
             long scanLo = _scanLo, type = _typePtr;
             new Thread(() =>
             {
@@ -630,7 +645,7 @@ namespace FM27CAPA
                             if (p <= 0x10000 || (p & 7) != 0 || !ReadRec(p, rec)) continue;
                             long otype = BitConverter.ToInt64(rec, OffType);
                             int idx = BitConverter.ToInt32(rec, OffIndex), uid = BitConverter.ToInt32(rec, OffUid);
-                            if (idx < 0 || uid != BitConverter.ToInt32(rec, OffUid2)) continue;
+                            if (idx < 0 || !SecondUidOk(uid, BitConverter.ToInt32(rec, OffUid2))) continue;   // 0.10.14: 0 at +0x10 too (youth players FM made)
                             if (otype != type)
                             {
                                 var sr = ParseStaff(rec);
@@ -751,7 +766,7 @@ namespace FM27CAPA
                     {
                         Gen = gen, Version = Interlocked.Increment(ref _indexVersion), All = list.ToArray(), ByIndex = byIndex, ByUid = byUid,
                         Staff = staff, StaffByIndex = staffByIdx, Nations = natList, NationById = natById,
-                        Clubs = clubList, ClubById = clubById, BuiltAt = DateTime.UtcNow,
+                        Clubs = clubList, ClubById = clubById, BuiltAt = DateTime.UtcNow, GameDay = gameDay,
                         Leagues = leagueList, LeagueById = leagueById, LatestSeasonStart = latestStart,
                     };
                     if (scale.Length > 0) Q("mem: staff job ratings - 20 = " + scale);

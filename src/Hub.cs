@@ -241,6 +241,7 @@ namespace FM27CAPA
             foreach (var p in VisiblePanels(main)) _panelsAtOpen.Add(p);
             _openedAt = Time.realtimeSinceStartup;
             MemReader.RefreshIndexIfOlderThan(300);
+            MemReader.RereadIfNewMonth(GameDate.Today);   // 0.10.14: new youth players join in a new in-game month
             MemReader.RefreshListedIfOlderThan(60);   // transfer / loan listings move on while the save plays
             Log.W($"NFHub opened ({MemReader.All?.Length ?? 0} players indexed, memory {MemReader.State}, " +
                   $"in-game date {(GameDate.Today.HasValue ? GameDate.Today.Value.ToString("yyyy-MM-dd") : "unknown")}, references {(Game.CanMakeReferences ? "on" : "off")})");
