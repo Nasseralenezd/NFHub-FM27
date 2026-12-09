@@ -46,7 +46,12 @@ namespace FM27CAPA
             var bar = Ui.Q(root, "MenuBar", null);
             if (bar is null) return Ui.Q(root, "ManagingClubButtons", null);
             var found = new List<VisualElement>();
-            FindGroups(bar, 0, found);
+            try { FindGroups(bar, 0, found); }
+            catch (Exception e)
+            {
+                Log.ErrOnce("HubTab menu bar", e);   // the club bar by name still works
+                return Ui.Q(root, "ManagingClubButtons", null);
+            }
             foreach (var g in found)
                 if (Shown(g, bar)) return g;
             if (_noGroupLogs < 3)   // a bar without tabs (e.g. start-up screens) is logged when it looks different
