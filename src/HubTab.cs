@@ -44,7 +44,16 @@ namespace FM27CAPA
         static VisualElement TabGroup(VisualElement root)
         {
             var bar = Ui.Q(root, "MenuBar", null);
-            if (bar is null) return Ui.Q(root, "ManagingClubButtons", null);
+            if (bar is null)
+            {
+                var club = Ui.Q(root, "ManagingClubButtons", null);
+                if (club is null && SaveLoaded && !_noBarLogged)
+                {
+                    _noBarLogged = true;   // once: without this line a missing tab would leave no trace (Norway, 9 Dec)
+                    Log.W($"NFHUB tab: no #MenuBar on FM's main screen; its top parts: {Outline(root, 0, 3)}");
+                }
+                return club;
+            }
             var found = new List<VisualElement>();
             try { FindGroups(bar, 0, found); }
             catch (Exception e)
@@ -52,20 +61,31 @@ namespace FM27CAPA
                 Log.ErrOnce("HubTab menu bar", e);   // the club bar by name still works
                 return Ui.Q(root, "ManagingClubButtons", null);
             }
+            var hidden = new List<string>();
             foreach (var g in found)
-                if (Shown(g, bar)) return g;
-            if (_noGroupLogs < 3)   // a bar without tabs (e.g. start-up screens) is logged when it looks different
             {
-                string outline = Outline(bar, 0);
+                string hider = HiddenBy(g, bar);
+                if (hider == null) return g;
+                hidden.Add($"#{g.name} (hidden by {hider})");
+            }
+            // a bar without tabs before a save is loaded (start-up screens) is expected: not logged; after that,
+            // up to 3 times, whenever the bar looks different
+            if (SaveLoaded && _noGroupLogs < 3)
+            {
+                string outline = Outline(bar, 0, 8);
                 if (outline != _noGroupSeen)
                 {
                     _noGroupSeen = outline;
                     _noGroupLogs++;
-                    Log.W($"NFHUB tab: FM's menu bar shows no tab group ({found.Count} hidden); its parts: {outline}");
+                    Log.W($"NFHUB tab: FM's menu bar shows no tab group (found but hidden: {(hidden.Count == 0 ? "none" : string.Join(", ", hidden))}); its parts: {outline}");
                 }
             }
             return null;
         }
+
+        static bool _noBarLogged;
+        /// A save is loaded (the player index is built): from then on the top bar should have its tabs.
+        static bool SaveLoaded => MemReader.IndexVersion > 0;
 
         static void FindGroups(VisualElement ve, int depth, List<VisualElement> found)
         {
@@ -75,28 +95,46 @@ namespace FM27CAPA
             for (int i = 0; i < cc; i++) FindGroups(ve.hierarchy.ElementAt(i), depth + 1, found);
         }
 
-        /// Not hidden by FM (display: none) itself or anywhere up to the menu bar.
-        static bool Shown(VisualElement g, VisualElement bar)
+        /// Null when shown; otherwise the part that hides it (display: none or visibility: hidden), itself or
+        /// anywhere up to the menu bar.
+        static string HiddenBy(VisualElement g, VisualElement bar)
         {
             for (var ve = g; !(ve is null); ve = ve.parent)
             {
-                if (ve.resolvedStyle.display == DisplayStyle.None) return false;
-                if (Ui.Same(ve, bar)) return true;
+                var rs = ve.resolvedStyle;
+                if (rs.display == DisplayStyle.None || rs.visibility == Visibility.Hidden) return Describe(ve);
+                if (Ui.Same(ve, bar)) return null;
             }
-            return true;
+            return null;
         }
 
-        /// The menu bar's parts by name, a few levels down (for the log when no tab group is found).
-        static string Outline(VisualElement ve, int depth)
+        /// Type, name and first classes of a part, as the UI dump (Ctrl+F8) writes them.
+        static string Describe(VisualElement ve)
         {
-            if (ve is null || depth > 5) return "";
             var sb = new System.Text.StringBuilder();
-            sb.Append(string.IsNullOrEmpty(ve.name) ? ve.GetType().Name : "#" + ve.name);
+            try { sb.Append(ve.GetIl2CppType().Name); } catch { sb.Append('?'); }
+            try { if (!string.IsNullOrEmpty(ve.name)) sb.Append(" #").Append(ve.name); } catch { }
+            try
+            {
+                var cl = ve.classList;
+                for (int i = 0; !(cl is null) && i < cl.Count && i < 3; i++) sb.Append('.').Append(cl[i]);
+            }
+            catch { }
+            return sb.ToString();
+        }
+
+        /// A part and its children by type, name and classes, down to maxDepth (for the log when no tab group
+        /// is found, so the next fix needs no UI dump).
+        static string Outline(VisualElement ve, int depth, int maxDepth)
+        {
+            if (ve is null) return "";
+            var sb = new System.Text.StringBuilder(Describe(ve));
             int cc = ve.hierarchy.childCount;
-            if (cc > 0 && depth < 5)
+            if (cc > 0 && depth < maxDepth)
             {
                 sb.Append(" [");
-                for (int i = 0; i < cc && i < 12; i++) { if (i > 0) sb.Append(", "); sb.Append(Outline(ve.hierarchy.ElementAt(i), depth + 1)); }
+                for (int i = 0; i < cc && i < 14; i++) { if (i > 0) sb.Append(", "); sb.Append(Outline(ve.hierarchy.ElementAt(i), depth + 1, maxDepth)); }
+                if (cc > 14) sb.Append($", +{cc - 14}");
                 sb.Append(']');
             }
             return sb.ToString();
@@ -166,7 +204,8 @@ namespace FM27CAPA
             group.Insert(Math.Max(0, Math.Min(at, group.childCount)), b);
             _tab = b;
             if (++_inserts <= 3 || _inserts % 50 == 0)
-                Log.W($"NFHUB tab inserted (#{_inserts}) in FM's tab group #{group.name} after {(club is null ? "its last part (no tab named ...Button)" : "#" + club.name)}");
+                Log.W($"NFHUB tab inserted (#{_inserts}) in FM's tab group #{group.name} after " +
+                      (club is null ? $"its last part - no tab named ...Button; its parts: {Outline(group, 0, 1)}" : "#" + club.name));
         }
 
         /// Same font, size and colour as FM's own last tab's text (CLUB / NATION), whatever skin is active.
