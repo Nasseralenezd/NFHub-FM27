@@ -289,7 +289,12 @@ namespace FM27CAPA
             });
             Req("Name", s => CheckName(p, s));
             Req("IsPersonFemale", s => NoteGenderCheck(p.Name, p.Index, p.Female, s));   // the memory bit vs FM (0.10.8)
-            Req("IsLoanIn", s => NoteLoanCheck(p, s));   // FM's own loan state vs memory (0.10.17: reserve teams aren't loans)
+            for (int i = 0; i < LoanPaths.Length; i++)   // FM's own loan state vs memory (0.10.17: reserve teams aren't loans)
+            {
+                int k = i;
+                var lk = Game.RequestValue(tv, LoanPaths[k], s => { if (Live()) NoteLoanAnswer(p, k, s); }, () => { if (Live()) NoteLoanAnswer(p, k, null); });
+                if (lk.m_key != 0) _detailKeys.Add(lk);
+            }
             var vk = Game.RequestRaw(tv, "TransferValueRange", v => { if (Live()) _dValue.text = ValueText(v); });
             if (vk.m_key != 0) _detailKeys.Add(vk);
             // FM's own routing key for person screens: only Player (0) gets the player screen
@@ -419,34 +424,62 @@ namespace FM27CAPA
             catch (Exception e) { Log.ErrOnce("NFHub listing check", e); }
         }
 
-        static readonly HashSet<int> _loanChecked = new(), _loanRawSeen = new();
-        static int _loanChecks, _loanAgree, _loanLogs, _loanRawLogs;
+        /// FM's own loan state (0.10.17), asked for every player detail. IsLoanIn gave not one answer for 10 players on
+        /// 9 Dec 2026 (it answers "no value" without a club context, which Req drops), so the context-free person
+        /// properties are asked too: LoanClub.Name (no value = not on loan) against OnLoan, IsAwayFromContractClub
+        /// against Club != ContractClub, ContractClub.Name against the memory contract club. IsLoanIn stays, against
+        /// OnLoan, in case it answers. Each path's first distinct answers are logged raw, "no value" included.
+        static readonly string[] LoanPaths = { "LoanClub.Name", "IsAwayFromContractClub", "ContractClub.Name", "IsLoanIn" };
+        static readonly string[] LoanCheckNames = { "loan", "away-from-contract-club", "contract-club", "IsLoanIn" };
+        static readonly Dictionary<(int, int), bool> _loanFm = new();          // (path, player) -> FM's latest answer agrees
+        static readonly HashSet<(int, int, bool)> _loanRawSeen = new();         // (path, player, no value) logged raw
+        static readonly int[] _loanRaw = new int[4], _loanLogs = new int[4], _loanCount = new int[4];
 
-        /// FM's own IsLoanIn for the open player against OnLoan from memory (0.10.17: a player at his club's own
-        /// reserve team is not on loan): logged once per player, with a tally; the first answers raw, to see what FM
-        /// means by it. Inside FM's callback: logging only, no exceptions.
-        static void NoteLoanCheck(PlayerInfo p, string raw)
+        static bool? FmBool(string t) =>
+            t == null ? (bool?)null : t.Equals("True", StringComparison.OrdinalIgnoreCase) || t == "1" ? true
+            : t.Equals("False", StringComparison.OrdinalIgnoreCase) || t == "0" ? false : (bool?)null;
+
+        /// One FM answer for loan path k of the open player (raw null: FM answered "no value"). FM may answer again
+        /// (no value first, the value a frame later): the latest answer counts. Inside FM's callback: logging only.
+        static void NoteLoanAnswer(PlayerInfo p, int k, string raw)
         {
             try
             {
-                string t = (raw ?? "").Trim();
-                bool mem = OnLoan(p);
-                if (_loanRawLogs < 5 && _loanRawSeen.Add(p.Index)) { _loanRawLogs++; Log.W($"NFHub loan check: {p.Name} FM IsLoanIn '{t}', memory {(mem ? "on loan" : "not on loan")}"); }
-                bool yes = t.Equals("True", StringComparison.OrdinalIgnoreCase) || t == "1";
-                bool no = t.Equals("False", StringComparison.OrdinalIgnoreCase) || t == "0";
-                if ((!yes && !no) || !_loanChecked.Add(p.Index)) return;
-                _loanChecks++;
-                if (mem == yes) _loanAgree++;
-                else if (_loanLogs++ < 30)
+                string t = raw?.Trim();
+                var c = MemReader.ClubById(p.Club);
+                var cc = MemReader.ClubById(p.ContractClub);
+                bool loan = OnLoan(p), away = p.Club >= 0 && p.ContractClub >= 0 && p.Club != p.ContractClub;
+                string said = t == null ? "no value" : $"'{t}'";
+                string mem = $"memory {(loan ? "on loan" : away ? "at its own reserve team" : "not on loan")} " +
+                             $"(plays for {c?.Short ?? "no club"}; contract with {cc?.Short ?? "no club"})";
+                if (_loanRaw[k] < 8 && _loanRawSeen.Add((k, p.Index, t == null)))
                 {
-                    var c = MemReader.ClubById(p.Club);
-                    var cc = MemReader.ClubById(p.ContractClub);
-                    bool reserve = c != null && c.Parent >= 0;
-                    Log.W($"NFHub loan check: {p.Name}: FM IsLoanIn '{t}', memory {(mem ? "on loan" : "not on loan")} " +
-                          $"(plays for {c?.Short ?? "no club"}{(reserve ? ", a reserve team" : "")}; contract with {cc?.Short ?? "no club"})");
+                    _loanRaw[k]++;
+                    Log.W($"NFHub loan answer {LoanPaths[k]}: {p.Name} {said}, {mem}");
                 }
-                if (_loanChecks <= 3 || _loanChecks % 10 == 0)
-                    Log.W($"NFHub loan check: {_loanAgree} of {_loanChecks} agree with FM (last: {p.Name} '{t}')");
+                bool? fm;
+                bool want;
+                switch (k)
+                {
+                    case 0: fm = !string.IsNullOrEmpty(t) && t != "-"; want = loan; break;   // a loan club = on loan
+                    case 1: fm = FmBool(t); want = away; break;
+                    case 2:
+                        fm = string.IsNullOrEmpty(t) ? cc == null : cc != null && (Fold(t) == Fold(cc.Short ?? "") || Fold(t) == Fold(cc.Name ?? ""));
+                        want = true;
+                        break;
+                    default: fm = FmBool(t); want = loan; break;
+                }
+                if (fm == null) return;
+                var key = (k, p.Index);
+                bool isNew = !_loanFm.ContainsKey(key), same = fm.Value == want;
+                _loanFm[key] = same;
+                if (!same && _loanLogs[k]++ < 20) Log.W($"NFHub {LoanCheckNames[k]} check: {p.Name}: FM {said}, {mem}");
+                if (isNew)
+                {
+                    int n = ++_loanCount[k];
+                    if (n <= 3 || n % 10 == 0)
+                        Log.W($"NFHub {LoanCheckNames[k]} check: {_loanFm.Count(x => x.Key.Item1 == k && x.Value)} of {n} agree with FM (last: {p.Name} {said})");
+                }
             }
             catch (Exception e) { Log.ErrOnce("NFHub loan check", e); }
         }
@@ -549,9 +582,9 @@ namespace FM27CAPA
         {
             _contractChecked.Clear();
             _contractChecks = _contractAgree = _contractLogs = 0;
-            _loanChecked.Clear();
+            _loanFm.Clear();
             _loanRawSeen.Clear();
-            _loanChecks = _loanAgree = _loanLogs = _loanRawLogs = 0;
+            for (int k = 0; k < _loanRaw.Length; k++) _loanRaw[k] = _loanLogs[k] = _loanCount[k] = 0;
             for (int k = 0; k < 2; k++) { _listChecked[k].Clear(); _listChecks[k] = _listAgree[k] = _listLogs[k] = 0; }
             _listLabelChecked.Clear();
             _listLabelChecks = _listLabelAgree = _listLabelLogs = 0;
