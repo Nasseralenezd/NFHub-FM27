@@ -276,7 +276,11 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   stays on it; it replaces the Button's own Clickable, so no `add_clicked`). Steps land on the step's grid
   (`StepTo`: CA from 1 goes 5, 10 … 150, not 6 … 151). Each change pushes the search 0.25 s on, so a held
   button searches once it stops; a step at the end changes nothing and asks for nothing. The first held
-  run logs "NFHub stepper: hold repeat works". Under CA and PA, quick minimums **100+ … 180+**
+  run logs "NFHub stepper: hold repeat works" (counted only after the 400 ms pause, so fast clicking by
+  hand doesn't). A hold cut short by NFHub closing (Esc, FM navigating) never gets its release: Unity's
+  Clickable stays pressed with its repeater armed and would step on mouse-over after a reopen, so every
+  reopen pauses `m_Repeater` and gives each repeat button a fresh Clickable (`ResetRepeatButtons`).
+  Under CA and PA, quick minimums **100+ … 180+**
   (`QuickMins`): set the minimum (the maximum goes to the top if it was lower), the lit one is the current
   minimum, clicking it again clears it.
 - **Personality** (0.9.22, players and CLUB): FILTERS → Basics → PERSONALITY, label chips in three groups

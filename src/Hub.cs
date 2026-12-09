@@ -217,7 +217,7 @@ namespace FM27CAPA
             if (_tree is null)
             {
                 Th.Decide(main);   // Skin: light or dark paper, from FM's own text colours (before any colour is asked)
-                _refreshers.Clear(); _rows.Clear(); _rowFetch.Clear(); _sortLabels.Clear(); _sortArrows.Clear(); _pageSizeBtns.Clear();
+                _refreshers.Clear(); _rows.Clear(); _rowFetch.Clear(); _sortLabels.Clear(); _sortArrows.Clear(); _pageSizeBtns.Clear(); _repeatBtns.Clear();
                 _tree = new VisualElement { name = "nfhub" };
                 Ui.Absolute(_tree, left: 0f, top: top, right: 0f, bottom: 0f);
                 Ui.Column(_tree);
@@ -256,6 +256,7 @@ namespace FM27CAPA
                 _tree.Add(content);
                 ShowModeSections();
             }
+            else ResetRepeatButtons();   // 0.10.18: a hold cut short by the last close must not carry over
             _tree.style.top = new StyleLength(top);
             _root = _tree;
             main.Add(_root);
@@ -1262,16 +1263,21 @@ namespace FM27CAPA
         // 0.10.18: a held − / + keeps stepping (Unity's repeating Clickable: one step on press, then
         // every HoldEveryMs after HoldDelayMs while the pointer stays on the button)
         const long HoldDelayMs = 400, HoldEveryMs = 80;
-        const float HoldGapS = 0.15f;       // steps closer together than this come from a held button
+        const float HoldGapS = 0.15f;       // a held button steps closer together than this (after the delay)
         const float QuerySettleS = 0.25f;   // the search runs once the number has stopped for this long
         static bool _holdLogged;
+        static readonly List<(Button b, Il2CppSystem.Action a)> _repeatBtns = new();
 
         static Button Btn(string text, Action onClick, float width = -1f, float fontSize = 13f, bool repeat = false)
         {
             var b = new Button { text = text };
             Il2CppSystem.Action a = onClick;
             _keep.Add(a);
-            if (repeat) b.clickable = new Clickable(a, HoldDelayMs, HoldEveryMs);   // replaces the Button's own Clickable
+            if (repeat)
+            {
+                b.clickable = new Clickable(a, HoldDelayMs, HoldEveryMs);   // replaces the Button's own Clickable
+                _repeatBtns.Add((b, a));
+            }
             else b.add_clicked(a);
             Ui.Box(b, Th.Hex("#FFFFFF", 0.07f), 4f, Th.Hex("#FFFFFF", 0.16f), 1f);
             b.style.color = new StyleColor(Txt);
@@ -1302,14 +1308,18 @@ namespace FM27CAPA
             val.style.width = new StyleLength(34f);
             val.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
             float lastAt = -1f;
-            int run = 0;
+            int run = -1;   // steps since a held button's first repeat, -1 when not held
             void Change(int dir)
             {
                 // runs from Unity's panel scheduler while held: nothing may throw out of here
                 try
                 {
                     float now = Time.realtimeSinceStartup;
-                    run = lastAt >= 0f && now - lastAt < HoldGapS ? run + 1 : 0;
+                    // a held button: its first repeat comes HoldDelayMs after the press, the next ones close behind.
+                    // Fast clicking by hand has the short gaps but not that pause, so it never counts.
+                    float gap = lastAt >= 0f ? now - lastAt : 99f, delay = HoldDelayMs / 1000f;
+                    if (gap < HoldGapS) { if (run >= 0) run++; }
+                    else run = gap > delay - 0.1f && gap < delay + 0.3f ? 0 : -1;
                     lastAt = now;
                     if (run == 3 && !_holdLogged)
                     {
@@ -1332,6 +1342,22 @@ namespace FM27CAPA
             row.Add(Btn("+", () => Change(1), 26f, repeat: true));
             _refreshers.Add(() => val.text = get().ToString());
             return row;
+        }
+
+        /// A hold cut short by NFHub leaving the screen (Esc, FM navigating) never gets its release: Unity's
+        /// Clickable stays pressed with its repeater armed, and back on screen it would step on mouse-over alone.
+        /// Every reopen pauses the old repeater and gives the button a fresh Clickable (the tree is off FM's panel then).
+        static void ResetRepeatButtons()
+        {
+            foreach (var (b, a) in _repeatBtns)
+            {
+                try
+                {
+                    b.clickable?.m_Repeater?.Pause();
+                    b.clickable = new Clickable(a, HoldDelayMs, HoldEveryMs);
+                }
+                catch (Exception e) { Log.ErrOnce("NFHub stepper reset", e); }
+            }
         }
 
         /// The next value on the step's grid in that direction: up from 1 or 4 is 5, down from 7 is 5, down from 5 is 0.
