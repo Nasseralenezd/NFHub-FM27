@@ -217,7 +217,7 @@ namespace FM27CAPA
             if (_tree is null)
             {
                 Th.Decide(main);   // Skin: light or dark paper, from FM's own text colours (before any colour is asked)
-                _refreshers.Clear(); _rows.Clear(); _rowFetch.Clear(); _sortLabels.Clear(); _sortArrows.Clear(); _pageSizeBtns.Clear(); _repeatBtns.Clear();
+                _refreshers.Clear(); _rows.Clear(); _rowFetch.Clear(); _sortLabels.Clear(); _sortArrows.Clear(); _pageSizeBtns.Clear(); _repeatBtns.Clear(); _numBoxes.Clear(); _numFocused = null;
                 _tree = new VisualElement { name = "nfhub" };
                 Ui.Absolute(_tree, left: 0f, top: top, right: 0f, bottom: 0f);
                 Ui.Column(_tree);
@@ -298,7 +298,7 @@ namespace FM27CAPA
         /// key blocks it. FM's input dispatcher also checks FMNavigationManager.IsEditingText() (Hooks.cs TypingHooks).
         public static void UpdateTyping()
         {
-            bool t = IsOpen && (HasFocus(_name) || (FilterPanelOpen && HasFocus(_filterSearch)));
+            bool t = IsOpen && (HasFocus(_name) || (FilterPanelOpen && (HasFocus(_filterSearch) || FocusedNumBox() != null)));
             if (t == _typing) return;
             _typing = t;
             if (t) BlockFmShortcuts(); else UnblockFmShortcuts();
@@ -383,6 +383,7 @@ namespace FM27CAPA
                 }
                 float now = Time.realtimeSinceStartup;
                 FilterPanelTick();   // the filter screen's search box narrows it as the user types
+                NumBoxTick();        // 0.10.18: numbers typed into the steppers' boxes
                 BoardTick(now);   // staff mode: who on the next pages sits on a board (they drop out of the list)
                 ValueTick(now);   // VALUE sort: FM's values for the whole list, then the list sorted by them
                 UpdateNoteTick();   // 0.10.9: the update check's word in the top bar
@@ -1297,15 +1298,28 @@ namespace FM27CAPA
 
         static VisualElement Stepper(Func<int> get, Action<int> set, int step, int min, int max, Action after = null) => Stepper(get, set, step, min, () => max, after);
 
-        /// − n + . Hold a button to keep stepping (0.10.18); steps land on the step's grid, so CA from 1
-        /// goes 5, 10 … 150 (it used to go 6, 11 … 151). `after` runs when the number changed.
+        /// − [n] + . Hold a button to keep stepping (0.10.18); steps land on the step's grid. The number is a
+        /// box you can type into (NumBoxTick). `after` runs when the number changed.
         static VisualElement Stepper(Func<int> get, Action<int> set, int step, int min, Func<int> maxOf, Action after = null)
         {
             var row = new VisualElement();
             Ui.Row(row);
-            var val = Th.Text(get().ToString(), 13f, Txt, true);
-            val.style.width = new StyleLength(34f);
-            val.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
+            var nb = new NumBox { Get = get };
+            var box = NewNumBox(get());
+            nb.Box = box;
+            // the one way a number changes, for the buttons and for typing: clamped, then searched once it settles
+            bool Use(int raw)
+            {
+                int v = get();
+                int n = Math.Max(min, Math.Min(maxOf(), raw));
+                if (n == v) return false;   // held at the end, or typed the number in use: no search to run
+                set(n);
+                _dirty = true;
+                _nextQuery = Math.Max(_nextQuery, Time.realtimeSinceStartup + QuerySettleS);   // held or typing: search once it stops
+                after?.Invoke();
+                return true;
+            }
+            nb.Apply = n => Use(n);
             Button minus = null, plus = null;
             int held = 0;   // steps in a row from a held button's repeater
             void Change(int dir)
@@ -1313,7 +1327,6 @@ namespace FM27CAPA
                 // runs from Unity's panel scheduler while held: nothing may throw out of here
                 try
                 {
-                    float now = Time.realtimeSinceStartup;
                     if (FromRepeater(dir < 0 ? minus : plus))
                     {
                         if (++held == 3 && !_holdLogged)
@@ -1323,24 +1336,114 @@ namespace FM27CAPA
                         }
                     }
                     else held = 0;
-                    int v = get();
-                    int n = Math.Max(min, Math.Min(maxOf(), StepTo(v, dir, step)));
-                    if (n == v) return;   // held at the end: no search to run
-                    set(n);
-                    val.text = n.ToString();
-                    _dirty = true;
-                    _nextQuery = Math.Max(_nextQuery, now + QuerySettleS);   // held: search once the number stops
-                    after?.Invoke();
+                    if (Use(StepTo(get(), dir, step)) && !ReferenceEquals(_numFocused, nb))
+                        box.value = get().ToString();   // a box being typed in keeps its text: leaving it shows the number
                 }
                 catch (Exception e) { Log.ErrOnce("NFHub stepper", e); }
             }
             minus = Btn("−", () => Change(-1), 26f, repeat: true);
             plus = Btn("+", () => Change(1), 26f, repeat: true);
             row.Add(minus);
-            row.Add(val);
+            row.Add(box);
             row.Add(plus);
-            _refreshers.Add(() => val.text = get().ToString());
+            _numBoxes.Add(nb);
+            _refreshers.Add(() => { if (!ReferenceEquals(_numFocused, nb)) box.value = get().ToString(); });
             return row;
+        }
+
+        // 0.10.18: the steppers' numbers are boxes to type into
+        const string NumBoxName = "nfhub-num";
+
+        sealed class NumBox
+        {
+            public TextField Box;
+            public Func<int> Get;
+            public Action<int> Apply;
+            public string Seen;   // the text last looked at while it had the focus
+            public bool Guarded;  // FM's shortcuts were paused when it was last typed in (for the log)
+        }
+
+        static readonly List<NumBox> _numBoxes = new();
+        static NumBox _numFocused;   // the box being typed in (kept by NumBoxTick)
+        static bool _typedLogged;
+
+        static TextField NewNumBox(int value)
+        {
+            var box = new TextField { name = NumBoxName };
+            box.maxLength = 3;
+            box.value = value.ToString();
+            box.style.width = new StyleLength(44f);
+            box.style.fontSize = new StyleLength(13f);
+            box.style.color = new StyleColor(Txt);
+            StyleInput(box);
+            var input = Ui.Q(box, null, "unity-text-input") ?? Ui.Q(box, "unity-text-input", null);
+            if (!(input is null))
+            {
+                Ui.Pad(input, 3f, 2f);
+                input.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
+            }
+            return box;
+        }
+
+        /// The number box with the keyboard focus, if the filter screen is open (null otherwise).
+        static NumBox FocusedNumBox()
+        {
+            try
+            {
+                if (!FilterPanelOpen || _root?.panel is null || _numBoxes.Count == 0) return null;
+                var ve = _root.focusController?.focusedElement?.TryCast<VisualElement>();
+                for (int i = 0; i < 6 && !(ve is null); i++, ve = ve.parent)   // the focus sits on the box's inner text element
+                {
+                    if (ve.name != NumBoxName) continue;
+                    foreach (var nb in _numBoxes) if (Ui.Same(ve, nb.Box)) return nb;
+                    return null;
+                }
+            }
+            catch { }
+            return null;
+        }
+
+        /// Every frame NFHub is open. A box that gets the focus is emptied, so what you type replaces the
+        /// number. A whole number counts as you type (clamped; the search waits for a pause), anything else
+        /// is ignored. Leaving the box (another box, a button, the filter screen closing) shows the number in use.
+        static void NumBoxTick()
+        {
+            var f = FocusedNumBox();
+            if (!ReferenceEquals(f, _numFocused))
+            {
+                var left = _numFocused;
+                _numFocused = f;
+                if (left != null)
+                {
+                    try
+                    {
+                        string typed = left.Seen;
+                        left.Box.value = left.Get().ToString();
+                        if (!string.IsNullOrEmpty(typed) && !_typedLogged)
+                        {
+                            _typedLogged = true;
+                            Log.W($"NFHub number box: typed '{typed}' -> {left.Get()} in use, FM shortcuts were {(left.Guarded ? "paused" : "NOT paused")}");
+                        }
+                    }
+                    catch (Exception e) { Log.ErrOnce("NFHub number box", e); }
+                    left.Seen = null;
+                }
+                if (f != null)
+                {
+                    try { f.Box.value = ""; f.Seen = ""; }
+                    catch (Exception e) { Log.ErrOnce("NFHub number box", e); }
+                }
+            }
+            if (f == null) return;
+            try
+            {
+                string t = f.Box.value ?? "";
+                if (t == f.Seen) return;
+                f.Seen = t;
+                f.Guarded = _typing;
+                if (int.TryParse(t.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int n)) f.Apply(n);
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub number box", e); }
         }
 
         /// True when this step comes from the button's repeater (held down), not from a press or a key.

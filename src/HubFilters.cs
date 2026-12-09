@@ -567,9 +567,9 @@ namespace FM27CAPA
             _ageNote = Th.Text("Ages start once FM has shown a player list (the in-game date comes from it).", 11f, Th.Hex("#F0A04B"));
             _ageNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
             c.Add(_ageNote);
-            c.Add(Searchable(Range("CA", () => F.CaMin, v => F.CaMin = v, () => F.CaMax, v => F.CaMax = v, 5, 1, 200, AbilityQuick), "ca current ability"));
-            c.Add(Searchable(Range("PA", () => F.PaMin, v => F.PaMin = v, () => F.PaMax, v => F.PaMax = v, 5, 1, 200, AbilityQuick), "pa potential ability"));
-            c.Add(Searchable(LabeledStepper("Growth (PA−CA) +", () => F.GrowthMin, v => F.GrowthMin = v, 5, 0, 100), "growth room improve potential +/-"));
+            c.Add(Searchable(Range("CA", () => F.CaMin, v => F.CaMin = v, () => F.CaMax, v => F.CaMax = v, 1, 1, 200, AbilityQuick), "ca current ability"));
+            c.Add(Searchable(Range("PA", () => F.PaMin, v => F.PaMin = v, () => F.PaMax, v => F.PaMax = v, 1, 1, 200, AbilityQuick), "pa potential ability"));
+            c.Add(Searchable(LabeledStepper("Growth (PA−CA) +", () => F.GrowthMin, v => F.GrowthMin = v, 1, 0, 100), "growth room improve potential +/-"));
             // players stop growing at 28 (Model.GrowthEndAge); staff ability grows with experience at any age
             var growNote = Th.Text($"players {Model.GrowthEndAge}+ count as no growth: FM's own potential estimate equals their current ability", 11f, Dim);
             growNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
@@ -585,7 +585,7 @@ namespace FM27CAPA
             c.Add(footWrap);
             var under = new VisualElement();
             Ui.Column(under);
-            under.Add(LabeledStepper("FM underrates +", () => F.UnderMin, v => F.UnderMin = v, 5, 0, 100));
+            under.Add(LabeledStepper("FM underrates +", () => F.UnderMin, v => F.UnderMin = v, 1, 0, 100));
             var underNote = Th.Text($"true PA minus the PA FM's scouts believe in (the FM PA column); players under {Model.GrowthEndAge} only", 11f, Dim);
             underNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
             under.Add(underNote);

@@ -274,8 +274,16 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
 - **Number steppers** (0.10.18, every − n + in FILTERS): `Btn(..., repeat: true)` gives the button Unity's
   repeating `Clickable(action, 400, 80)` (one step on press, then every 80 ms after 400 ms while the pointer
   stays on it; it replaces the Button's own Clickable, so no `add_clicked`). Steps land on the step's grid
-  (`StepTo`: CA from 1 goes 5, 10 … 150, not 6 … 151). Each change pushes the search 0.25 s on, so a held
-  button searches once it stops; a step at the end changes nothing and asks for nothing. The first held
+  (`StepTo`; every stepper now steps by 1 - CA / PA / Growth / FM underrates went from 5 to 1 on request -
+  so the grid only matters if a step above 1 comes back). Buttons and typing share one path (`Use`:
+  clamp, set, `_dirty`, the search pushed 0.25 s on, `after`), so a held button or typing searches once it
+  stops; a value already in use changes nothing and asks for nothing. **Typing**: the number is a
+  TextField named `nfhub-num` (max 3 characters, `NumBoxTick` every frame, no callbacks). A box that gets
+  the focus is emptied so typing replaces the number; a whole number counts as typed (clamped, text left
+  alone while it has the focus), anything else is ignored; leaving it (another box, a button, the filter
+  screen closing) shows the number in use. Refreshers and the buttons never rewrite a box being typed
+  in. `UpdateTyping` counts a focused number box, so FM's shortcuts pause (digits, Enter). The first
+  typed box logs "NFHub number box: typed …" when it is left. The first held
   run logs "NFHub stepper: hold repeat works": a step counts as held when the button's `m_Repeater` is
   active (`FromRepeater`; Unity steps on the press before it starts the repeater and pauses it on
   release), so fast clicking by hand never logs it. A hold cut short by NFHub leaving FM's panel (a
