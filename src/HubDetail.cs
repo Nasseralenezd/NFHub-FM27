@@ -98,7 +98,19 @@ namespace FM27CAPA
                 int t = k + delta;
                 if (t < 0 || t >= ResultCount) return;
                 int page = t / PageSize;
-                if (page != _page) { _page = page; _scrollTop = true; RenderPage(); }   // a page turn only (staff: no re-query)
+                if (page < _page && _staffMode && WantJobs)
+                {
+                    // staff going back a page: as GoPage does, query again so board members / other jobs kept in place
+                    // on the earlier pages go; then the one before this person in the new list
+                    _page = page;
+                    _scrollTop = true;
+                    RequeryStaff(keepPage: true);
+                    int k2 = DetailPos();
+                    if (k2 < 1) return;
+                    t = k2 - 1;
+                    page = t / PageSize;
+                }
+                if (page != _page) { _page = page; _scrollTop = true; RenderPage(); }   // a page turn only
                 int row = t - _page * PageSize;
                 OpenDetail(row);
                 _scrollToRow = row;   // waits until the list is shown again
@@ -106,16 +118,20 @@ namespace FM27CAPA
             catch (Exception e) { Log.Err("NFHub detail step", e); }
         }
 
-        /// "12 / 240" between the arrows; the arrows go when the detail isn't one of the results.
+        /// "12 / 240" between the arrows; the arrows go when the detail isn't one of the results. From ShowDetail /
+        /// ShowStaffDetail and from UpdateStatus (every re-query, and the top bar's 0.3 s refresh).
         static void UpdateStepper()
         {
             int k = DetailPos();
+            if (k >= 0) _detailK = k;   // the next look takes the quick path
             bool staff = _sdetail != null;
             var box = staff ? _sStepBox : _dStepBox;
             var lbl = staff ? _sStep : _dStep;
             if (box is null || lbl is null) return;
             box.style.display = new StyleEnum<DisplayStyle>(k < 0 ? DisplayStyle.None : DisplayStyle.Flex);
-            if (k >= 0) lbl.text = $"{k + 1:N0} / {ResultCount:N0}";
+            if (k < 0) return;
+            string text = $"{k + 1:N0} / {ResultCount:N0}";
+            if (lbl.text != text) lbl.text = text;
         }
 
         /// ‹  12 / 240  › for a detail bar (built once).
@@ -260,7 +276,16 @@ namespace FM27CAPA
                 var k = Game.RequestValue(tv, path, s => { if (Live()) set(s); });
                 if (k.m_key != 0) _detailKeys.Add(k);
             }
-            Req("Club.Name", s => { var fm = Clean(s); NoteClubAnswer(p, fm); if (fm.Length > 0) _dClub.text = fm; });
+            var memClub = MemReader.ClubById(p.Club);   // 0.10.17: the loan line only while FM's club is still the memory one
+            string memShort = memClub == null ? null : Fold(memClub.Short ?? ""), memName = memClub == null ? null : Fold(memClub.Name ?? "");
+            Req("Club.Name", s =>
+            {
+                var fm = Clean(s);
+                NoteClubAnswer(p, fm);
+                if (fm.Length == 0) return;
+                _dClub.text = fm;
+                try { string f = Fold(fm); if (memClub == null || (f != memShort && f != memName)) _dLoan.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None); } catch { }
+            });
             Req("Name", s => CheckName(p, s));
             Req("IsPersonFemale", s => NoteGenderCheck(p.Name, p.Index, p.Female, s));   // the memory bit vs FM (0.10.8)
             var vk = Game.RequestRaw(tv, "TransferValueRange", v => { if (Live()) _dValue.text = ValueText(v); });

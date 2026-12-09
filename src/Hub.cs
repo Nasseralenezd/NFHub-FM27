@@ -155,6 +155,7 @@ namespace FM27CAPA
         public static void Close(string reason)
         {
             UnblockFmShortcuts();   // FM shortcuts work again at once
+            RememberPlace();   // 0.10.17: the next open comes back here
             CloseDetail();   // the next open shows the results again
             CloseFilterPanel();
             _closeAfterOpen = false;
@@ -181,6 +182,7 @@ namespace FM27CAPA
             ResetLabelCheck();
             ForgetTeam();   // the manager's team is per save
             ForgetMyClub();   // and so is his club (club ids are the save's)
+            ForgetPlace(); _markIdx = -1; _markMode = -1; _detailK = -1;   // the place and the mark were the old save's people (0.10.17)
             _clubChecked.Clear(); _clubChecks = _clubMismatches = _clubMismatchLogs = 0;   // the club check again for the new save
             _selfTested = false;
             _selfTestAt = -1;
@@ -523,7 +525,11 @@ namespace FM27CAPA
                     if (F.FreeAgents && !_clubMode && p.Club >= 0) continue;
                     if (F.LoanListed && (p.Listed & PlayerInfo.ListedLoan) == 0) continue;
                     if (F.TransferListed && (p.Listed & PlayerInfo.ListedTransfer) == 0) continue;
-                    if (F.Loans == 1 ? !OnLoan(p) : F.Loans == 2 && OnLoan(p)) continue;   // 0.10.17
+                    if (F.Loans != 0)   // 0.10.17; CLUB: only the club's own players out on loan (not those it borrowed)
+                    {
+                        bool outLoan = onlyClub >= 0 ? p.ContractClub == onlyClub && p.Club >= 0 && p.Club != onlyClub : OnLoan(p);
+                        if (F.Loans == 1 ? !outLoan : outLoan) continue;
+                    }
                     if (contractBy > 0 && ContractKey(p) > contractBy) continue;
                     if (ageFilter && age.HasValue && (age < F.AgeMin || age > F.AgeMax)) continue;
                     if (anyPos)
@@ -558,7 +564,7 @@ namespace FM27CAPA
             _results = res;
             ValueQueried(res);   // VALUE sort: which values FM still has to give (the list is sorted again once they are in)
             if (!keepPage) { _page = 0; _scrollTop = true; }   // RenderPage clamps a kept page to the new result count
-            if (_placeOnOpen) PlaceAtMarked();
+            if (_placeOnOpen) PlaceOnOpen();
             RenderPage();
             UpdateStatus();
             RebuildChips();
@@ -795,33 +801,81 @@ namespace FM27CAPA
 
         // ------------------------------------------------------------ keep the place (0.10.17)
 
-        static bool _placeOnOpen;      // Open: the first query lands on the page of the row opened last
+        static bool _placeOnOpen;      // Open: the first query lands where the list was when NFHub closed
         static int _scrollToRow = -1;  // a row of the shown page to bring into view once the list is laid out
+        static float _scrollToY = -1f; // or an exact scroll offset (the one NFHub closed with)
 
-        /// From the query Open runs: the page holding the person opened last (same mode), scrolled to his row.
-        /// Every NFHub open used to start on page 1 - after a look at FM's profile the place was lost.
-        static void PlaceAtMarked()
+        // where the list was when NFHub closed: its mode, page and scroll, and the person opened last when he was on
+        // that page (then the place follows him, should the list have moved meanwhile)
+        static int _closedMode = -1, _closedPage, _closedIdx = -1;
+        static float _closedScroll;
+
+        /// From Close: remember the place (only what the user saw last - a sort or filter change since the last
+        /// opened row means that row is no longer the place).
+        static void RememberPlace()
+        {
+            try
+            {
+                _closedMode = ModeOf;
+                _closedPage = _page;
+                _closedIdx = -1;
+                float y = 0f;
+                try { y = _rowsScroll?.scrollOffset.y ?? 0f; } catch { }
+                _closedScroll = float.IsNaN(y) || y < 0f ? 0f : y;
+                if (_markIdx < 0 || _markMode != ModeOf) return;
+                int start = _page * PageSize, end = Math.Min(start + PageSize, ResultCount);
+                for (int k = start; k < end; k++)
+                    if ((_staffMode ? _staffResults[k].Index : _results[k].Index) == _markIdx) { _closedIdx = _markIdx; break; }
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub remember place", e); }
+        }
+
+        static void ForgetPlace() { _closedMode = -1; _closedIdx = -1; _placeOnOpen = false; _scrollToRow = -1; _scrollToY = -1f; }
+
+        /// From the query Open runs: back where the list was when NFHub closed (same mode only). Every NFHub open
+        /// used to start on page 1 - after a look at FM's profile the place was lost.
+        static void PlaceOnOpen()
         {
             _placeOnOpen = false;
-            if (_markIdx < 0 || _markStaff != _staffMode) return;
-            int idx = _markIdx;
-            int k = _staffMode ? _staffResults.FindIndex(s => s.Index == idx) : _results.FindIndex(p => p.Index == idx);
-            if (k < 0) return;   // not in the results any more: page 1 as before
-            _page = k / PageSize;
+            if (_closedMode != ModeOf) return;
+            if (_closedIdx >= 0)
+            {
+                int idx = _closedIdx;
+                int k = _staffMode ? _staffResults.FindIndex(s => s.Index == idx) : _results.FindIndex(p => p.Index == idx);
+                if (k >= 0)
+                {
+                    _page = k / PageSize;
+                    _scrollTop = false;
+                    _scrollToRow = k - _page * PageSize;
+                    return;
+                }
+            }
+            _page = _closedPage;   // RenderPage clamps it to the pages there are now
             _scrollTop = false;
-            _scrollToRow = k - _page * PageSize;
+            _scrollToY = _closedScroll;
         }
 
         /// Every frame while open: scroll the asked row into view (a third down the list) once the list and its rows
         /// are laid out; waits while a detail covers the list.
         static void ScrollToRowIfAsked()
         {
-            if (_scrollToRow < 0 || _rowsScroll is null || DetailOpen) return;
+            if ((_scrollToRow < 0 && _scrollToY < 0f) || _rowsScroll is null || DetailOpen) return;
             float h = 0f, content = 0f;
             try { h = _rowsScroll.contentViewport.layout.height; content = _rowsScroll.contentContainer.layout.height; } catch { return; }
             if (float.IsNaN(h) || float.IsNaN(content) || h < 1f) return;
+            if (_scrollToRow < 0)
+            {
+                // the offset NFHub closed with, once the page's rows are laid out (a shorter page: as far as it goes)
+                float want = _scrollToY;
+                int shown = Math.Max(0, Math.Min(PageSize, ResultCount - _page * PageSize));
+                if (content + 1f < Math.Min(shown * RowH, want + h)) return;
+                _scrollToY = -1f;
+                try { _rowsScroll.scrollOffset = new Vector2(0f, Math.Max(0f, Math.Min(want, content - h))); } catch { }
+                return;
+            }
+            _scrollToY = -1f;
             float y = _scrollToRow * RowH;
-            if (content < y + RowH) return;   // the rows aren't laid out yet
+            if (content + 1f < y + RowH) return;   // the rows aren't laid out yet
             _scrollToRow = -1;
             try
             {
@@ -911,6 +965,8 @@ namespace FM27CAPA
             if (tv is null) return;
             bool tally = _talliedPages < 2;
             string loanTail = LoanTail(p);   // worked out here, not inside FM's callback
+            var memClub = loanTail.Length > 0 ? MemReader.ClubById(p.Club) : null;   // the tail only while FM's club is still this one
+            string memShort = memClub == null ? null : Fold(memClub.Short ?? ""), memName = memClub == null ? null : Fold(memClub.Name ?? "");
             void Req(string path, Action<string> set)
             {
                 if (tally) _extrasAsked++;
@@ -927,7 +983,10 @@ namespace FM27CAPA
                 string fm = Clean(s);
                 NoteClubAnswer(p, fm);
                 if (fm.Length == 0) return;
-                row.Club.text = fm + loanTail;
+                // FM's live club differs from memory (recalled, made permanent since the list was read): no loan tail
+                string tail = "";
+                try { string f = Fold(fm); if (memClub != null && (f == memShort || f == memName)) tail = loanTail; } catch { }
+                row.Club.text = fm + tail;
                 row.Club.style.color = new StyleColor(Txt);
             });
             {
@@ -1188,6 +1247,7 @@ namespace FM27CAPA
             _status.text = Th.G(state + date + ValueStatus());
             if (!(_count is null)) _count.text = all == null ? "" : $"{ResultCount:N0} match";
             if (!(_panelCount is null)) _panelCount.text = all == null ? "" : $"{ResultCount:N0} match";
+            if (DetailOpen) UpdateStepper();   // 0.10.17: the results changed under an open detail (every re-query ends here)
         }
 
         // ------------------------------------------------------------ building blocks
@@ -1488,6 +1548,7 @@ namespace FM27CAPA
 
         // Skin: the row opened last keeps a blue mark (players and staff apart: their indexes are different lists)
         static int _markIdx = -1;
+        static int _markMode = -1;
         static bool _markStaff;
 
         static void PaintMark(RowUi row, bool on)
@@ -1500,6 +1561,7 @@ namespace FM27CAPA
         {
             _markIdx = index;   // in both looks: NFHub opens again at this row (0.10.17); only Skin paints the mark
             _markStaff = staff;
+            _markMode = ModeOf;   // PLAYERS and CLUB share _markStaff = false: the place is per mode
             if (!Th.Skin) return;
             for (int i = 0; i < _rows.Count; i++) PaintMark(_rows[i], i == ri);
         }

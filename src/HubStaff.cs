@@ -83,7 +83,7 @@ namespace FM27CAPA
             _boardHidden = boardHidden;
             _jobHidden = jobHidden;
             if (!keepPage) { _page = 0; _scrollTop = true; }
-            if (_placeOnOpen) PlaceAtMarked();   // 0.10.17
+            if (_placeOnOpen) PlaceOnOpen();   // 0.10.17
             // (if board members emptied the last page, RenderStaffPage clamps back to the page before: deliberate)
             if (boardOnly && ReferenceEquals(all, prevStaff) && prevDate == _dateAtQuery && ShowsSamePeople())
             {
