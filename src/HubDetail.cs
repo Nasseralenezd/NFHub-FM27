@@ -22,7 +22,7 @@ namespace FM27CAPA
     {
         static VisualElement _resultsCol, _detailCol, _dAttrs;
         static PlayerInfo _detail;
-        static Label _dName, _dNameHint, _dSub, _dClub, _dNation, _dValue, _dCa, _dPa, _dGrowth, _dEstimate, _dHidden, _dNote, _dOpenNote, _dAttrHead;
+        static Label _dName, _dNameHint, _dSub, _dClub, _dLoan, _dNation, _dValue, _dCa, _dPa, _dGrowth, _dEstimate, _dHidden, _dNote, _dOpenNote, _dAttrHead;
         static Image _dPhoto;                                  // facepack photo (Facepack.cs)
         static Label _dInitials, _dPhotoNote, _dBestPos;
         static readonly Label[] _dDots = new Label[15];        // pitch dots, in MemReader.PosNames order
@@ -53,14 +53,89 @@ namespace FM27CAPA
                 {
                     if (k < 0 || k >= _staffResults.Count || _sdetailCol is null) return;
                     MarkOpened(row, _staffResults[k].Index, true);
+                    _detailK = k;
                     ShowStaffDetail(_staffResults[k]);
                     return;
                 }
                 if (k < 0 || k >= _results.Count || _detailCol is null) return;
                 MarkOpened(row, _results[k].Index, false);
+                _detailK = k;
                 ShowDetail(_results[k]);
             }
             catch (Exception e) { Log.Err("NFHub detail", e); }
+        }
+
+        // ------------------------------------------------------------ previous / next result (0.10.17)
+
+        static int _detailK = -1;   // the open detail's place in the results when it was opened from them
+        static Label _dStep, _sStep;
+        static VisualElement _dStepBox, _sStepBox;
+
+        /// The open detail's place in the shown results, or -1 (opened from elsewhere, or no longer in them).
+        static int DetailPos()
+        {
+            if (_staffMode)
+            {
+                var s = _sdetail;
+                if (s == null) return -1;
+                if (_detailK >= 0 && _detailK < _staffResults.Count && _staffResults[_detailK].Index == s.Index) return _detailK;
+                return _staffResults.FindIndex(x => x.Index == s.Index);
+            }
+            var p = _detail;
+            if (p == null) return -1;
+            if (_detailK >= 0 && _detailK < _results.Count && _results[_detailK].Index == p.Index) return _detailK;
+            return _results.FindIndex(x => x.Index == p.Index);
+        }
+
+        /// ‹ › on the detail bar: the result before / after this one, onto the next page when it is past this one
+        /// (the list behind turns its page too, so "Back to results" lands there, scrolled to that row).
+        static void StepDetail(int delta)
+        {
+            try
+            {
+                int k = DetailPos();
+                if (k < 0) return;
+                int t = k + delta;
+                if (t < 0 || t >= ResultCount) return;
+                int page = t / PageSize;
+                if (page != _page) { _page = page; _scrollTop = true; RenderPage(); }   // a page turn only (staff: no re-query)
+                int row = t - _page * PageSize;
+                OpenDetail(row);
+                _scrollToRow = row;   // waits until the list is shown again
+            }
+            catch (Exception e) { Log.Err("NFHub detail step", e); }
+        }
+
+        /// "12 / 240" between the arrows; the arrows go when the detail isn't one of the results.
+        static void UpdateStepper()
+        {
+            int k = DetailPos();
+            bool staff = _sdetail != null;
+            var box = staff ? _sStepBox : _dStepBox;
+            var lbl = staff ? _sStep : _dStep;
+            if (box is null || lbl is null) return;
+            box.style.display = new StyleEnum<DisplayStyle>(k < 0 ? DisplayStyle.None : DisplayStyle.Flex);
+            if (k >= 0) lbl.text = $"{k + 1:N0} / {ResultCount:N0}";
+        }
+
+        /// ‹  12 / 240  › for a detail bar (built once).
+        static VisualElement BuildStepper(out Label pos)
+        {
+            var box = new VisualElement();
+            Ui.Row(box);
+            Ui.Margin(box, 14f, 0f, 0f, 0f);
+            var prev = Btn("‹", () => StepDetail(-1), 34f, 18f);
+            Th.PageButton(prev, false);
+            box.Add(prev);
+            pos = Th.Text("", 12f, Dim);
+            pos.style.minWidth = new StyleLength(70f);
+            pos.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
+            box.Add(pos);
+            var next = Btn("›", () => StepDetail(1), 34f, 18f);
+            Th.PageButton(next, true);
+            Ui.Margin(next, 4f, 0f, 0f, 0f);
+            box.Add(next);
+            return box;
         }
 
         static void ShowDetail(PlayerInfo p)
@@ -76,6 +151,7 @@ namespace FM27CAPA
             if (!(_sdetailCol is null)) _sdetailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             _detailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
             _rolePos = BestPosition(p.Rec);
+            UpdateStepper();
             RenderDetail();
             FetchDetailExtras(p);
             StartRoles(p);
@@ -499,6 +575,9 @@ namespace FM27CAPA
             var r = p.Rec;
             _dName.text = string.IsNullOrEmpty(p.Name) ? "#" + p.Index : p.Name;
             _dClub.text = MemClubName(p.Club);   // memory; FM's answer replaces it if it differs (once per open: a body re-render must not undo that)
+            var loanFrom = LoanFrom(p);   // 0.10.17
+            _dLoan.text = loanFrom == null ? "" : "on loan from " + loanFrom;
+            _dLoan.style.display = new StyleEnum<DisplayStyle>(loanFrom == null ? DisplayStyle.None : DisplayStyle.Flex);
             _dOpenNote.text = "";
             UpdateNameHint();
             // photo from the facepack (by the unique id in memory); initials when there is none
@@ -684,7 +763,12 @@ namespace FM27CAPA
             var bar = new VisualElement();
             Ui.Row(bar);
             bar.style.justifyContent = new StyleEnum<Justify>(Justify.SpaceBetween);
-            bar.Add(Btn("‹  Back to results", CloseDetail, -1f, 14f));
+            var left = new VisualElement();   // back | ‹ 12 / 240 › (0.10.17)
+            Ui.Row(left);
+            left.Add(Btn("‹  Back to results", CloseDetail, -1f, 14f));
+            _dStepBox = BuildStepper(out _dStep);
+            left.Add(_dStepBox);
+            bar.Add(left);
             var right = new VisualElement();
             Ui.Row(right);
             _dOpenNote = Th.Text("", 12f, Th.Hex("#F0A04B"));
@@ -750,7 +834,11 @@ namespace FM27CAPA
             var grid = new VisualElement();
             Ui.Row(grid, center: false);
             grid.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
-            foreach (var fld in new[] { Field("CLUB", out _dClub, FactW), Field("NATION", out _dNation, FactW), Field("VALUE", out _dValue, FactW) })
+            var clubFld = Field("CLUB", out _dClub, FactW);
+            _dLoan = Th.Text("", 12f, Dim);   // 0.10.17: "on loan from Man City" under the club
+            _dLoan.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            clubFld.Add(_dLoan);
+            foreach (var fld in new[] { clubFld, Field("NATION", out _dNation, FactW), Field("VALUE", out _dValue, FactW) })
             {
                 Ui.Margin(fld, 0f, 0f, 14f, 10f);
                 grid.Add(fld);

@@ -83,6 +83,7 @@ namespace FM27CAPA
             _boardHidden = boardHidden;
             _jobHidden = jobHidden;
             if (!keepPage) { _page = 0; _scrollTop = true; }
+            if (_placeOnOpen) PlaceAtMarked();   // 0.10.17
             // (if board members emptied the last page, RenderStaffPage clamps back to the page before: deliberate)
             if (boardOnly && ReferenceEquals(all, prevStaff) && prevDate == _dateAtQuery && ShowsSamePeople())
             {
@@ -406,6 +407,7 @@ namespace FM27CAPA
             if (!(_resultsCol is null)) _resultsCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             if (!(_detailCol is null)) _detailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             _sdetailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+            UpdateStepper();
             RenderStaffDetail();
             FetchStaffDetailExtras(s);
             Log.W($"NFHub staff detail: {s.Name} (index {s.Index}, CA {s.Rec.CA}, PA {s.Rec.PA}, best at {Staff.BestAt(s.Rec)})");
@@ -648,7 +650,12 @@ namespace FM27CAPA
             var bar = new VisualElement();
             Ui.Row(bar);
             bar.style.justifyContent = new StyleEnum<Justify>(Justify.SpaceBetween);
-            bar.Add(Btn("‹  Back to results", CloseDetail, -1f, 14f));
+            var left = new VisualElement();   // back | ‹ 12 / 240 › (0.10.17)
+            Ui.Row(left);
+            left.Add(Btn("‹  Back to results", CloseDetail, -1f, 14f));
+            _sStepBox = BuildStepper(out _sStep);
+            left.Add(_sStepBox);
+            bar.Add(left);
             var right = new VisualElement();
             Ui.Row(right);
             _sOpenNote = Th.Text("", 12f, Th.Hex("#F0A04B"));

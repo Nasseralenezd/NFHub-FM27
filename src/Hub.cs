@@ -27,6 +27,7 @@ namespace FM27CAPA
             public bool FreeAgents;                         // players: only those without a club contract
             public bool LoanListed;                         // players: only those their club has listed for loan
             public bool TransferListed;                     // players: only those their club has transfer listed (0.9.22)
+            public int Loans;                               // players: 0 any, 1 only players out on loan, 2 no loan players (0.10.17)
             public readonly HashSet<string> PersLabels = new();   // players: personality labels (NFHub's from memory); empty = any
             // players
             public readonly bool[] Pos = new bool[15];
@@ -56,6 +57,26 @@ namespace FM27CAPA
         static int ContractKey(PlayerInfo p) => p.EndYear > 0 ? p.EndYear * 400 + p.EndDay : int.MaxValue;
         static int ContractKey(System.DateTime d) => d.Year * 400 + d.DayOfYear;
         static System.DateTime? ContractEnd(PlayerInfo p) => p.EndYear > 0 ? new System.DateTime(p.EndYear, 1, 1).AddDays(p.EndDay - 1) : (System.DateTime?)null;
+
+        /// Out on loan (0.10.17): he plays for one club while another holds his contract (memory: Club / ContractClub;
+        /// a B team is its parent club in both, so B-team players are not loans).
+        static bool OnLoan(PlayerInfo p) => p.Club >= 0 && p.ContractClub >= 0 && p.Club != p.ContractClub;
+
+        /// The club that loaned him out, as FM names it in lists ("Man City"); null when he isn't on loan.
+        static string LoanFrom(PlayerInfo p)
+        {
+            if (!OnLoan(p)) return null;
+            var c = MemReader.ClubById(p.ContractClub);
+            if (c == null) return "another club";
+            return string.IsNullOrEmpty(c.Short) ? c.Name ?? "another club" : c.Short;
+        }
+
+        /// What the CLUB cell adds after the club for a loanee: "  (loan from Man City)"; "" otherwise.
+        static string LoanTail(PlayerInfo p)
+        {
+            var from = LoanFrom(p);
+            return from == null ? "" : $"  (loan from {from})";
+        }
 
         /// Does the player play in one of these leagues: his club's (its first team's), or his own team's when that is
         /// a B side in a senior league (Jong Ajax: Eerste Divisie)? (no club and no own league: never)
@@ -240,6 +261,7 @@ namespace FM27CAPA
             _panelsAtOpen.Clear();
             foreach (var p in VisiblePanels(main)) _panelsAtOpen.Add(p);
             _openedAt = Time.realtimeSinceStartup;
+            _placeOnOpen = true;   // 0.10.17: back on the page of the row opened last (a trip to FM's profile kept your place)
             MemReader.RefreshIndexIfOlderThan(300);
             MemReader.RereadIfNewMonth(GameDate.Today);   // 0.10.14: new youth players join in a new in-game month
             MemReader.RefreshListedIfOlderThan(60);   // transfer / loan listings move on while the save plays
@@ -384,6 +406,7 @@ namespace FM27CAPA
                     _nextQuery = now + 0.15f;
                     Requery(keepPage);
                 }
+                ScrollToRowIfAsked();   // 0.10.17: the row opened last, once the list is laid out
                 FetchVisibleRows();   // rows scrolled into view ask FM for their club / value / job now
                 if (Th.Skin && now - _openedAt > 1.5f && _rows.Count > 0)
                     Th.LookCheck(("text", _status), ("names", _rows[0].Name), ("numbers", _rows[0].CA), ("captions", _hdrPos), ("count", _count));
@@ -500,6 +523,7 @@ namespace FM27CAPA
                     if (F.FreeAgents && !_clubMode && p.Club >= 0) continue;
                     if (F.LoanListed && (p.Listed & PlayerInfo.ListedLoan) == 0) continue;
                     if (F.TransferListed && (p.Listed & PlayerInfo.ListedTransfer) == 0) continue;
+                    if (F.Loans == 1 ? !OnLoan(p) : F.Loans == 2 && OnLoan(p)) continue;   // 0.10.17
                     if (contractBy > 0 && ContractKey(p) > contractBy) continue;
                     if (ageFilter && age.HasValue && (age < F.AgeMin || age > F.AgeMax)) continue;
                     if (anyPos)
@@ -534,6 +558,7 @@ namespace FM27CAPA
             _results = res;
             ValueQueried(res);   // VALUE sort: which values FM still has to give (the list is sorted again once they are in)
             if (!keepPage) { _page = 0; _scrollTop = true; }   // RenderPage clamps a kept page to the new result count
+            if (_placeOnOpen) PlaceAtMarked();
             RenderPage();
             UpdateStatus();
             RebuildChips();
@@ -748,7 +773,7 @@ namespace FM27CAPA
                 row.Nation.text = MemReader.NationById(p.Nation)?.Adj ?? "";   // from memory (no FM request)
                 row.Pos.style.color = new StyleColor(Txt); row.Club.style.color = new StyleColor(Txt);   // staff mode dims some
                 var club = MemReader.ClubById(p.Club);   // from memory; FM's answer replaces it if it differs (loans?)
-                row.Club.text = club?.Short ?? "Free agent";
+                row.Club.text = (club?.Short ?? "Free agent") + LoanTail(p);   // 0.10.17: a loanee's own club after it
                 if (club == null) row.Club.style.color = new StyleColor(Dim);
                 bool test = ExpectedName(p).Length > 0;
                 var rw = row; var pl = p;
@@ -768,10 +793,50 @@ namespace FM27CAPA
 
         static void ClearRowFetches() { for (int i = 0; i < _rowFetch.Count; i++) _rowFetch[i] = null; }
 
+        // ------------------------------------------------------------ keep the place (0.10.17)
+
+        static bool _placeOnOpen;      // Open: the first query lands on the page of the row opened last
+        static int _scrollToRow = -1;  // a row of the shown page to bring into view once the list is laid out
+
+        /// From the query Open runs: the page holding the person opened last (same mode), scrolled to his row.
+        /// Every NFHub open used to start on page 1 - after a look at FM's profile the place was lost.
+        static void PlaceAtMarked()
+        {
+            _placeOnOpen = false;
+            if (_markIdx < 0 || _markStaff != _staffMode) return;
+            int idx = _markIdx;
+            int k = _staffMode ? _staffResults.FindIndex(s => s.Index == idx) : _results.FindIndex(p => p.Index == idx);
+            if (k < 0) return;   // not in the results any more: page 1 as before
+            _page = k / PageSize;
+            _scrollTop = false;
+            _scrollToRow = k - _page * PageSize;
+        }
+
+        /// Every frame while open: scroll the asked row into view (a third down the list) once the list and its rows
+        /// are laid out; waits while a detail covers the list.
+        static void ScrollToRowIfAsked()
+        {
+            if (_scrollToRow < 0 || _rowsScroll is null || DetailOpen) return;
+            float h = 0f, content = 0f;
+            try { h = _rowsScroll.contentViewport.layout.height; content = _rowsScroll.contentContainer.layout.height; } catch { return; }
+            if (float.IsNaN(h) || float.IsNaN(content) || h < 1f) return;
+            float y = _scrollToRow * RowH;
+            if (content < y + RowH) return;   // the rows aren't laid out yet
+            _scrollToRow = -1;
+            try
+            {
+                float off = _rowsScroll.scrollOffset.y;
+                if (!float.IsNaN(off) && y >= off && y + RowH <= off + h) return;   // already in view: don't move the list
+                _rowsScroll.scrollOffset = new Vector2(0f, Math.Max(0f, Math.Min(y - h / 3f, content - h)));
+            }
+            catch { }
+        }
+
         static void ScrollTopIfAsked()
         {
             if (!_scrollTop || _rowsScroll is null) return;
             _scrollTop = false;
+            _scrollToRow = -1;   // a new query or page wins over an older "scroll to that row"
             try { _rowsScroll.scrollOffset = Vector2.zero; } catch { }
         }
 
@@ -845,6 +910,7 @@ namespace FM27CAPA
             var tv = Game.MakePersonValue(p.Index);
             if (tv is null) return;
             bool tally = _talliedPages < 2;
+            string loanTail = LoanTail(p);   // worked out here, not inside FM's callback
             void Req(string path, Action<string> set)
             {
                 if (tally) _extrasAsked++;
@@ -861,7 +927,7 @@ namespace FM27CAPA
                 string fm = Clean(s);
                 NoteClubAnswer(p, fm);
                 if (fm.Length == 0) return;
-                row.Club.text = fm;
+                row.Club.text = fm + loanTail;
                 row.Club.style.color = new StyleColor(Txt);
             });
             {
@@ -1011,6 +1077,10 @@ namespace FM27CAPA
             sortValue = MoneyMid(money);
             if (money.Count >= 2) return money[0] + " – " + money[money.Count - 1];
             if (money.Count == 1) return money[0];
+            // 0.10.17: no amount - FM's own line for the value box ("Not for Sale"); the first wordy entry was the
+            // agent's line ("No information from agent.") for players FM won't sell
+            var shown = entries.Where(e => e.name == "TransferValueRangeString").Select(e => Clean(e.text)).FirstOrDefault(t => !string.IsNullOrWhiteSpace(t));
+            if (shown != null) return shown;
             var words = entries.Select(e => Clean(e.text)).FirstOrDefault(t => !string.IsNullOrEmpty(t) && t.Length > 3 && t.Contains(' '));
             return words ?? "";
         }
@@ -1394,6 +1464,7 @@ namespace FM27CAPA
             row.Age = Cell("AGE");
             row.Pos = Cell("POSITION");
             row.Club = Cell("CLUB");
+            row.Club.style.textOverflow = new StyleEnum<TextOverflow>(TextOverflow.Ellipsis);   // "(loan from …)" can be long (0.10.17)
             row.Nation = Cell("NATION");
             row.CA = Cell("CA", 14f, true);
             row.PA = Cell("PA", 14f, true);
@@ -1427,9 +1498,9 @@ namespace FM27CAPA
 
         static void MarkOpened(int ri, int index, bool staff)
         {
-            if (!Th.Skin) return;
-            _markIdx = index;
+            _markIdx = index;   // in both looks: NFHub opens again at this row (0.10.17); only Skin paints the mark
             _markStaff = staff;
+            if (!Th.Skin) return;
             for (int i = 0; i < _rows.Count; i++) PaintMark(_rows[i], i == ri);
         }
 

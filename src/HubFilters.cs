@@ -336,6 +336,8 @@ namespace FM27CAPA
                 if (f.FreeAgents) l.Add(("Free agents", () => F.FreeAgents = false));
                 if (f.TransferListed) l.Add(("Transfer listed", () => F.TransferListed = false));
                 if (f.LoanListed) l.Add(("Listed for loan", () => F.LoanListed = false));
+                if (f.Loans == 1) l.Add(("Out on loan", () => F.Loans = 0));   // 0.10.17
+                if (f.Loans == 2) l.Add(("No players out on loan", () => F.Loans = 0));
                 if (f.PersLabels.Count > 0)
                     l.Add(("Personality: " + (f.PersLabels.Count <= 3 ? string.Join(", ", PersOrder(f.PersLabels)) : $"{f.PersLabels.Count} labels"), () => F.PersLabels.Clear()));
                 if (f.ContractMonths > 0)
@@ -595,7 +597,7 @@ namespace FM27CAPA
             Ui.Column(cc);
             cc.Add(Heading("CLUB · CONTRACT"));
             Button free = null;
-            free = Btn("Free agents only", () => { F.FreeAgents = !F.FreeAgents; if (F.FreeAgents) { F.Clubs.Clear(); F.Leagues.Clear(); F.LoanListed = F.TransferListed = false; } FiltersChanged("free agents"); }, -1f, 12f);
+            free = Btn("Free agents only", () => { F.FreeAgents = !F.FreeAgents; if (F.FreeAgents) { F.Clubs.Clear(); F.Leagues.Clear(); F.LoanListed = F.TransferListed = false; if (F.Loans == 1) F.Loans = 0; } FiltersChanged("free agents"); }, -1f, 12f);
             free.style.alignSelf = new StyleEnum<Align>(Align.FlexStart);
             _refreshers.Add(() => PaintChip(free, F.FreeAgents));
             var freeWrap = new VisualElement();   // mode decides the wrapper, the search decides the inner box
@@ -618,7 +620,21 @@ namespace FM27CAPA
             _refreshers.Add(() => PaintChip(loan, F.LoanListed));
             lists.Add(Searchable(loan, "loan listed for loan available transfer status"));
             cc.Add(lists);
-            var loanNote = Th.Text("players their club has transfer listed / listed for loan (read again each time NFHub opens)", 11f, Dim);
+            // 0.10.17: players out on loan now (another club holds the contract), only them or none of them
+            var loans = new VisualElement();
+            loans.style.flexDirection = new StyleEnum<FlexDirection>(FlexDirection.Row);
+            loans.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
+            Button onLoan = null, noLoan = null;
+            onLoan = Btn("Out on loan", () => { F.Loans = F.Loans == 1 ? 0 : 1; if (F.Loans == 1) F.FreeAgents = false; FiltersChanged("out on loan"); }, -1f, 12f);
+            Ui.Margin(onLoan, 0f, 4f, 6f, 0f);
+            _refreshers.Add(() => PaintChip(onLoan, F.Loans == 1));
+            loans.Add(Searchable(onLoan, "on loan out on loan loanee loaned parent club borrowed"));
+            noLoan = Btn("Hide players out on loan", () => { F.Loans = F.Loans == 2 ? 0 : 2; FiltersChanged("no players out on loan"); }, -1f, 12f);
+            Ui.Margin(noLoan, 0f, 4f, 6f, 0f);
+            _refreshers.Add(() => PaintChip(noLoan, F.Loans == 2));
+            loans.Add(Searchable(noLoan, "on loan out on loan loanee loaned hide no loan players"));
+            cc.Add(loans);
+            var loanNote = Th.Text("players their club has transfer listed / listed for loan (read again each time NFHub opens); out on loan: playing for another club now", 11f, Dim);
             loanNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
             cc.Add(Searchable(loanNote, "loan listed for loan available transfer listed for sale status"));
             var contract = new VisualElement();
@@ -782,7 +798,7 @@ namespace FM27CAPA
             s.Append(f.Name).Append('|').Append(f.AgeMin).Append(',').Append(f.AgeMax).Append(',').Append(f.CaMin).Append(',').Append(f.CaMax)
              .Append(',').Append(f.PaMin).Append(',').Append(f.PaMax).Append(',').Append(f.GrowthMin).Append(',').Append(f.FreeAgents)
              .Append(',').Append(f.PosMin).Append(',').Append(f.Foot).Append(',').Append(f.UnderMin).Append(',').Append(f.ContractMonths)
-             .Append(',').Append(f.Role).Append(',').Append(f.JobMatch).Append(',').Append(f.LoanListed).Append(',').Append(f.TransferListed).Append('|');
+             .Append(',').Append(f.Role).Append(',').Append(f.JobMatch).Append(',').Append(f.LoanListed).Append(',').Append(f.TransferListed).Append(',').Append(f.Loans).Append('|');
             foreach (var x in f.PersLabels.OrderBy(x => x, StringComparer.Ordinal)) s.Append(x).Append(',');
             s.Append('|');
             foreach (var x in f.Nations.OrderBy(x => x)) s.Append(x).Append(',');
