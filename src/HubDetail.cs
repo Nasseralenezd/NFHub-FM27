@@ -431,28 +431,36 @@ namespace FM27CAPA
         /// OnLoan, in case it answers. Each path's first distinct answers are logged raw, "no value" included.
         static readonly string[] LoanPaths = { "LoanClub.Name", "IsAwayFromContractClub", "ContractClub.Name", "IsLoanIn" };
         static readonly string[] LoanCheckNames = { "loan", "away-from-contract-club", "contract-club", "IsLoanIn" };
-        static readonly Dictionary<(int, int), bool> _loanFm = new();          // (path, player) -> FM's latest answer agrees
-        static readonly HashSet<(int, int, bool)> _loanRawSeen = new();         // (path, player, no value) logged raw
+        static readonly Dictionary<(int, int), bool> _loanFm = new();          // (path, player) -> FM's final answer agreed
+        static readonly HashSet<(int, string, int)> _loanRawSeen = new();       // (path, FM's answer or null = no value, memory state) logged raw
         static readonly int[] _loanRaw = new int[4], _loanLogs = new int[4], _loanCount = new int[4];
+        static PlayerInfo _loanP;                                                // the player the answers below are for
+        static readonly (bool? fm, bool want, string said, string mem)[] _loanNow = new (bool?, bool, string, string)[4];
 
         static bool? FmBool(string t) =>
             t == null ? (bool?)null : t.Equals("True", StringComparison.OrdinalIgnoreCase) || t == "1" ? true
             : t.Equals("False", StringComparison.OrdinalIgnoreCase) || t == "0" ? false : (bool?)null;
 
-        /// One FM answer for loan path k of the open player (raw null: FM answered "no value"). FM may answer again
-        /// (no value first, the value a frame later): the latest answer counts. Inside FM's callback: logging only.
+        /// FM's "no club" answers: no value, empty, a dash, "N/A".
+        static bool NoClubText(string t) => NoJob(t) || t.Equals("N/A", StringComparison.OrdinalIgnoreCase);
+
+        /// One FM answer for loan path k of the open player (raw null: FM answered "no value"). Only recorded here: FM
+        /// may answer "no value" first and the value a frame later, so the latest answer is judged when the detail is
+        /// left (FlushLoanCheck). Raw answers are logged at once, each distinct (answer, memory state) once per path.
+        /// Inside FM's callback: no exceptions, no key releases.
         static void NoteLoanAnswer(PlayerInfo p, int k, string raw)
         {
             try
             {
-                string t = raw?.Trim();
+                string t = raw == null ? null : Clean(raw).Trim();   // club names carry FM's link data (Club.Name too)
                 var c = MemReader.ClubById(p.Club);
                 var cc = MemReader.ClubById(p.ContractClub);
                 bool loan = OnLoan(p), away = p.Club >= 0 && p.ContractClub >= 0 && p.Club != p.ContractClub;
+                int state = loan ? 2 : away ? 1 : 0;
                 string said = t == null ? "no value" : $"'{t}'";
                 string mem = $"memory {(loan ? "on loan" : away ? "at its own reserve team" : "not on loan")} " +
                              $"(plays for {c?.Short ?? "no club"}; contract with {cc?.Short ?? "no club"})";
-                if (_loanRaw[k] < 8 && _loanRawSeen.Add((k, p.Index, t == null)))
+                if (_loanRaw[k] < 8 && _loanRawSeen.Add((k, t, state)))
                 {
                     _loanRaw[k]++;
                     Log.W($"NFHub loan answer {LoanPaths[k]}: {p.Name} {said}, {mem}");
@@ -461,27 +469,50 @@ namespace FM27CAPA
                 bool want;
                 switch (k)
                 {
-                    case 0: fm = !string.IsNullOrEmpty(t) && t != "-"; want = loan; break;   // a loan club = on loan
+                    case 0: fm = !NoClubText(t); want = loan; break;   // a loan club = on loan
                     case 1: fm = FmBool(t); want = away; break;
                     case 2:
-                        fm = string.IsNullOrEmpty(t) ? cc == null : cc != null && (Fold(t) == Fold(cc.Short ?? "") || Fold(t) == Fold(cc.Name ?? ""));
+                        fm = NoClubText(t) ? cc == null : cc != null && (Fold(t) == Fold(cc.Short ?? "") || Fold(t) == Fold(cc.Name ?? ""));
                         want = true;
                         break;
                     default: fm = FmBool(t); want = loan; break;
                 }
-                if (fm == null) return;
-                var key = (k, p.Index);
-                bool isNew = !_loanFm.ContainsKey(key), same = fm.Value == want;
-                _loanFm[key] = same;
-                if (!same && _loanLogs[k]++ < 20) Log.W($"NFHub {LoanCheckNames[k]} check: {p.Name}: FM {said}, {mem}");
-                if (isNew)
-                {
-                    int n = ++_loanCount[k];
-                    if (n <= 3 || n % 10 == 0)
-                        Log.W($"NFHub {LoanCheckNames[k]} check: {_loanFm.Count(x => x.Key.Item1 == k && x.Value)} of {n} agree with FM (last: {p.Name} {said})");
-                }
+                if (!ReferenceEquals(_loanP, p)) { _loanP = p; for (int i = 0; i < _loanNow.Length; i++) _loanNow[i] = default; }
+                _loanNow[k] = (fm, want, said, mem);   // an answer that isn't True/False (fm null) clears an earlier one
             }
             catch (Exception e) { Log.ErrOnce("NFHub loan check", e); }
+        }
+
+        /// The left player's final loan answers against memory (called from FlushLabelCheck: main thread, outside FM's
+        /// callbacks). A mismatch is logged when it is new for that player and path, or when he agreed before; the
+        /// tally counts each player once per path.
+        static void FlushLoanCheck()
+        {
+            try
+            {
+                var p = _loanP;
+                _loanP = null;
+                if (p == null) return;
+                for (int k = 0; k < _loanNow.Length; k++)
+                {
+                    var a = _loanNow[k];
+                    _loanNow[k] = default;
+                    if (a.fm == null) continue;
+                    var key = (k, p.Index);
+                    bool had = _loanFm.TryGetValue(key, out bool prev), same = a.fm.Value == a.want;
+                    _loanFm[key] = same;
+                    if (!same && (!had || prev) && _loanLogs[k] < 20)
+                    {
+                        _loanLogs[k]++;
+                        Log.W($"NFHub {LoanCheckNames[k]} check: {p.Name}: FM {a.said}, {a.mem}");
+                    }
+                    if (had) continue;
+                    int n = ++_loanCount[k];
+                    if (n <= 3 || n % 10 == 0)
+                        Log.W($"NFHub {LoanCheckNames[k]} check: {_loanFm.Count(x => x.Key.Item1 == k && x.Value)} of {n} agree with FM (last: {p.Name} {a.said})");
+                }
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub loan check flush", e); }
         }
 
         /// Plain text for a fact, or "" when FM's answer isn't something to show (an object name, "-", "N/A"...).
@@ -530,6 +561,7 @@ namespace FM27CAPA
             }
             catch (Exception e) { Log.ErrOnce("NFHub label check", e); }
             _dPersFmText = _dMediaFmText = null;
+            FlushLoanCheck();   // FM's loan answers for the same player (0.10.17)
         }
 
         static readonly HashSet<int> _contractChecked = new();
@@ -584,7 +616,8 @@ namespace FM27CAPA
             _contractChecks = _contractAgree = _contractLogs = 0;
             _loanFm.Clear();
             _loanRawSeen.Clear();
-            for (int k = 0; k < _loanRaw.Length; k++) _loanRaw[k] = _loanLogs[k] = _loanCount[k] = 0;
+            for (int k = 0; k < _loanRaw.Length; k++) { _loanRaw[k] = _loanLogs[k] = _loanCount[k] = 0; _loanNow[k] = default; }
+            _loanP = null;
             for (int k = 0; k < 2; k++) { _listChecked[k].Clear(); _listChecks[k] = _listAgree[k] = _listLogs[k] = 0; }
             _listLabelChecked.Clear();
             _listLabelChecks = _listLabelAgree = _listLabelLogs = 0;
@@ -646,6 +679,7 @@ namespace FM27CAPA
                 _dValue.text = "–";
                 _dNewgen = false;   // FM's "Regenerated" may have been the other person's too
                 _dPersFmText = _dMediaFmText = null;
+                _loanP = null;   // the loan answers too (0.10.17)
                 HideFacts();   // they were the other person's too
                 UpdatePersonalityLabels();
                 _dOpenNote.text = "FM's name for this player doesn't match - value not shown (the club is from memory).";

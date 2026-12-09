@@ -268,7 +268,9 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   IsAwayFromContractClub ("away-from-contract-club check") against Club != ContractClub, ContractClub.Name
   ("contract-club check"), and IsLoanIn. IsLoanIn gave not one answer on 9 Dec 2026 (10 players, Marmoush
   included): it seems to need a club context, and "no value" answers were dropped. Every path's first 8
-  distinct answers are logged raw as "NFHub loan answer <path>: …", "no value" included.
+  distinct (answer, memory state) pairs are logged raw as "NFHub loan answer <path>: …", "no value"
+  included; the answers are only recorded in FM's callback and judged when the detail is left (FM may
+  answer "no value" first), each player once per path; club names go through Clean() (link data).
 - **Personality** (0.9.22, players and CLUB): FILTERS → Basics → PERSONALITY, label chips in three groups
   (Driven · professional: Model Citizen, Model Professional, Professional, Perfectionist, Resolute, Driven,
   Determined, Iron Willed, Resilient; Leaders: Born Leader, Charismatic Leader, Leader; Others: the Fairly …
