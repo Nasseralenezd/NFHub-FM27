@@ -76,6 +76,8 @@ namespace FM27CAPA
             _natKeptLogged = false;
         }
 
+        static bool _paintedNationJob;   // what PaintModes last drew (NATION or CLUB)
+
         /// The mode button, the tree and the filter sections follow CLUB / NATION (main thread, from Tick).
         static void RepaintJob()
         {
@@ -88,6 +90,8 @@ namespace FM27CAPA
         /// From Tick while NFHub is open (main thread, outside FM's callbacks).
         static void ClubTick(float now)
         {
+            // the CLUB / NATION look follows the job also when it changed outside Tick (another save: ResetSession)
+            if (NationJob != _paintedNationJob) RepaintJob();
             if (!_clubMode)
             {
                 // left CLUB before FM answered (no detail asking): let the lookup finish or time out, so its requests are released
@@ -199,8 +203,6 @@ namespace FM27CAPA
             bool allIn = _natIsNation != null && natId >= 0 && _natName != null && _natTeamName != null;
             if (!allIn && !notNat && now - _natAt < 4f) return;
             StopNationAsk();
-            bool none = _natIsNation == null && natId < 0 && _natName == null && _natTeamName == null;
-            _natStep = none ? 9 : 3;
             NationInfo n = null;
             string how = "";
             if (!notNat)
@@ -219,6 +221,9 @@ namespace FM27CAPA
             }
             Log.W($"NFHub nation: team {_myTeamId} '{_natTeamName}' IsNation={_natIsNation ?? "no answer"}, FM nation {natId} '{_natName}' -> "
                 + (n == null ? "not found" : $"{n.Name} (memory nation {n.Id}, {how}; {n.Players:N0} players of that first nationality)"));
+            // done for good: FM said it is no nation, a nation was found, or every answer came and none matched; an
+            // incomplete answer (FM slow after a load) is asked again on the next open (Open resets step 9)
+            _natStep = notNat || n != null || allIn ? 3 : 9;
             if (n == null) return;
             _myNation = n.Id;
             string t = Clean(_natTeamName ?? "");

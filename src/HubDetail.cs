@@ -213,7 +213,11 @@ namespace FM27CAPA
             // FM's person references turned on (or off) since the detail was filled: fill it again
             if (Game.CanMakeReferences != _dRefsAt) { ShowDetail(_detail); return false; }
             // the in-game date became known: ages and projections can use the real age now
-            if (_dAgeDate != GameDate.Today) RenderDetailBody();   // date known or moved on: age and growth
+            if (_dAgeDate != GameDate.Today)
+            {
+                RenderDetailBody();   // date known or moved on: age and growth
+                _calcDone = false;    // 0.10.19: and NFHub's role numbers (on another FM build they wait for FM's date)
+            }
             RolesTick(now);   // FM's role ratings: ask, take the answers, draw (outside FM's callbacks)
             return false;
         }

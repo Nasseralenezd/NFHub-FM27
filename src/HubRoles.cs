@@ -406,6 +406,10 @@ namespace FM27CAPA
                 string Side(List<RoleModel.Rating> r) => string.Join(" ", r.Select(x => scores ? x.Score : x.Number));
                 Log.W($"NFHub role model: {_detail.Name} {MemReader.PosNames[_rolePos]} ({text}): {(scores ? "scores " : "")}in {Side(rates[0])}, out {Side(rates[1])}{(ShowOwnNumbers ? "" : " (checking only: not shown yet)")}");
             }
+            // FM's rows may have come before these numbers (worked out late: FM's date wasn't known yet): compare them now.
+            // A repeat adds nothing (the samples are kept per player, position and role) and logs nothing.
+            foreach (var s in _roleSides)
+                if (s.Arrived && s.Rows.Count > 0) CompareRoles(s, true);
         }
 
         /// The player's roles at a position, in and out of possession, against the manager's team (which must be known);
@@ -429,7 +433,9 @@ namespace FM27CAPA
         static string RoleName(bool ip, RoleModel.Rating r) => _fmRoleNames.TryGetValue((ip, r.Bit), out var name) ? name : r.Name;
 
         /// FM rated this side itself: compare (the permanent check of the model) and learn FM's role names.
-        static void CompareRoles(RoleSide s)
+        /// fromCompute (0.10.19): again after NFHub's numbers were worked out (ComputeRoles) - only new or changed rows
+        /// count, and nothing is logged unless there are some.
+        static void CompareRoles(RoleSide s, bool fromCompute = false)
         {
             var pairs = new List<(RoleRow row, RoleModel.Rating c)>();
             bool added = false;
@@ -442,13 +448,9 @@ namespace FM27CAPA
                 if (i < 0) continue;
                 var c = s.Calc[i];
                 pairs.Add((row, c));
-                if (_ownSamples.Count < OwnMaxSamples && _ownSeen.Add((_detail.Index, _rolePos, s.Ip, row.Bit)))
-                {
-                    _ownSamples.Add(new OwnSample { Player = _detail.Index, Score = c.Score, Number = c.Number, Min = row.Min, Max = row.Max });
-                    added = true;
-                }
+                if (NoteOwnSample(s.Ip, row, c)) added = true;
             }
-            if (pairs.Count == 0) return;
+            if (pairs.Count == 0 || (fromCompute && !added)) return;
             if (added) EvaluateOwn();
             int n = 0, exact = 0, near = 0;
             var fm = new List<string>();
@@ -470,15 +472,18 @@ namespace FM27CAPA
         // On the FM build the formula was worked out on, at a club, NFHub's numbers show as before. On another build, or
         // for a team that is no club's first team (national team: FM's reference for it isn't known), they show only once
         // enough of FM's own numbers agree: 30 rows from 3 players, 95% exact, 99% within 1. For a national team the
-        // reference is the one FM's own numbers fit best. The check keeps running: numbers that stop agreeing are hidden.
+        // reference is the one FM's own numbers fit best, and they must pin it down. The check keeps running on the latest
+        // 400 rows (a row FM or NFHub now rates differently replaces its old sample): numbers that stop agreeing are hidden.
 
-        struct OwnSample { public int Player, Score, Number; public double Min, Max; }
+        struct OwnSample { public int Player, Pos, Bit, Score, Number; public bool Ip; public double Min, Max; }
         static readonly List<OwnSample> _ownSamples = new();
         static readonly HashSet<(int player, int pos, bool ip, int bit)> _ownSeen = new();
         static int _ownTeam = int.MinValue;          // the manager's team the samples belong to
         static bool _ownNoClub, _ownKnown;           // that team's last Save: no club's first team / the worked-out FM build
         static bool _ownOk, _ownFailed;              // enough samples agree / enough samples and they don't
         static int _ownRef, _ownFitRef;              // no club: the accepted reference (0: none) / the best fit so far
+        static int _ownLo, _ownHi;                   // no club: the run of references that fit best
+        static bool _ownPinned;                      // no club: that run is narrow (FM's numbers pin the reference down)
         static int _ownExact, _ownNear, _ownPlayers, _ownLogs;
         /// Bumps whenever what NFHub may show changes (FM profile's role panel redraws: HubProfile).
         internal static int OwnVersion;
@@ -502,9 +507,37 @@ namespace FM27CAPA
             _ownSeen.Clear();
             _ownTeam = int.MinValue;
             _ownNoClub = _ownKnown = _ownOk = _ownFailed = false;
-            _ownRef = _ownFitRef = 0;
+            _ownRef = _ownFitRef = _ownLo = _ownHi = 0;
+            _ownPinned = false;
             _ownExact = _ownNear = _ownPlayers = 0;
             OwnVersion++;
+        }
+
+        /// One of FM's rated rows as a sample: new (past OwnMaxSamples the oldest goes, so the check keeps running on the
+        /// latest rows), or a row FM or NFHub now rates differently (it replaces the old sample). True: the samples changed.
+        static bool NoteOwnSample(bool ip, RoleRow row, RoleModel.Rating c)
+        {
+            var smp = new OwnSample { Player = _detail.Index, Pos = _rolePos, Ip = ip, Bit = row.Bit, Score = c.Score, Number = c.Number, Min = row.Min, Max = row.Max };
+            var key = (smp.Player, smp.Pos, ip, smp.Bit);
+            if (_ownSeen.Contains(key))
+            {
+                int i = _ownSamples.FindIndex(x => x.Player == smp.Player && x.Pos == smp.Pos && x.Ip == ip && x.Bit == smp.Bit);
+                if (i < 0) return false;
+                var o = _ownSamples[i];
+                // no club: Number is worked out at a stand-in reference and isn't compared (Tally uses Score)
+                if (o.Score == smp.Score && o.Min == smp.Min && o.Max == smp.Max && (_ownNoClub || o.Number == smp.Number)) return false;
+                _ownSamples[i] = smp;
+                return true;
+            }
+            if (_ownSamples.Count >= OwnMaxSamples)
+            {
+                var o = _ownSamples[0];
+                _ownSeen.Remove((o.Player, o.Pos, o.Ip, o.Bit));
+                _ownSamples.RemoveAt(0);
+            }
+            _ownSeen.Add(key);
+            _ownSamples.Add(smp);
+            return true;
         }
 
         /// NFHub's number for a row it is compared on: for a team with no club at the best-fitting reference so far.
@@ -515,24 +548,29 @@ namespace FM27CAPA
             int n = _ownSamples.Count;
             if (n == 0) return;
             _ownPlayers = _ownSamples.Select(x => x.Player).Distinct().Count();
-            if (_ownNoClub) _ownFitRef = FitReference(out _ownExact, out _ownNear);
+            if (_ownNoClub) _ownFitRef = FitReference(out _ownExact, out _ownNear, out _ownLo, out _ownHi);
             else Tally(0, out _ownExact, out _ownNear);
             bool enough = n >= OwnRows && _ownPlayers >= OwnPlayers;
-            bool ok = enough && _ownExact >= 0.95 * n && _ownNear >= 0.99 * n;
-            bool failed = enough && !ok;
+            bool agree = _ownExact >= 0.95 * n && _ownNear >= 0.99 * n;
+            // no club: FM's numbers must also pin the reference down - a run at most 5% wide (Norway's log: 31,200-32,000,
+            // 2.5%), not open towards 1000 (all 20s); only 11s fit every reference from some value up to FM's cap of 35000
+            _ownPinned = !_ownNoClub || (_ownLo > 1000 && _ownHi - _ownLo <= 0.05 * ((_ownLo + _ownHi) / 2.0));
+            bool ok = enough && agree && _ownPinned;
+            bool failed = enough && !agree;   // not pinned yet: still learning, not failed
             int r = ok && _ownNoClub ? _ownFitRef : 0;
             if (ok == _ownOk && failed == _ownFailed && r == _ownRef) return;
             _ownOk = ok; _ownFailed = failed; _ownRef = r;
             OwnVersion++;
             if (!_ownNoClub) RememberBuild(ok, failed);
             if (_ownLogs++ < 20)
-                Log.W($"NFHub role model: {(ok ? "ACCEPTED" : "NOT accepted")} {(_ownNoClub ? $"for team {_ownTeam} (no club's first team) with reference {_ownFitRef}" : "for the club")} on this FM build (image {MemReader.PluginImage()}{(_ownKnown ? ", the worked-out one" : "")}): {_ownExact} of {n} exact, {_ownNear} within 1, {_ownPlayers} players -> NFHub's own numbers {(ShowOwnNumbers ? "shown" : "hidden")}");
+                Log.W($"NFHub role model: {(ok ? "ACCEPTED" : "NOT accepted")} {(_ownNoClub ? $"for team {_ownTeam} (no club's first team) with reference {_ownFitRef} (fits {_ownLo}-{_ownHi})" : "for the club")} on this FM build (image {MemReader.PluginImage()}{(_ownKnown ? ", the worked-out one" : "")}): {_ownExact} of {n} exact, {_ownNear} within 1, {_ownPlayers} players -> NFHub's own numbers {(ShowOwnNumbers ? "shown" : "hidden")}");
             _calcDone = false;   // RolesTick works the numbers out again (with the accepted reference)
             foreach (var s in _roleSides) s.Dirty = true;
         }
 
-        /// No club: the reference FM's own numbers fit best (most exact, then most within 1), the middle of the best run.
-        static int FitReference(out int exact, out int near)
+        /// No club: the reference FM's own numbers fit best (most exact, then most within 1), the middle of the best run
+        /// (flo-fhi). Steps of 20, then of 1 around that run; a run wider than 2000 isn't refined (it pins nothing down).
+        static int FitReference(out int exact, out int near, out int flo, out int fhi)
         {
             int bestE = -1, bestN = -1, lo = 1000, hi = 1000;
             for (int r = 1000; r <= 35000; r += 20)
@@ -541,7 +579,9 @@ namespace FM27CAPA
                 if (e > bestE || (e == bestE && nn > bestN)) { bestE = e; bestN = nn; lo = hi = r; }
                 else if (e == bestE && nn == bestN && hi == r - 20) hi = r;
             }
-            int fE = -1, fN = -1, flo = lo, fhi = lo;
+            if (hi - lo > 2000) { exact = bestE; near = bestN; flo = lo; fhi = hi; return (lo + hi) / 2; }
+            int fE = -1, fN = -1;
+            flo = fhi = lo;
             for (int r = Math.Max(1000, lo - 19); r <= Math.Min(35000, hi + 19); r++)
             {
                 Tally(r, out int e, out int nn);
@@ -590,6 +630,8 @@ namespace FM27CAPA
         {
             if (_ownFailed) return _ownNoClub ? $"NFHub's own numbers are hidden: no reference fits FM's own numbers for your team well enough ({_ownExact} of {_ownSamples.Count} exact)"
                 : $"NFHub's own numbers are hidden: they don't agree with FM's on this FM build ({_ownExact} of {_ownSamples.Count} exact)";
+            if (_ownNoClub && !_ownPinned && _ownSamples.Count >= OwnRows && _ownPlayers >= OwnPlayers)
+                return $"NFHub's own numbers show once FM's numbers pin down what it measures your national team against (so far anything from {_ownLo:N0} to {_ownHi:N0} fits) - open players of different strength FM rates";
             string what = _ownNoClub ? "it has learned what FM measures your national team against" : "they agree with FM's on this FM build";
             return $"NFHub's own numbers show once {what}: {Math.Min(_ownSamples.Count, OwnRows)} of {OwnRows} of FM's numbers from {Math.Min(_ownPlayers, OwnPlayers)} of {OwnPlayers} players so far - open a few players FM rates";
         }

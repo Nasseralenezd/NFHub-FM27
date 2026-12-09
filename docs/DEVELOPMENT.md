@@ -489,12 +489,15 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
         nothing is read at the old build's game_plugin addresses (date, average rating, season start); the date is FM's
         top-bar date and form is measured against 7.0. NFHub's numbers are shown only once FM's own agree: 30 rated
         rows from 3 players, 95% exact and 99% within 1 (players FM rates, opened in NFHub's detail). The check keeps
-        running and hides them again if they stop agreeing. An agreeing build is remembered in the config
+        running on the latest 400 rows (a row FM or NFHub now rates differently replaces its old sample) and hides them
+        again if they stop agreeing. Numbers worked out late (FM's date wasn't known yet) are compared then too. An agreeing build is remembered in the config
         (`RoleModelAcceptedBuild`, Diagnostics), so it shows from the start next time. Until then the roles note says
         how far the check is. capa.log "NFHub role model: ACCEPTED / NOT accepted".
       - National teams (0.10.19): FM's reference for a team that is no club's first team isn't known. The scores are
         worked out without one, and the reference is the one FM's own numbers fit best (1000-35000, the middle of the
-        best run), accepted by the same check (per team and save). The Norway log of 9 Dec suggested about 31,200-32,000.
+        best run), accepted by the same check (per team and save) once FM's numbers pin it down: the best run at most 5%
+        wide and not open towards 1000 (only 11s fit every reference from some value up; all 20s every one down). The
+        Norway log of 9 Dec suggested about 31,200-32,000.
       - Not covered: the youth scale 1-10 (only FM's own young players, whom FM rates itself), potential numbers, FM's
         play-style term after day 300 of a season. Most players are 11-13 at a top club: the number is relative to it.
         Two in-possession and ten out-of-possession role names are guesses until FM shows its own.

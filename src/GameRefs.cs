@@ -590,7 +590,17 @@ namespace FM27CAPA
                     _nextBoot = Math.Min(_nextBoot, Math.Max(now, _bootGraceUntil));
                 }
                 if (_kickLogs++ < 10)
-                    Log.W($"NFHub opened without a player list (memory {st}{(retried ? ", failed search retried" : "")}) - searching again {(_nextBoot > now ? $"in {_nextBoot - now:0.0} s (another save was just loaded)" : "now")}");
+                {
+                    // what actually happens next (Tick: a player on screen first, else BootTick's early start)
+                    var after = MemReader.State;
+                    bool someone = _people.Values.Any(p => p.Uid > 0 && !p.NotPlayer && !_tried.Contains(p.Id) && InCurrentSession(p));
+                    string what = after == MemReader.Status.Searching ? "a search is already running"
+                        : after == MemReader.Status.Failed ? "5 searches failed - the next round starts 2 minutes after the last one, while a player is on screen"
+                        : someone ? "searching with a player on screen"
+                        : _bootUid > 0 ? (_nextBoot > now ? $"early start in {_nextBoot - now:0.0} s (another save was just loaded)" : "early start now")
+                        : "waiting for a player on screen (no remembered player)";
+                    Log.W($"NFHub opened without a player list (memory {st}{(retried ? ", failed search retried" : "")}) - {what}");
+                }
             }
             catch (Exception e) { Log.ErrOnce("KickDiscovery", e); }
         }

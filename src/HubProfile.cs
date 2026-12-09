@@ -69,7 +69,7 @@ namespace FM27CAPA
 
             int pos = SelectedPosition(main);
             if (pos < 0) pos = BestPosition(info.Rec);
-            string key = $"{info.Index}/{pos}/{_ppIp}/{MemReader.IndexVersion}/{Game.TeamIdOf(_teamTv)}/{OwnVersion}";   // OwnVersion: the check against FM's own numbers changed (0.10.19)
+            string key = $"{info.Index}/{pos}/{_ppIp}/{MemReader.IndexVersion}/{Game.TeamIdOf(_teamTv)}/{OwnVersion}/{GameDate.FromFm}";   // FromFm: another build waits for FM's date   // OwnVersion: the check against FM's own numbers changed (0.10.19)
             bool attached = Ui.Attached(_pp) && Ui.Same(_pp.parent, main);
             if (attached && key == _ppKey)
             {

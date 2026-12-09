@@ -175,6 +175,7 @@ namespace FM27CAPA
             Paint(_modePlayers, ModeOf == 0);
             Paint(_modeStaff, ModeOf == 1);
             Paint(_modeClub, ModeOf == 2);
+            _paintedNationJob = NationJob;
             if (!(_modeClub is null)) { var t = NationJob ? "NATION" : "CLUB"; if (_modeClub.text != t) _modeClub.text = t; }   // 0.10.19: a national-team manager's list
         }
 
@@ -334,7 +335,7 @@ namespace FM27CAPA
                            () => { for (int i = 0; i < 15; i++) F.Pos[i] = false; }));
                 if (f.Foot != 0) l.Add(("Foot: " + FootNames[f.Foot], () => F.Foot = 0));
                 if (f.UnderMin > 0) l.Add(($"FM underrates +{f.UnderMin}", () => F.UnderMin = 0));
-                if (f.FreeAgents) l.Add(("Free agents", () => F.FreeAgents = false));
+                if (f.FreeAgents && !OneClub) l.Add(("Free agents", () => F.FreeAgents = false));   // CLUB (one club): not applied, so no chip (0.10.19)
                 if (f.TransferListed) l.Add(("Transfer listed", () => F.TransferListed = false));
                 if (f.LoanListed) l.Add(("Listed for loan", () => F.LoanListed = false));
                 if (f.Loans == 1) l.Add(("Out on loan", () => F.Loans = 0));   // 0.10.17
@@ -343,14 +344,16 @@ namespace FM27CAPA
                     l.Add(("Personality: " + (f.PersLabels.Count <= 3 ? string.Join(", ", PersOrder(f.PersLabels)) : $"{f.PersLabels.Count} labels"), () => F.PersLabels.Clear()));
                 if (f.ContractMonths > 0)
                     l.Add(($"Contract ends {(Th.Skin ? "within" : "≤")} {ContractName(f.ContractMonths)}" + (GameDate.Today.HasValue ? "" : " (waits for the in-game date)"), () => F.ContractMonths = 0));
-                if (f.Clubs.Count > 0 && f.Clubs.Count <= 3)
+                if (OneClub) { }   // CLUB (one club): leagues and clubs aren't applied (picked in NATION, 0.10.19), so no chips
+                else if (f.Clubs.Count > 0 && f.Clubs.Count <= 3)
                     foreach (var id in f.Clubs.ToList())
                     {
                         int cid = id;
                         l.Add((MemReader.ClubById(cid)?.Short ?? $"club #{cid}", () => F.Clubs.Remove(cid)));
                     }
                 else if (f.Clubs.Count > 3) l.Add(($"{f.Clubs.Count} clubs", () => F.Clubs.Clear()));
-                if (f.Leagues.Count > 0 && f.Leagues.Count <= 3)
+                if (OneClub) { }
+                else if (f.Leagues.Count > 0 && f.Leagues.Count <= 3)
                     foreach (var id in f.Leagues.ToList())
                     {
                         int lid = id;
