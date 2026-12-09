@@ -44,6 +44,12 @@ namespace FM27CAPA
             public int Judge = 20;          // FM's judge of ability (1-20); 20 = sees the truth (what NFHub uses)
             public bool Known;              // 0.10.19: the FM build the formula was worked out on (else: checked against FM's own first)
             public bool NoClub;             // 0.10.19: the team is no club's first team (national team): Reference is learned (HubRoles)
+            /// 0.10.19: recent form is left out of the team's side (a national team). Fitted to FM's own numbers in the
+            /// Norway save of 9 Dec 2026 (FM build 402,440,192): Mbappé (form +5%) and Berge (form -3%) are rated by FM
+            /// as if they had no form, and Messi + Mbappé + Granaas agree on 28 of 29 rows at one reference
+            /// (30,963-30,970) this way, 25 of 29 with form. Out of possession still divides by the score with the
+            /// plain form average (the "without" side), as for clubs. HubRoles checks this against FM's numbers.
+            public bool NoTeamForm;
         }
 
         public struct Rating { public int Bit, Score, Number; public string Name; }
@@ -71,7 +77,7 @@ namespace FM27CAPA
             if (Mask[i] == 0 || Familiarity(i, p.Pos) < 12) return res;
             ulong at = inPossession ? RoleData.IpAt[i] : RoleData.OopAt[i];
             var roles = inPossession ? _ip : _oop;
-            float avg = Average(p.Form, s.Level, s.Year), plain = Average(p.Form, 0, s.Year);
+            float avg = s.NoTeamForm ? 0f : Average(p.Form, s.Level, s.Year), plain = Average(p.Form, 0, s.Year);
             for (int bit = 0; bit < 64; bit++)
             {
                 if ((at >> bit & 1) == 0 || roles[bit] == null) continue;

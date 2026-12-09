@@ -498,6 +498,15 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
         best run), accepted by the same check (per team and save) once FM's numbers pin it down: the best run at most 5%
         wide and not open towards 1000 (only 11s fit every reference from some value up; all 20s every one down). The
         Norway log of 9 Dec suggested about 31,200-32,000.
+      - National teams leave recent form out (0.10.19, `Save.NoTeamForm`): FM rated Mbappé (form +5% in NFHub) one too
+        low and Berge (form -3%) one too high. His 16 match ratings read from memory (average 7.41, form base 7.0: FM's
+        own average rating 6.757 and season start 1 Jul were read too, so the base isn't the cause) reproduce NFHub's
+        logged scores exactly; scoring the team's side without form fits Messi + Mbappé + Granaas on 28 of 29 rows at
+        one reference (30,963-30,970), with form 25 of 29 (a level correction of 28+ fits 26). Out of possession still
+        divides by the score with the plain form average (the "without" side). The check scores every row both ways:
+        capa.log "NFHub role model, form for team" and "scores ... with form ..." in each role check.
+      - Still off in that log, not explained by form: Schjelderup's two lowest rows (one too high) and Granaas's 4th
+        out-of-possession row (18,700 = 13 where FM shows 12).
       - Not covered: the youth scale 1-10 (only FM's own young players, whom FM rates itself), potential numbers, FM's
         play-style term after day 300 of a season. Most players are 11-13 at a top club: the number is relative to it.
         Two in-possession and ten out-of-possession role names are guesses until FM shows its own.

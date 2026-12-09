@@ -70,7 +70,7 @@ namespace FM27CAPA
             var club = Clubs?.FirstOrDefault(c => c.FirstTeam != 0 && c.FirstTeamId == teamId);
             if (club == null)
             {
-                var n = new RoleModel.Save { Reference = 0, Level = 0, Known = known, NoClub = true };
+                var n = new RoleModel.Save { Reference = 0, Level = 0, Known = known, NoClub = true, NoTeamForm = true };
                 if (!ReadFormBase(n, known, out string nform)) { why = nform; return null; }
                 n.Text = $"team {teamId} (no club's first team: a national team?): reference learned from FM's own numbers, {nform}";
                 return n;
