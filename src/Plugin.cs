@@ -31,6 +31,7 @@ namespace FM27CAPA
                 "Show CA/PA next to the Position column in player tables (scouting, shortlists, squad...).");
             UseAbilityColumns = Config.Bind("General", "UseAbilityColumns", true,
                 "In tables with FM's Ability and Potential columns (e.g. the Player Database), show the true CA and PA there " +
+                "(a table with only an Ability column, e.g. the National Shortlist, shows CA / PA together in it) " +
                 "in place of the star estimate. Off: CA/PA next to the Position column instead.");
             SortByTrueValues = Config.Bind("General", "SortByTrueValues", true,
                 "When such a table is sorted by its Ability or Potential column, order the rows by the true CA / PA " +

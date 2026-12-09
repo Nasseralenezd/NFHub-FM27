@@ -25,6 +25,9 @@ namespace FM27CAPA
             public float PosX = float.NaN, AbilityX = float.NaN, PotentialX = float.NaN;
             /// A player table (Position column) with FM's Ability and Potential columns.
             public bool Columns => !float.IsNaN(PosX) && !float.IsNaN(AbilityX) && !float.IsNaN(PotentialX);
+            /// 0.10.18: a player table with FM's Ability column but no Potential column (e.g. the National
+            /// Shortlist): CA / PA side by side in the Ability column.
+            public bool AbOnly => !float.IsNaN(PosX) && !float.IsNaN(AbilityX) && float.IsNaN(PotentialX);
         }
 
         // Only pointers and small state are kept between ticks. UI element wrappers are not stored
@@ -43,14 +46,14 @@ namespace FM27CAPA
         {
             var parts = new List<string>();
             foreach (var t in _tables.Values)
-                parts.Add((float.IsNaN(t.PosX) ? "none" : t.PosX.ToString("0")) + (t.Columns ? "+A/P" : ""));
+                parts.Add((float.IsNaN(t.PosX) ? "none" : t.PosX.ToString("0")) + (t.Columns ? "+A/P" : t.AbOnly ? "+A" : ""));
             return string.Join(",", parts);
         }
 
         static readonly string[] PosNames = { "Position", "Positions", "Pos" };
         static readonly string[] AbilityNames = { "Ability", "Current Ability" };
         static readonly string[] PotentialNames = { "Potential", "Potential Ability" };
-        const string NumName = "capa-num", BoxName = "capa-cell", HdrName = "capa-hdr";
+        const string NumName = "capa-num", PairName = "capa-pair", BoxName = "capa-cell", HdrName = "capa-hdr";
 
         /// CA/PA in the Ability/Potential columns: wanted, and the memory reader hasn't given up
         /// (then every value is "–" and FM's own stars stay).
@@ -82,7 +85,7 @@ namespace FM27CAPA
             if (UseColumns)
                 foreach (var ti in _tables.Values)
                 {
-                    if (ti.Stamp != _tick || !ti.Columns) continue;
+                    if (ti.Stamp != _tick || !(ti.Columns || ti.AbOnly)) continue;   // no Potential column: PoCol is null
                     try { resorted |= TableSort.Tick(ti.Table, ti.AbCol, ti.PoCol); }
                     catch (Exception e) { Log.ErrOnce("table sort", e); }
                 }
@@ -206,13 +209,15 @@ namespace FM27CAPA
                 for (int i = 0; i < cc; i++) stack.Push(e.hierarchy.ElementAt(i));
             }
             bool tags = UseColumns && ti.Columns;
+            bool pairTag = UseColumns && ti.AbOnly;   // 0.10.18: "Ability CA/PA" (shown only when it fits)
             try
             {
                 var cols = UQueryExtensions.Query(headers, null, "streamed-table__column").ToList();
                 for (int i = 0; i < cols.Count; i++)
                 {
                     var col = cols[i];
-                    string want = !tags ? null : col.Pointer == abCol ? "CA" : col.Pointer == poCol ? "PA" : null;
+                    string want = col.Pointer == abCol ? (tags ? "CA" : pairTag ? "CA/PA" : null)
+                        : tags && col.Pointer == poCol ? "PA" : null;
                     var tag = Child(col, HdrName)?.TryCast<Label>();
                     if (want == null) { if (!(tag is null)) tag.RemoveFromHierarchy(); continue; }
                     if (tag is null)
@@ -226,7 +231,7 @@ namespace FM27CAPA
                     }
                     else if (tag.text != want) tag.text = want;
                     // right after the header's own text ("Ability CA"); hidden when there's no free room
-                    float left = TagLeft(col, want == "CA" ? abText : poText, tag);
+                    float left = TagLeft(col, col.Pointer == abCol ? abText : poText, tag);
                     if (float.IsNaN(left)) tag.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
                     else
                     {
@@ -293,11 +298,14 @@ namespace FM27CAPA
             // only player tables (they have a Position column): staff tables also have Ability/Potential
             CellsOf(row, ti, out var posCell, out var abCell, out var poCell);
             bool cols = UseColumns && ti.Columns && !(posCell is null) && !(abCell is null) && !(poCell is null);
-            if (!cols) abCell = poCell = null;
+            // 0.10.18: Ability column but no Potential column (National Shortlist): "CA / PA" in the Ability cell
+            bool pair = !cols && UseColumns && ti.AbOnly && !(posCell is null) && !(abCell is null);
+            if (!cols) poCell = null;
+            if (!cols && !pair) abCell = null;
 
             // labels left in cells that no longer hold them (another view, other columns): remove
             var rp = row.Pointer;
-            var now = (pos: cols ? IntPtr.Zero : posCell?.Pointer ?? IntPtr.Zero, ab: abCell?.Pointer ?? IntPtr.Zero, po: poCell?.Pointer ?? IntPtr.Zero);
+            var now = (pos: cols || pair ? IntPtr.Zero : posCell?.Pointer ?? IntPtr.Zero, ab: abCell?.Pointer ?? IntPtr.Zero, po: poCell?.Pointer ?? IntPtr.Zero);
             if (!_rowCells.TryGetValue(rp, out var was) || was != now)
             {
                 CleanRow(row, now.pos, now.ab, now.po);
@@ -310,11 +318,12 @@ namespace FM27CAPA
             var node = Game.NodeFor(BindingUtils.GetViewKey(posCell));
             var pv = Game.FindPersonValue(node, 2, out var r, out _);
 
-            var box = cols || posCell is null ? null : Child(posCell, BoxName);
+            var box = cols || pair || posCell is null ? null : Child(posCell, BoxName);
             if (pv is null)
             {
                 if (!(box is null)) box.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
                 if (cols) { PaintNum(abCell, null, true); PaintNum(poCell, null, false); }
+                if (pair) PaintPair(abCell, null);
                 return;
             }
 
@@ -328,6 +337,7 @@ namespace FM27CAPA
                 PaintNum(poCell, pd, false);
                 return;
             }
+            if (pair) { PaintPair(abCell, pd); return; }
 
             if (box is null) { box = BuildBox(posCell); StatBoxes++; }
             box.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
@@ -358,6 +368,8 @@ namespace FM27CAPA
                 {
                     var num = Child(cell, NumName);
                     if (!(num is null)) { num.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None); SetFmContent(cell, true); }
+                    var pairEl = Child(cell, PairName);
+                    if (!(pairEl is null)) { pairEl.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None); SetFmContent(cell, true); }
                 }
                 if (cp != keepBox)
                 {
@@ -372,6 +384,7 @@ namespace FM27CAPA
         static void PaintNum(VisualElement cell, PersonData pd, bool ca)
         {
             int v = pd == null ? -2 : ca ? pd.CA : pd.PA;
+            Hide(Child(cell, PairName));   // the same cell may have shown "CA / PA" in another view
             var lbl = Child(cell, NumName)?.TryCast<Label>();
             bool show = v != -2;
             if (!show)
@@ -390,6 +403,75 @@ namespace FM27CAPA
             _boxState[key] = (pd.Id, pd.Version);
         }
 
+        static void Hide(VisualElement e)
+        {
+            if (!(e is null)) e.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+        }
+
+        /// 0.10.18: "CA / PA" in FM's Ability cell of a table without a Potential column (National
+        /// Shortlist), each number in its tier colour, FM's star estimate hidden. No person, or neither
+        /// value known: FM's own content comes back.
+        static void PaintPair(VisualElement cell, PersonData pd)
+        {
+            Hide(Child(cell, NumName));   // the same cell may have shown one number in another view
+            var el = Child(cell, PairName);
+            if (pd == null || (pd.CA == -2 && pd.PA == -2))
+            {
+                Hide(el);
+                SetFmContent(cell, true);
+                return;
+            }
+            if (el is null) el = BuildPair(cell);
+            el.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+            SetFmContent(cell, false);
+            var key = el.Pointer;
+            if (_boxState.TryGetValue(key, out var st) && st.id == pd.Id && st.ver == pd.Version) return;
+            if (el.hierarchy.childCount < 3) return;
+            var ca = el.hierarchy.ElementAt(0)?.TryCast<Label>();
+            var sep = el.hierarchy.ElementAt(1)?.TryCast<Label>();
+            var pa = el.hierarchy.ElementAt(2)?.TryCast<Label>();
+            if (ca is null || sep is null || pa is null) return;
+            ca.text = Ui.Num(pd.CA);
+            pa.text = Ui.Num(pd.PA);
+            ca.style.color = new StyleColor(Th.FmTier(pd.CA));
+            pa.style.color = new StyleColor(Th.FmTier(pd.PA));
+            // 15 px like the Player Database's numbers; smaller when the column is too narrow for both
+            // (bold digits are about 0.62 em wide; 6 px left inset, a little room on the right)
+            float w = cell.worldBound.width;
+            int chars = ca.text.Length + pa.text.Length;
+            float size = float.IsNaN(w) || w <= 0f || chars * 15f * 0.62f + 15f * 0.9f + 10f <= w ? 15f
+                : chars * 13f * 0.62f + 13f * 0.9f + 10f <= w ? 13f : 11f;
+            ca.style.fontSize = new StyleLength(size);
+            pa.style.fontSize = new StyleLength(size);
+            sep.style.fontSize = new StyleLength(size - 2f);
+            _boxState[key] = (pd.Id, pd.Version);
+        }
+
+        static VisualElement BuildPair(VisualElement cell)
+        {
+            var box = new VisualElement { name = PairName };
+            Ui.Absolute(box, left: 6f, top: 0f, right: 0f, bottom: 0f);
+            box.style.flexDirection = new StyleEnum<FlexDirection>(FlexDirection.Row);
+            box.style.alignItems = new StyleEnum<Align>(Align.Center);
+            box.pickingMode = PickingMode.Ignore;
+            var ca = Ui.Text("…", 15f, Th.Fm("#9AA4AE"), true);
+            var sep = Ui.Text("/", 13f, Th.Fm("#9AA4AE"), false);
+            var pa = Ui.Text("…", 15f, Th.Fm("#9AA4AE"), true);
+            foreach (var l in new[] { ca, sep, pa })
+            {
+                l.pickingMode = PickingMode.Ignore;
+                Ui.Margin(l, 0f, 0f, 0f, 0f);
+                Ui.Pad(l, 0f, 0f);
+            }
+            Ui.Margin(sep, 4f, 0f, 4f, 0f);   // left, top, right, bottom
+            box.Add(ca);
+            box.Add(sep);
+            box.Add(pa);
+            cell.Add(box);
+            _boxState.Remove(box.Pointer);   // a new element can reuse a freed one's address
+            return box;
+        }
+
         static void SetFmContent(VisualElement cell, bool visible)
         {
             var vis = visible ? new StyleEnum<Visibility>(StyleKeyword.Null) : new StyleEnum<Visibility>(Visibility.Hidden);
@@ -397,7 +479,7 @@ namespace FM27CAPA
             for (int i = 0; i < n; i++)
             {
                 var c = cell.hierarchy.ElementAt(i);
-                if (c.name == NumName) continue;
+                if (c.name == NumName || c.name == PairName) continue;
                 c.style.visibility = vis;
             }
         }

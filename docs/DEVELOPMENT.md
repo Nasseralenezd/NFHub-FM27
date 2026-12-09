@@ -12,7 +12,10 @@ BepInEx 6 (IL2CPP) plugin for Football Manager 27 that shows players' true
   it projects no growth (see "Growth stops at 28" under NFHub).
 - **Player tables:** where the table has FM's *Ability* and *Potential* columns (e.g. the
   Player Database), the true CA and PA are shown there, replacing the star estimate, and
-  those headers get a gold CA / PA tag. Other tables (squad, some scouting lists) show
+  those headers get a gold CA / PA tag. A table with an *Ability* column but no *Potential* column (the
+  National Shortlist, 0.10.18) shows "CA / PA" side by side in the Ability column (each number in its
+  tier colour, 15 px, 13 or 11 px when the column is narrow; header tag "CA/PA" when it fits; sorting by
+  Ability orders by true CA). Other tables (squad, some scouting lists) show
   "CA / PA" at the right of the Position cell. Config `UseAbilityColumns = false` always
   uses the Position cell instead.
 - **Sorting:** clicking those Ability (CA) / Potential (PA) headers orders the rows by the
