@@ -613,9 +613,20 @@ namespace FM27CAPA
     {
         static readonly List<(DateTime lo, DateTime hi)> _obs = new();
         static DateTime? _today, _uiDate;
-        static bool? _dayFirst;   // learned from unambiguous top-bar dates; belongs to the launch (language)
+        // day/month order of FM's dates: learned from an unambiguous top-bar date or FM's weekday, kept in the config
+        // (DateOrder) for the next start; _orderNow: learned in this launch (a kept one may be from another FM language)
+        static bool? _dayFirst;
+        static bool _orderNow, _orderLoaded;
         static float _nextUi, _nextWide;
+        static int _missPolls, _diagLogs;
+        static bool _ambLogged, _missLogged;
         static readonly Regex DateRx = new Regex(@"(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})");
+        // 0.10.19: also 2026-09-24, and English month names (24 Sep 2026, Sep 24, 2026) in FM's own date element
+        static readonly Regex YmdRx = new Regex(@"(?<!\d)(\d{4})[/.\-](\d{1,2})[/.\-](\d{1,2})(?!\d)");
+        static readonly Regex DayNameRx = new Regex(@"(?<!\d)(\d{1,2})\.?\s+([A-Za-z]{3,9})\.?,?\s+(\d{4})(?!\d)");
+        static readonly Regex NameDayRx = new Regex(@"(?<![A-Za-z])([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})(?!\d)");
+        static readonly string[] MonthNames = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" };
+        static readonly string[] DayNames = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };   // DayOfWeek order
 
         public static DateTime? Today => _uiDate ?? _today;
 
@@ -628,35 +639,155 @@ namespace FM27CAPA
             _obs.Clear();
             _today = null;
             _uiDate = null;
+            _missPolls = 0;
+            _ambLogged = _missLogged = false;
         }
 
-        /// Every few seconds: read the date text in FM's top bar ("TUE 10/20/2026").
+        /// Every few seconds: read the date text in FM's top bar (#WeekDay 'SAT' + #Month '7/25/2026'). FM's own date
+        /// element is tried first, then any text in the top bar; without a top bar (another skin) the whole screen, every
+        /// 30 s, trusted only inside the age-based window.
         public static void TickUi(float now)
         {
             if (now < _nextUi) return;
             _nextUi = now + 5f;
             try
             {
+                LoadOrder();
                 var root = Ui.MainRoot();
                 if (root is null) return;
                 var scope = Ui.Q(root, "MainNav", null);
                 bool wide = scope is null;
                 if (wide) { if (now < _nextWide) return; _nextWide = now + 30f; scope = root; }
+                string weekDay = wide ? null : TextOf(Ui.Q(scope, "WeekDay", null));
+                var own = wide ? null : Ui.Q(scope, "Month", null);
                 var list = UQueryExtensions.Query(scope).ToList();
+                if (!(own is null)) list.Insert(0, own);
+                string seen = null;
                 for (int i = 0; i < list.Count; i++)
                 {
-                    var te = list[i].TryCast<TextElement>();
-                    if (te is null) continue;
-                    var m = DateRx.Match(Ui.StripTags(te.text ?? ""));
-                    if (!m.Success) continue;
-                    var d = Choose(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value), wide);
+                    string text = TextOf(list[i]);
+                    if (string.IsNullOrEmpty(text)) continue;
+                    var d = Parse(text, wide, weekDay, i == 0 && !(own is null), out string raw);
+                    if (raw == null) continue;
+                    seen ??= raw;
                     if (d == null) continue;
-                    if (_uiDate != d) Log.W($"in-game date from FM's top bar: {d:yyyy-MM-dd} ('{m.Value}')");
+                    if (_uiDate != d) Log.W($"in-game date from FM's top bar: {d:yyyy-MM-dd} ('{raw}'{(string.IsNullOrEmpty(weekDay) ? "" : $", {weekDay}")})");
                     _uiDate = d;
+                    _missPolls = 0;
                     return;
+                }
+                if (wide || _uiDate.HasValue) return;
+                // what FM shows when no date could be read (once per save): tells a new date format or language apart
+                if (seen != null)
+                {
+                    if (!_ambLogged && _diagLogs++ < 6)
+                        Log.W($"in-game date: FM's top bar shows '{seen}'{(string.IsNullOrEmpty(weekDay) ? "" : $" ({weekDay})")} - day and month can't be told apart yet (ages wait for a day after the 12th, an English weekday, or players FM shows)");
+                    _ambLogged = true;
+                }
+                else if (++_missPolls == 3 && !_missLogged && _diagLogs++ < 6)
+                {
+                    _missLogged = true;
+                    Log.W($"in-game date: no date found in FM's top bar (date element: '{TextOf(own) ?? "none"}', weekday: '{weekDay ?? "none"}')");
                 }
             }
             catch (Exception e) { Log.ErrOnce("GameDate ui", e); }
+        }
+
+        static string TextOf(VisualElement e)
+        {
+            var te = e?.TryCast<TextElement>();
+            return te is null ? null : Ui.StripTags(te.text ?? "").Trim();
+        }
+
+        /// One text: a date in it (raw: the date text found, null when there is none; the date null when it can't be
+        /// decided). Month names only in FM's own date element (other top-bar texts may name a month).
+        static DateTime? Parse(string text, bool wide, string weekDay, bool ownElement, out string raw)
+        {
+            raw = null;
+            var m = DateRx.Match(text);
+            if (m.Success)
+            {
+                raw = m.Value;
+                return Choose(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value), wide, weekDay);
+            }
+            m = YmdRx.Match(text);
+            if (m.Success)
+            {
+                raw = m.Value;
+                return Exact(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value), wide);
+            }
+            if (!ownElement) return null;
+            m = DayNameRx.Match(text);
+            int mo;
+            if (m.Success && (mo = MonthOf(m.Groups[2].Value)) > 0)
+            {
+                raw = m.Value;
+                return Exact(int.Parse(m.Groups[3].Value), mo, int.Parse(m.Groups[1].Value), wide);
+            }
+            m = NameDayRx.Match(text);
+            if (m.Success && (mo = MonthOf(m.Groups[1].Value)) > 0)
+            {
+                raw = m.Value;
+                return Exact(int.Parse(m.Groups[3].Value), mo, int.Parse(m.Groups[2].Value), wide);
+            }
+            return null;
+        }
+
+        static int MonthOf(string name)
+        {
+            string n = name.ToUpperInvariant();
+            if (n.Length < 3) return 0;
+            int i = Array.IndexOf(MonthNames, n.Substring(0, 3));
+            return i < 0 ? 0 : i + 1;
+        }
+
+        static DateTime? Exact(int y, int mo, int d, bool wide)
+        {
+            if (y < 1900 || y > 2300 || mo < 1 || mo > 12 || d < 1 || d > DateTime.DaysInMonth(y, mo)) return null;
+            var x = new DateTime(y, mo, d);
+            return wide && !InWindow(x) ? null : x;
+        }
+
+        /// The order kept from an earlier start (config DateOrder), once.
+        static void LoadOrder()
+        {
+            if (_orderLoaded) return;
+            _orderLoaded = true;
+            try
+            {
+                string v = Plugin.DateOrder?.Value ?? "";
+                if (v == "DayFirst") _dayFirst = true;
+                else if (v == "MonthFirst") _dayFirst = false;
+            }
+            catch { }
+        }
+
+        static void Learn(bool dayFirst, string why)
+        {
+            if (_orderNow && _dayFirst == dayFirst) return;
+            bool changed = _dayFirst != dayFirst;
+            _dayFirst = dayFirst;
+            _orderNow = true;
+            try
+            {
+                string v = dayFirst ? "DayFirst" : "MonthFirst";
+                if (Plugin.DateOrder != null && Plugin.DateOrder.Value != v) Plugin.DateOrder.Value = v;
+            }
+            catch { }
+            if (changed && _diagLogs++ < 6) Log.W($"in-game date: FM writes the {(dayFirst ? "day" : "month")} first ({why})");
+        }
+
+        /// FM's weekday next to the date ('SAT', 'Saturday'; English only: other languages give no answer) picks the one
+        /// candidate on that weekday.
+        static DateTime? ByWeekDay(List<DateTime> c, string weekDay)
+        {
+            if (string.IsNullOrEmpty(weekDay)) return null;
+            string w = weekDay.Trim().TrimEnd('.').ToUpperInvariant();
+            if (w.Length < 3) return null;
+            w = w.Substring(0, 3);
+            if (Array.IndexOf(DayNames, w) < 0) return null;
+            var hits = c.Where(x => DayNames[(int)x.DayOfWeek] == w).ToList();
+            return hits.Count == 1 ? hits[0] : null;
         }
 
         static bool InWindow(DateTime x)
@@ -667,16 +798,18 @@ namespace FM27CAPA
             return x >= lo && x <= hi;
         }
 
-        /// "a/b/y": decide day/month order. Unambiguous dates teach the order; ambiguous ones use it,
-        /// or the age-based window; otherwise no date (Today falls back to the estimate).
+        /// "a/b/y": decide day/month order. Unambiguous dates teach the order; ambiguous ones use FM's English weekday,
+        /// then the order learned in this launch, then one kept from an earlier start (only if it agrees with the ages
+        /// FM showed), then the age-based window; otherwise no date (Today falls back to the estimate).
         /// Text found by the wide fallback scan is only trusted inside the age-based window.
-        static DateTime? Choose(int a, int b, int y, bool wide)
+        static DateTime? Choose(int a, int b, int y, bool wide, string weekDay = null)
         {
             if (!wide)
             {
-                if (a > 12 && b <= 12) _dayFirst = true;
-                else if (b > 12 && a <= 12) _dayFirst = false;
+                if (a > 12 && b <= 12) Learn(true, $"'{a}/{b}/{y}'");
+                else if (b > 12 && a <= 12) Learn(false, $"'{a}/{b}/{y}'");
             }
+            if (y < 1900 || y > 2300) return null;
             var c = new List<DateTime>();
             try { if (a >= 1 && a <= 12 && b >= 1 && b <= DateTime.DaysInMonth(y, a)) c.Add(new DateTime(y, a, b)); } catch { }
             try { if (b >= 1 && b <= 12 && a >= 1 && a <= DateTime.DaysInMonth(y, b)) c.Add(new DateTime(y, b, a)); } catch { }
@@ -684,7 +817,12 @@ namespace FM27CAPA
             if (c.Count == 0) return null;
             DateTime? pick = null;
             if (c.Count == 1) pick = c[0];
-            else if (_dayFirst.HasValue) pick = _dayFirst.Value ? new DateTime(y, b, a) : new DateTime(y, a, b);
+            else if ((pick = ByWeekDay(c, weekDay)) != null)
+            {
+                if (!wide) Learn(pick.Value.Day == a, $"'{a}/{b}/{y}' is a {DayNames[(int)pick.Value.DayOfWeek]}");
+            }
+            else if (_dayFirst.HasValue && (_orderNow || _obs.Count == 0 || InWindow(_dayFirst.Value ? new DateTime(y, b, a) : new DateTime(y, a, b))))
+                pick = _dayFirst.Value ? new DateTime(y, b, a) : new DateTime(y, a, b);
             else
             {
                 var inW = c.Where(InWindow).ToList();

@@ -16,7 +16,7 @@ namespace FM27CAPA
         public const string VERSION = "0.10.18";
 
         public static ConfigEntry<bool> CheckForUpdates, ShowProfileBadge, ShowInTables, UseAbilityColumns, SortByTrueValues, ShowHub, OpenProfileFromHub, HideBoardInStaffSearch, HubRoleRatings, RoleNumbersInProfile, PositionNumbersInProfile, LogChannels;
-        public static ConfigEntry<string> FacepackFolder, HubLook, CaPaColours, SkinPalette, HubGender, RoleModelAcceptedBuild;
+        public static ConfigEntry<string> FacepackFolder, HubLook, CaPaColours, SkinPalette, HubGender, RoleModelAcceptedBuild, DateOrder;
         public static ConfigEntry<int> HubRowsPerPage, RereadListMinutes;
 
         public override void Load()
@@ -111,6 +111,8 @@ namespace FM27CAPA
                 "Write every data request the UI makes to diag\\opens.tsv (slow; troubleshooting only).");
             RoleModelAcceptedBuild = Config.Bind("Diagnostics", "RoleModelAcceptedBuild", "",
                 "Written by NFHub: the FM build (game_plugin.dll size) on which NFHub's own role numbers agreed with FM's, so they show from the start next time. Cleared by NFHub when they stop agreeing. Leave empty to check again.");
+            DateOrder = Config.Bind("Diagnostics", "DateOrder", "",
+                "Written by NFHub: how FM writes its top-bar date - DayFirst (24/9/2026) or MonthFirst (9/24/2026), learned from a day after the 12th or from FM's weekday. Lets NFHub read dates like 5/10/2026 at once after the next start. Leave empty to learn again.");
 
             try { AddComponent<Runner>(); }
             catch (Exception e) { FM27CAPA.Log.Err("AddComponent", e); }
