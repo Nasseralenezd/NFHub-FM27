@@ -87,7 +87,9 @@ Ctrl+F8 dumps the UI tree. Config: `BepInEx\config\local.fm27.capa.cfg`.
 
 ## NFHub (player and staff search)
 
-A **NFHUB** tab after CLUB in the top bar opens a Genie-Scout-style search over every
+A **NFHUB** tab after the last tab in the top bar (CLUB; NATION in a national-team save, 0.10.18: FM shows
+another tab group there, so `HubTab.TabGroup` takes the first shown `.buttongroup` under `#MenuBar`, whatever
+its name, and logs where it went) opens a Genie-Scout-style search over every
 player in the database (true CA/PA, ages from dates of birth in memory, names from memory).
 
 **Look (0.10.0, `src/Theme.cs`).** Config `[Look] HubLook`:
