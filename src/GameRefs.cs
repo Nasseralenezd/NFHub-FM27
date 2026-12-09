@@ -616,12 +616,14 @@ namespace FM27CAPA
         // an ambiguous top-bar date read with the order kept from an earlier start: an estimate (≈, FromFm false) until
         // FM confirms the order in this launch - FM's language or date format may have changed since
         static DateTime? _guess;
+        // the top-bar text _uiDate was read from: once FM shows another date that can't be read exactly, _uiDate is old
+        static string _uiRaw;
         // day/month order of FM's dates: learned from an unambiguous top-bar date or FM's weekday, kept in the config
         // (DateOrder) for the next start; _orderNow: learned in this launch (a kept one may be from another FM language)
         static bool? _dayFirst;
         static bool _orderNow, _orderLoaded;
         static float _nextUi, _nextWide;
-        static int _missPolls, _diagLogs;
+        static int _missPolls, _diagLogs, _guessLogs, _staleLogs;
         static bool _ambLogged, _missLogged;
         static readonly Regex DateRx = new Regex(@"(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})");
         // 0.10.19: also 2026-09-24, and English month names (24 Sep 2026, Sep 24, 2026) in FM's own date element
@@ -643,6 +645,7 @@ namespace FM27CAPA
             _obs.Clear();
             _today = null;
             _uiDate = null;
+            _uiRaw = null;
             _guess = null;
             _missPolls = 0;
             _ambLogged = _missLogged = false;
@@ -681,14 +684,24 @@ namespace FM27CAPA
                     if (kept) { if (guess == null) { guess = d; guessRaw = raw; } continue; }
                     if (_uiDate != d) Log.W($"in-game date from FM's top bar: {d:yyyy-MM-dd} ('{raw}'{(string.IsNullOrEmpty(weekDay) ? "" : $", {weekDay}")})");
                     _uiDate = d;
+                    _uiRaw = raw;
                     _guess = null;
                     _missPolls = 0;
                     return;
                 }
                 if (wide) return;
+                // FM moved on to a date that can't be read exactly (day and month both 12 or less): the exact date read
+                // before is old now - Today falls back to an estimate (≈) instead of showing it as FM's date
+                if (_uiDate.HasValue && seen != null && seen != _uiRaw)
+                {
+                    if (_staleLogs++ < 6)
+                        Log.W($"in-game date: FM's top bar now shows '{seen}', which can't be read exactly - {_uiDate:yyyy-MM-dd} ('{_uiRaw}') is no longer used, an estimate until it can");
+                    _uiDate = null;
+                    _uiRaw = null;
+                }
                 if (_guess != guess)
                 {
-                    if (guess != null && _diagLogs++ < 6)
+                    if (guess != null && _guessLogs++ < 6)
                         Log.W($"in-game date ≈ {guess:yyyy-MM-dd} from FM's top bar ('{guessRaw}'{(string.IsNullOrEmpty(weekDay) ? "" : $", {weekDay}")}) read with the day/month order kept from an earlier start - an estimate until FM confirms the order");
                     _guess = guess;
                 }
