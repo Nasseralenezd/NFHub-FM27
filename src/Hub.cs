@@ -211,6 +211,7 @@ namespace FM27CAPA
             ForgetTeam();   // FM's profile may have asked for it under an earlier job (HubProfile)
             _clubRetries = 0; _clubRetryAt = 0f;   // CLUB: a few more tries to find the manager's club
             Game.CheckSessionNow();   // another save loaded since the last look? reset before the first page
+            Game.KickDiscovery();     // 0.10.19: no player list yet - search again now
             ExpireJobs();             // the game moved on since jobs were learned: ask again (board seats stay)
             float top = 54f;
             try { var nav = Ui.Q(main, "MainNav", null); if (!(nav is null)) top = nav.worldBound.yMax - main.worldBound.y; } catch { }

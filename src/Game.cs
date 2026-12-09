@@ -30,6 +30,7 @@ namespace FM27CAPA
         public int MemFails, MemGen = -1, MemIdx = -1;
         public int Session;             // FM session (save) the reference belongs to
         public bool MissCounted;        // already counted toward "12 players in a row not found"
+        public bool NotPlayer;          // 0.10.19: the data tree's first person (FM's human manager): never used to find the player table
         public readonly Dictionary<string, string> Vals = new();
         public readonly HashSet<string> Requested = new();
         public readonly List<Bindings.Key> Keys = new();
@@ -411,7 +412,7 @@ namespace FM27CAPA
         /// (their exact attributes are a fallback way to find it).
         public static void OfferDiscovery(PersonData pd)
         {
-            if (!InCurrentSession(pd)) return;   // a leftover panel from the previous save must not locate the new table
+            if (pd.NotPlayer || !InCurrentSession(pd)) return;   // a leftover panel from the previous save must not locate the new table; FM's manager is no player
             // also while a search runs: the profile then has its attributes ready for the next attempt
             if (MemReader.State == MemReader.Status.Ready) return;
             if (_tried.Contains(pd.Id)) return;
@@ -443,7 +444,7 @@ namespace FM27CAPA
                 // 0.10.13: 5 failed searches no longer end it for the session: another round every 2 minutes
                 // (only while people are on screen: a save is loaded; in the main menu there is nothing to find)
                 else if (now - _failedAt > 120f && MemReader.Attempts >= 5 && !MemReader.Disabled &&
-                         _people.Values.Any(p => p.Uid > 0 && InCurrentSession(p) && now - p.LastUse < 10f))
+                         _people.Values.Any(p => p.Uid > 0 && !p.NotPlayer && InCurrentSession(p) && now - p.LastUse < 10f))
                 {
                     _failedAt = -1;
                     _tried.Clear();
@@ -466,8 +467,8 @@ namespace FM27CAPA
             if (st == MemReader.Status.Idle)
             {
                 // the profile the user is looking at is preferred, but only while it is on screen
-                PersonData cand = _discovery != null && !_tried.Contains(_discovery.Id) && InCurrentSession(_discovery) && now - _discovery.LastUse < 10f ? _discovery
-                    : _people.Values.Where(p => p.Uid > 0 && !_tried.Contains(p.Id) && InCurrentSession(p)).OrderByDescending(p => p.LastUse).FirstOrDefault();
+                PersonData cand = _discovery != null && !_discovery.NotPlayer && !_tried.Contains(_discovery.Id) && InCurrentSession(_discovery) && now - _discovery.LastUse < 10f ? _discovery
+                    : _people.Values.Where(p => p.Uid > 0 && !p.NotPlayer && !_tried.Contains(p.Id) && InCurrentSession(p)).OrderByDescending(p => p.LastUse).FirstOrDefault();
                 if (cand != null && cand.Uid > 0)
                 {
                     var attrs = DiscoveryAttrs(cand);

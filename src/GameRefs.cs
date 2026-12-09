@@ -72,7 +72,7 @@ namespace FM27CAPA
             // database); give the old save's memory a few seconds to go first
             if (MemReader.LastUid >= 0) { _bootUid = MemReader.LastUid; _bootIndex = MemReader.LastIndex; }   // 0 = unusable: no early start
             _bootTries = 0;
-            _nextBoot = Time.realtimeSinceStartup + 10f;
+            _nextBoot = _bootGraceUntil = Time.realtimeSinceStartup + 10f;   // the old save's memory must not be found: nothing may start earlier
             Hub.ResetSession();
             GameDate.ResetSession();
         }
@@ -192,9 +192,22 @@ namespace FM27CAPA
                 }
                 if (pickR is null) return;
                 var pd = Person(pick, pickR);
+                // 0.10.19: the data tree's first person is FM's human manager (every log so far): no player object
+                // exists for him, so a search with him always failed and held up the early start. He is still asked for
+                // his ids (CheckDrf makes him the template: references, roles, CLUB, VALUE need that).
+                bool fresh = !pd.NotPlayer;
+                pd.NotPlayer = true;
                 EnsureCAPA(pd, false);
                 Log.W($"template person found in the data tree ({visited} nodes): {pd.Id}");
                 _nextTemplateScan = now + 30f; // wait for its ids to arrive (CheckDrf sets _template)
+                if (fresh && MemReader.State != MemReader.Status.Ready && _bootUid > 0)
+                {
+                    // a person in the data tree means a save is loaded and its players are in memory: try the
+                    // remembered player now (tries made in the main menu don't count), not after the save-switch wait
+                    _bootTries = 0;
+                    _nextBoot = Math.Min(_nextBoot, Math.Max(now, _bootGraceUntil));
+                    Log.W($"mem: save loaded - the data tree's person (index {IndexOfRef(pickR)}, FM's manager) isn't used to find the player table; trying the remembered player (uid {_bootUid}) {(_nextBoot > now ? $"in {_nextBoot - now:0.0} s" : "now")}");
+                }
             }
             catch (Exception e) { Log.ErrOnce("FindTemplate", e); }
         }
@@ -475,7 +488,7 @@ namespace FM27CAPA
 
         static string BootFile => Path.Combine(Path.GetDirectoryName(Log.Dir) ?? ".", "bootstrap.txt");
         static int _bootUid = -2, _bootIndex = -1, _bootTries, _savedGen = -1;
-        static float _nextBoot;
+        static float _nextBoot, _bootGraceUntil;
 
         /// Called every frame: start the memory reader from a remembered player as soon as
         /// a save is loaded, keep the full index fresh, remember the key for next time.
@@ -525,12 +538,43 @@ namespace FM27CAPA
             if (st == MemReader.Status.Idle && _bootUid > 0 && _bootTries < 40 && now >= _nextBoot)
             {
                 _nextBoot = now + 15f;
-                if (!_people.Values.Any(p => p.Uid > 0 && !_tried.Contains(p.Id) && InCurrentSession(p)))
+                if (!_people.Values.Any(p => p.Uid > 0 && !p.NotPlayer && !_tried.Contains(p.Id) && InCurrentSession(p)))
                 {
                     _bootTries++;
                     MemReader.BeginBootstrap(_bootUid, _bootIndex);
                 }
             }
+        }
+
+        static int _kickLogs;
+
+        /// 0.10.19: NFHub opened with no player list - search again now instead of waiting for the 10 s / 15 s timers.
+        /// Main thread, from a click (Hub.Toggle, HubJump), never inside an FM binding callback.
+        public static void KickDiscovery()
+        {
+            try
+            {
+                if (MemReader.All != null || MemReader.Disabled || MemReader.State == MemReader.Status.Ready) return;   // Ready: the index is being built
+                float now = Time.realtimeSinceStartup;
+                var st = MemReader.State;
+                bool retried = false;
+                if (st == MemReader.Status.Failed && MemReader.Attempts < 5)
+                {
+                    // the same steps as Tick's retry after a failed search, without its 10 s wait
+                    if (_lastCandidate != null) _tried.Add(_lastCandidate.Id);
+                    _failedAt = -1;
+                    MemReader.Retry();
+                    retried = true;
+                }
+                if (_bootUid > 0 && st != MemReader.Status.Ready)
+                {
+                    _bootTries = Math.Min(_bootTries, 39);
+                    _nextBoot = Math.Min(_nextBoot, Math.Max(now, _bootGraceUntil));
+                }
+                if (_kickLogs++ < 10)
+                    Log.W($"NFHub opened without a player list (memory {st}{(retried ? ", failed search retried" : "")}) - searching again {(_nextBoot > now ? $"in {_nextBoot - now:0.0} s (another save was just loaded)" : "now")}");
+            }
+            catch (Exception e) { Log.ErrOnce("KickDiscovery", e); }
         }
     }
 
