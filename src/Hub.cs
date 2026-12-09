@@ -156,6 +156,7 @@ namespace FM27CAPA
 
         public static void Close(string reason)
         {
+            FlushNumBox();   // 0.10.18: a number still being typed counts (in this mode)
             UnblockFmShortcuts();   // FM shortcuts work again at once
             RememberPlace();   // 0.10.17: the next open comes back here
             CloseDetail();   // the next open shows the results again
@@ -360,7 +361,7 @@ namespace FM27CAPA
         }
 
         /// Called every frame from the plugin's runner.
-        public static void Tick(bool escPressed, bool enterPressed = false)
+        public static void Tick(bool escPressed)
         {
             if (!IsOpen)
             {
@@ -375,16 +376,16 @@ namespace FM27CAPA
             }
             try
             {
+                NumBoxTick();   // 0.10.18: the steppers' number boxes, before Esc (it cancels an edit in a box)
                 if (escPressed)
                 {
-                    if (CancelNumBoxEdit()) { }                  // 0.10.18: Esc in a number box drops the edit
+                    if (CancelNumBoxEdit()) { }   // 0.10.18: Esc in a number box drops the edit
                     else if (FilterPanelOpen) CloseFilterPanel();   // Esc closes the filter screen first
                     else if (DetailOpen) CloseDetail();       // then the player detail (back to the results)
                     else { Close("Esc"); return; }
                 }
                 float now = Time.realtimeSinceStartup;
                 FilterPanelTick();   // the filter screen's search box narrows it as the user types
-                NumBoxTick(enterPressed);   // 0.10.18: numbers typed into the steppers' boxes (Enter or leaving uses them)
                 BoardTick(now);   // staff mode: who on the next pages sits on a board (they drop out of the list)
                 ValueTick(now);   // VALUE sort: FM's values for the whole list, then the list sorted by them
                 UpdateNoteTick();   // 0.10.9: the update check's word in the top bar
@@ -1272,7 +1273,8 @@ namespace FM27CAPA
         static Button Btn(string text, Action onClick, float width = -1f, float fontSize = 13f, bool repeat = false)
         {
             var b = new Button { text = text };
-            Il2CppSystem.Action a = onClick;
+            Action run = () => { FlushNumBox(); onClick(); };   // 0.10.18: a number being typed counts first
+            Il2CppSystem.Action a = run;
             _keep.Add(a);
             if (repeat)
             {
@@ -1360,7 +1362,7 @@ namespace FM27CAPA
             public TextField Box;
             public Func<int> Get;
             public Action<int> Apply;
-
+            public bool Editing;  // the focus was seen on its inner text element (typing), since it got the focus
             public bool Guarded;  // FM's shortcuts were paused while it had the focus (for the log)
         }
 
@@ -1387,16 +1389,23 @@ namespace FM27CAPA
         }
 
         /// The number box with the keyboard focus, if the filter screen is open (null otherwise).
-        static NumBox FocusedNumBox()
+        static NumBox FocusedNumBox() => FocusedNumBox(out _);
+
+        /// onBox: the focus is on the TextField itself, not on its inner text element. Typing happens on the
+        /// inner element; Unity's TextField moves the focus to the field itself when Enter or Esc ends the edit
+        /// (KeyboardTextEditor: Enter applies the text, Esc puts back the text from when it got the focus).
+        static NumBox FocusedNumBox(out bool onBox)
         {
+            onBox = false;
             try
             {
                 if (!FilterPanelOpen || _root?.panel is null || _numBoxes.Count == 0) return null;
                 var ve = _root.focusController?.focusedElement?.TryCast<VisualElement>();
-                for (int i = 0; i < 6 && !(ve is null); i++, ve = ve.parent)   // the focus sits on the box's inner text element
+                for (int i = 0; i < 6 && !(ve is null); i++, ve = ve.parent)
                 {
                     if (ve.name != NumBoxName) continue;
-                    foreach (var nb in _numBoxes) if (Ui.Same(ve, nb.Box)) return nb;
+                    foreach (var nb in _numBoxes)
+                        if (Ui.Same(ve, nb.Box)) { onBox = i == 0; return nb; }
                     return null;
                 }
             }
@@ -1404,20 +1413,22 @@ namespace FM27CAPA
             return null;
         }
 
-        /// Every frame NFHub is open. A box that gets the focus is emptied, so what you type replaces the
-        /// number. Nothing counts while you type: the number takes effect when you press Enter or leave the box
-        /// (another box, a button, the filter screen closing), read from the box at that moment. A whole number
-        /// is used (clamped); empty or anything else leaves the number as it was. Esc in a box cancels the edit.
-        static void NumBoxTick(bool enterPressed)
+        /// Every frame NFHub is open, before Esc is looked at. A box that gets the focus is emptied, so what
+        /// you type replaces the number. Nothing counts while you type. The box is read when the edit ends:
+        /// Enter (Unity ends the edit after every key of that frame, so no digit is lost), leaving the box
+        /// (another box, the filter screen closing), or any NFHub button (FlushNumBox, before its action).
+        /// A whole number is used (clamped); empty or anything else leaves the number as it was.
+        static void NumBoxTick()
         {
-            var f = FocusedNumBox();
+            var f = FocusedNumBox(out bool onBox);
             if (!ReferenceEquals(f, _numFocused))
             {
                 var left = _numFocused;
                 _numFocused = f;
-                if (left != null) CommitNumBox(left);   // a digit typed in the same frame still counts
+                if (left != null) CommitNumBox(left);   // left by a click or Tab: the frame's keys are all in
                 if (f != null)
                 {
+                    f.Editing = false;
                     try
                     {
                         // emptied, unless typing already began in the frame the box was clicked
@@ -1428,9 +1439,22 @@ namespace FM27CAPA
             }
             if (f == null) return;
             if (_typing) f.Guarded = true;
-            if (!enterPressed) return;
+            if (!onBox) { f.Editing = true; return; }
+            if (!f.Editing) return;   // on the field itself before any typing was seen: not an ended edit
+            // Unity ended the edit (Enter keeps what was typed, Esc put the old number back): use it, let go
             CommitNumBox(f);
             LeaveNumBox(f);
+        }
+
+        /// Before any NFHub button acts: a number still being typed counts first. Unity runs a button's
+        /// action on the press (−/+) or release, before NFHub's next frame would see the box left, so
+        /// without this the late commit would undo the button (+ after typing, a preset, Reset all).
+        static void FlushNumBox()
+        {
+            var nb = _numFocused;
+            if (nb == null) return;
+            _numFocused = null;   // the next frame sees the focus on the button: nothing more to do
+            CommitNumBox(nb);
         }
 
         /// Use the number typed into the box (clamped), or keep the old one for an empty box or letters,
@@ -1443,7 +1467,7 @@ namespace FM27CAPA
                 int before = nb.Get();
                 if (int.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out int n)) nb.Apply(n);
                 nb.Box.value = nb.Get().ToString();
-                if (t.Length > 0 && !_typedLogged)
+                if (t.Length > 0 && t != before.ToString() && !_typedLogged)
                 {
                     _typedLogged = true;
                     Log.W($"NFHub number box: typed '{t}' -> {nb.Get()} in use (was {before}), FM shortcuts were {(nb.Guarded ? "paused" : "NOT paused")}");
@@ -1624,6 +1648,7 @@ namespace FM27CAPA
         static void SetMode(int mode)
         {
             if (ModeOf == mode) return;
+            FlushNumBox();   // 0.10.18: a number still being typed goes to the mode it was typed in
             CloseDetail();
             _modeSorts[ModeOf] = (_sort, _desc);
             _staffMode = mode == 1;
