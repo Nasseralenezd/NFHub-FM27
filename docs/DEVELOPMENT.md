@@ -314,8 +314,9 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   only if the pause took, gives the button a fresh Clickable (`ResetRepeatButtons`, logged); the old
   Clickable without its button would throw in Unity's scheduler every frame if its repeater still ran.
   Under CA and PA, quick minimums **100+ … 180+**
-  (`QuickMins`): set the minimum (the maximum goes to the top if it was lower), the lit one is the current (0.10.18: a button clicked within 0.8 s of leaving a box that just got the same number - `JustTyped` - stays on instead of switching off)
-  minimum, clicking it again clears it.
+  (`QuickMins`): set the minimum (the maximum goes to the top if it was lower), the lit one is the current
+  minimum, clicking it again clears it - except within 0.8 s of leaving a box that just got that same
+  number (`JustTyped`, 0.10.18): leaving puts it in use right before the button acts, so it stays on.
 - **Personality** (0.9.22, players and CLUB): FILTERS → Basics → PERSONALITY, label chips in three groups
   (Driven · professional: Model Citizen, Model Professional, Professional, Perfectionist, Resolute, Driven,
   Determined, Iron Willed, Resilient; Leaders: Born Leader, Charismatic Leader, Leader; Others: the Fairly …
