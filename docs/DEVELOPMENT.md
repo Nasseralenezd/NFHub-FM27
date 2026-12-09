@@ -283,9 +283,12 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   counts while typing; the box is read when the edit ends (`CommitNumBox`: a whole number is used,
   clamped; empty or letters keep the old number; then the box shows the number in use):
   **Enter** - Unity's TextField ends the edit itself after every key of that frame and moves the focus
-  from its inner text element to the field (`FocusedNumBox(out onBox)`; counted only after typing focus
-  was seen, `Editing`), so no digit is lost (reading the Enter key in the runner lost a digit typed in
-  the same frame: the runner's Update runs before UI Toolkit's key dispatch); **Esc** - NFHub drops the
+  from its inner text element to the field. NFHub sees that with the LEAF focus
+  (`focusController.GetLeafFocusedElement()`; `focusedElement` is retargeted to the outermost composite
+  root, so it names the TextField even while typing) in `FocusedNumBox(out onBox)`, counted only after
+  typing focus was seen (`Editing`). Backup: the runner's Enter key, used one frame late (`_enterSeen`),
+  when that frame's keys have reached the box - reading it in the same frame lost a digit typed with it,
+  since the runner's Update runs before UI Toolkit's key dispatch; **Esc** - NFHub drops the
   edit (`CancelNumBoxEdit`; `NumBoxTick` runs before the Esc branch, so it acts on this frame's focus);
   **leaving the box** (a click or Tab elsewhere, the filter screen closing); **any NFHub button**
   (`Btn` runs `FlushNumBox` before its action, so + after typing 15 gives 16 and a preset or Reset all
