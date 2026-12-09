@@ -61,6 +61,7 @@ namespace FM27CAPA
         static readonly VisualElement[] _tabCell = new VisualElement[MaxTabs];
         static readonly Button[] _tabName = new Button[MaxTabs], _tabX = new Button[MaxTabs];
         static Button _tabNew;
+        static VisualElement _tabRow;
         static int _tabsPaintedAt = -1, _tabsPaintedCount = -1;
 
         static ViewTab ShownTab
@@ -91,6 +92,14 @@ namespace FM27CAPA
             row.style.flexShrink = new StyleFloat(0f);
             row.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
             Ui.Margin(row, 0f, 0f, 0f, 6f);
+            if (Th.Skin)
+            {
+                // on the body sheet (Hub.Open): the sides follow the column under it (TabRowPad)
+                Ui.Margin(row, 0f, 0f, 0f, 0f);
+                Ui.Pad(row, 8f, 0f);
+                row.style.paddingTop = new StyleLength(8f);
+            }
+            _tabRow = row;
             for (int i = 0; i < MaxTabs; i++)
             {
                 int ti = i;
@@ -177,6 +186,17 @@ namespace FM27CAPA
                 _tabsPaintedAt = _tabAt;
             }
             catch (Exception e) { Log.ErrOnce("NFHub tabs paint", e); }
+        }
+
+        /// Skin: the tab row's sides follow the column under it on the body sheet, so the first tab lines up with the NAME
+        /// title (the list: 8) or with "‹ Back to results" (a player or staff page: 14). From ShowDetail, ShowStaffDetail
+        /// and CloseDetail.
+        static void TabRowPad()
+        {
+            if (!Th.Skin || _tabRow is null) return;
+            float h = DetailOpen ? 14f : 8f;
+            _tabRow.style.paddingLeft = new StyleLength(h);
+            _tabRow.style.paddingRight = new StyleLength(h);
         }
 
         static string TabText(string s)

@@ -167,6 +167,7 @@ namespace FM27CAPA
             if (!(_resultsCol is null)) _resultsCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             if (!(_sdetailCol is null)) _sdetailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             _detailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+            TabRowPad();
             _rolePos = BestPosition(p.Rec);
             UpdateStepper();
             RenderDetail();
@@ -191,6 +192,7 @@ namespace FM27CAPA
             if (!(_detailCol is null)) _detailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             if (!(_sdetailCol is null)) _sdetailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             if (!(_resultsCol is null)) _resultsCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+            TabRowPad();
         }
 
         static void ReleaseDetailKeys()
@@ -917,7 +919,7 @@ namespace FM27CAPA
             Ui.Column(col);
             col.style.flexGrow = new StyleFloat(1f);
             Ui.Margin(col, 0f, 0f, 0f, 0f);
-            if (Th.Skin) { Th.Sheet(col); Ui.Pad(col, 14f, 10f); }
+            if (Th.Skin) Ui.Pad(col, 14f, 10f);   // on the body sheet with the tabs (Hub.Open, 0.10.20)
             col.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
 
             // bar: back / note / close

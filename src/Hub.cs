@@ -249,7 +249,14 @@ namespace FM27CAPA
                     _tree.Add(BuildTopBar());     // mode, name, FILTERS, count, paging, close
                     _tree.Add(BuildChipsRow());   // the active filters, each removable
                 }
-                _tree.Add(BuildTabRow());   // 0.10.20: NFHub's own tabs, right above the column titles (and above a detail page)
+                // 0.10.20: NFHub's own tabs, right above the column titles (and above a detail page). Skin: the tabs and the
+                // list (or the page) on one paper sheet, not the tabs on the desk between two sheets
+                var body = new VisualElement { name = "nfhub-body" };
+                Ui.Column(body);
+                body.style.flexGrow = new StyleFloat(1f);
+                Th.Sheet(body);   // off while the filter screen is open (Open/CloseFilterPanel): the desk, as it was
+                _body = body;
+                body.Add(BuildTabRow());
                 var content = new VisualElement { name = "nfhub-content" };
                 Ui.Row(content, center: false);
                 content.style.flexGrow = new StyleFloat(1f);
@@ -261,7 +268,8 @@ namespace FM27CAPA
                 content.Add(_sdetailCol);
                 _filterPanel = BuildFilterPanel();   // the big filter screen, over the list
                 content.Add(_filterPanel);
-                _tree.Add(content);
+                body.Add(content);
+                _tree.Add(body);
                 ShowModeSections();
             }
             else ResetRepeatButtons();   // 0.10.18: a hold cut short by the last close must not carry over
@@ -1783,7 +1791,7 @@ namespace FM27CAPA
             var col = new VisualElement();
             Ui.Column(col);
             col.style.flexGrow = new StyleFloat(1f);
-            if (Th.Skin) { Th.Sheet(col); Ui.Pad(col, 8f, 6f); }
+            if (Th.Skin) Ui.Pad(col, 8f, 6f);   // on the body sheet with the tabs (Open, 0.10.20)
 
             // column headers (click to sort)
             var hdr = new VisualElement();

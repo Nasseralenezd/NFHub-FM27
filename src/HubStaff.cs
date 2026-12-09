@@ -407,6 +407,7 @@ namespace FM27CAPA
             if (!(_resultsCol is null)) _resultsCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             if (!(_detailCol is null)) _detailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             _sdetailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+            TabRowPad();
             UpdateStepper();
             RenderStaffDetail();
             FetchStaffDetailExtras(s);
@@ -643,7 +644,7 @@ namespace FM27CAPA
             Ui.Column(col);
             col.style.flexGrow = new StyleFloat(1f);
             Ui.Margin(col, 0f, 0f, 0f, 0f);
-            if (Th.Skin) { Th.Sheet(col); Ui.Pad(col, 14f, 10f); }
+            if (Th.Skin) Ui.Pad(col, 14f, 10f);   // on the body sheet with the tabs (Hub.Open, 0.10.20)
             col.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
 
             // bar: back / note / close

@@ -426,6 +426,30 @@ namespace FM27CAPA
             try { _sheets.Add((e, Backdrop(e, "layout-block-base-container"))); } catch (Exception x) { Log.ErrOnce("NFHub sheet", x); }
         }
 
+        static readonly List<VisualElement> _paintedSheets = new();   // sheets LookCheck saw the skin paint (no hairline edge)
+
+        /// A sheet's paper off (the desk shows through, as if it weren't there) or back on. 0.10.20: NFHub's body sheet while
+        /// the filter screen (desk with its own sheets) is open over it, so the tabs above that screen sit on the desk.
+        public static void SheetPaint(VisualElement e, bool on)
+        {
+            if (!Skin || e is null) return;
+            try
+            {
+                foreach (var (sheet, back) in _sheets)
+                {
+                    if (!ReferenceEquals(sheet, e)) continue;
+                    // hidden, not display none: LookCheck reads the skin's picture from this layer's resolved style
+                    back.style.visibility = new StyleEnum<Visibility>(on ? Visibility.Visible : Visibility.Hidden);
+                    var s = sheet.style;
+                    s.backgroundColor = new StyleColor(on ? Paper : Color.clear);
+                    var w = new StyleFloat(on && !_paintedSheets.Contains(sheet) ? 1f : 0f);   // the hairline only where the skin paints none
+                    s.borderTopWidth = w; s.borderBottomWidth = w; s.borderLeftWidth = w; s.borderRightWidth = w;
+                    return;
+                }
+            }
+            catch (Exception x) { Log.ErrOnce("NFHub sheet paint", x); }
+        }
+
         /// The desk under the sheets: the skin's desk picture over its flat colour.
         public static void DeskUnder(VisualElement e)
         {
@@ -884,6 +908,7 @@ namespace FM27CAPA
                 {
                     if (!HasPicture(back)) continue;
                     painted++;
+                    _paintedSheets.Add(sheet);
                     var s = sheet.style;
                     s.borderTopWidth = new StyleFloat(0f); s.borderBottomWidth = new StyleFloat(0f);
                     s.borderLeftWidth = new StyleFloat(0f); s.borderRightWidth = new StyleFloat(0f);

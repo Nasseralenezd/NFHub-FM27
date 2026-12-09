@@ -21,6 +21,7 @@ namespace FM27CAPA
         static readonly List<VisualElement> _playerOnly = new(), _staffOnly = new(), _notClub = new();
         static Button _modePlayers, _modeStaff, _modeClub, _filtersBtn, _clearAllBtn;
         static VisualElement _filterPanel, _chipsRow;
+        static VisualElement _body;   // 0.10.20 (Skin): the paper sheet under the tabs and the list or a page (Hub.Open)
         static TextField _filterSearch;
         static string _filterSearchSeen = "";
         static Label _panelCount, _chipsHint, _attrNote;
@@ -401,6 +402,7 @@ namespace FM27CAPA
             CloseDetail();
             RefreshTree();
             _panelOpen = true;
+            Th.SheetPaint(_body, false);   // Skin: the screen is desk with its own sheets; the tabs above it on the desk too
             _filterPanel.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
             _filterPanel.BringToFront();
             RefreshAll();
@@ -414,6 +416,7 @@ namespace FM27CAPA
         {
             _panelOpen = false;
             if (!(_filterPanel is null)) _filterPanel.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            Th.SheetPaint(_body, true);
         }
 
         /// From Hub.Tick: the search box narrows the screen as the user types.
