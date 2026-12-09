@@ -361,7 +361,7 @@ namespace FM27CAPA
         }
 
         /// Called every frame from the plugin's runner.
-        public static void Tick(bool escPressed)
+        public static void Tick(bool escPressed, bool enterPressed = false)
         {
             if (!IsOpen)
             {
@@ -376,7 +376,7 @@ namespace FM27CAPA
             }
             try
             {
-                NumBoxTick();   // 0.10.18: the steppers' number boxes, before Esc (it cancels an edit in a box)
+                NumBoxTick(enterPressed);   // 0.10.18: the steppers' number boxes, before Esc (it cancels an edit in a box)
                 if (escPressed)
                 {
                     if (CancelNumBoxEdit()) { }   // 0.10.18: Esc in a number box drops the edit
@@ -1391,21 +1391,35 @@ namespace FM27CAPA
         /// The number box with the keyboard focus, if the filter screen is open (null otherwise).
         static NumBox FocusedNumBox() => FocusedNumBox(out _);
 
+        static bool _leafLogged;
+
         /// onBox: the focus is on the TextField itself, not on its inner text element. Typing happens on the
         /// inner element; Unity's TextField moves the focus to the field itself when Enter or Esc ends the edit
         /// (KeyboardTextEditor: Enter applies the text, Esc puts back the text from when it got the focus).
+        /// Needs the LEAF focus: focusController.focusedElement is retargeted to the outermost composite root,
+        /// so it names the TextField even while its inner element is being typed in.
         static NumBox FocusedNumBox(out bool onBox)
         {
             onBox = false;
             try
             {
                 if (!FilterPanelOpen || _root?.panel is null || _numBoxes.Count == 0) return null;
-                var ve = _root.focusController?.focusedElement?.TryCast<VisualElement>();
-                for (int i = 0; i < 6 && !(ve is null); i++, ve = ve.parent)
+                var fc = _root.focusController;
+                if (fc is null) return null;
+                Focusable leaf = null;
+                bool leafKnown = true;
+                try { leaf = fc.GetLeafFocusedElement(); }
+                catch (Exception e)
+                {
+                    leafKnown = false;
+                    if (!_leafLogged) { _leafLogged = true; Log.W($"NFHub number box: leaf focus not readable ({e.GetType().Name}); Enter falls back to the key"); }
+                }
+                var ve = (leaf ?? fc.focusedElement)?.TryCast<VisualElement>();
+                for (int i = 0; i < 8 && !(ve is null); i++, ve = ve.parent)
                 {
                     if (ve.name != NumBoxName) continue;
                     foreach (var nb in _numBoxes)
-                        if (Ui.Same(ve, nb.Box)) { onBox = i == 0; return nb; }
+                        if (Ui.Same(ve, nb.Box)) { onBox = leafKnown && i == 0; return nb; }
                     return null;
                 }
             }
@@ -1413,15 +1427,21 @@ namespace FM27CAPA
             return null;
         }
 
+        static bool _enterSeen;   // Enter went down last frame while a box was being typed in
+
         /// Every frame NFHub is open, before Esc is looked at. A box that gets the focus is emptied, so what
         /// you type replaces the number. Nothing counts while you type. The box is read when the edit ends:
-        /// Enter (Unity ends the edit after every key of that frame, so no digit is lost), leaving the box
-        /// (another box, the filter screen closing), or any NFHub button (FlushNumBox, before its action).
+        /// Enter (Unity ends the edit itself after every key of that frame; the Enter key seen by the runner is
+        /// a backup used one frame late, after that frame's keys reached the box), leaving the box (another
+        /// box, the filter screen closing), or any NFHub button (FlushNumBox, before its action).
         /// A whole number is used (clamped); empty or anything else leaves the number as it was.
-        static void NumBoxTick()
+        static void NumBoxTick(bool enterPressed)
         {
+            bool enterLast = _enterSeen;
+            _enterSeen = false;
             var f = FocusedNumBox(out bool onBox);
-            if (!ReferenceEquals(f, _numFocused))
+            bool changed = !ReferenceEquals(f, _numFocused);
+            if (changed)
             {
                 var left = _numFocused;
                 _numFocused = f;
@@ -1431,15 +1451,21 @@ namespace FM27CAPA
                     f.Editing = false;
                     try
                     {
-                        // emptied, unless typing already began in the frame the box was clicked
-                        if ((f.Box.value ?? "") == f.Get().ToString()) f.Box.value = "";
+                        // emptied when typing focus lands in it, unless typing already began that frame
+                        if (!onBox && (f.Box.value ?? "") == f.Get().ToString()) f.Box.value = "";
                     }
                     catch (Exception e) { Log.ErrOnce("NFHub number box", e); }
                 }
             }
             if (f == null) return;
             if (_typing) f.Guarded = true;
-            if (!onBox) { f.Editing = true; return; }
+            if (!onBox)
+            {
+                f.Editing = true;
+                if (enterLast && !changed) { CommitNumBox(f); LeaveNumBox(f); return; }   // backup: Unity didn't end it
+                _enterSeen = enterPressed;
+                return;
+            }
             if (!f.Editing) return;   // on the field itself before any typing was seen: not an ended edit
             // Unity ended the edit (Enter keeps what was typed, Esc put the old number back): use it, let go
             CommitNumBox(f);

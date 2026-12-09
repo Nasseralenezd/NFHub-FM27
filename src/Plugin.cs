@@ -131,8 +131,8 @@ namespace FM27CAPA
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
 
-        const int VK_CONTROL = 0x11, VK_ESCAPE = 0x1B, VK_F6 = 0x75, VK_F7 = 0x76, VK_F8 = 0x77;
-        bool _f6, _f7, _f8, _esc, _ready;
+        const int VK_CONTROL = 0x11, VK_ESCAPE = 0x1B, VK_RETURN = 0x0D, VK_F6 = 0x75, VK_F7 = 0x76, VK_F8 = 0x77;
+        bool _f6, _f7, _f8, _esc, _enter, _ready;
         float _nextStats;
         static readonly uint MyPid = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
 
@@ -172,7 +172,10 @@ namespace FM27CAPA
                 TableColumns.Tick();
                 HubTab.Tick();
                 bool esc = Down(VK_ESCAPE);
-                Hub.Tick(esc && !_esc && GameFocused());
+                bool enter = Down(VK_RETURN);   // 0.10.18: backup for ending a number typed into an NFHub box
+                bool focused = (esc && !_esc) || (enter && !_enter) ? GameFocused() : false;
+                Hub.Tick(esc && !_esc && focused, enter && !_enter && focused);
+                _enter = enter;
                 _esc = esc;
 
                 bool ctrl = Down(VK_CONTROL);
