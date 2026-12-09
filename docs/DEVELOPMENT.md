@@ -14,7 +14,8 @@ BepInEx 6 (IL2CPP) plugin for Football Manager 27 that shows players' true
   Player Database), the true CA and PA are shown there, replacing the star estimate, and
   those headers get a gold CA / PA tag. A table with an *Ability* column but no *Potential* column (the
   National Shortlist, 0.10.18) shows "CA / PA" side by side in the Ability column (each number in its
-  tier colour, 15 px, 13 or 11 px when the column is narrow; header tag "CA/PA" when it fits; sorting by
+  tier colour, 15 px, 13 or 11 px when the column is too narrow for "152 / 171" - by column width only,
+  re-checked every pass so a resized column follows; header tag "CA/PA" when it fits; sorting by
   Ability orders by true CA). Other tables (squad, some scouting lists) show
   "CA / PA" at the right of the Position cell. Config `UseAbilityColumns = false` always
   uses the Position cell instead.

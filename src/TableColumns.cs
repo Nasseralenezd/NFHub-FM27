@@ -101,6 +101,7 @@ namespace FM27CAPA
             foreach (var k in old) { _tables.Remove(k); TableSort.Forget(k); }
             _rowTable.Clear();                          // rebuilt on demand from the rows on screen
             if (_boxState.Count > 4000) _boxState.Clear(); // costs one re-paint per visible label
+            if (_pairSize.Count > 4000) _pairSize.Clear(); // costs one re-size per visible "CA / PA"
             if (_rowCells.Count > 2000) _rowCells.Clear(); // costs one clean-up scan per visible row
         }
 
@@ -425,26 +426,40 @@ namespace FM27CAPA
             el.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
             SetFmContent(cell, false);
             var key = el.Pointer;
-            if (_boxState.TryGetValue(key, out var st) && st.id == pd.Id && st.ver == pd.Version) return;
+            // the size follows the column's width only (every row of a column alike), re-checked every pass
+            // so dragging the column narrower or wider resizes the numbers at once
+            float size = PairSize(cell.worldBound.width);
+            bool sized = _pairSize.TryGetValue(key, out var had) && had == size;
+            bool painted = _boxState.TryGetValue(key, out var st) && st.id == pd.Id && st.ver == pd.Version;
+            if (sized && painted) return;
             if (el.hierarchy.childCount < 3) return;
             var ca = el.hierarchy.ElementAt(0)?.TryCast<Label>();
             var sep = el.hierarchy.ElementAt(1)?.TryCast<Label>();
             var pa = el.hierarchy.ElementAt(2)?.TryCast<Label>();
             if (ca is null || sep is null || pa is null) return;
+            if (!sized)
+            {
+                ca.style.fontSize = new StyleLength(size);
+                pa.style.fontSize = new StyleLength(size);
+                sep.style.fontSize = new StyleLength(size - 2f);
+                _pairSize[key] = size;
+            }
+            if (painted) return;
             ca.text = Ui.Num(pd.CA);
             pa.text = Ui.Num(pd.PA);
             ca.style.color = new StyleColor(Th.FmTier(pd.CA));
             pa.style.color = new StyleColor(Th.FmTier(pd.PA));
-            // 15 px like the Player Database's numbers; smaller when the column is too narrow for both
-            // (bold digits are about 0.62 em wide; 6 px left inset, a little room on the right)
-            float w = cell.worldBound.width;
-            int chars = ca.text.Length + pa.text.Length;
-            float size = float.IsNaN(w) || w <= 0f || chars * 15f * 0.62f + 15f * 0.9f + 10f <= w ? 15f
-                : chars * 13f * 0.62f + 13f * 0.9f + 10f <= w ? 13f : 11f;
-            ca.style.fontSize = new StyleLength(size);
-            pa.style.fontSize = new StyleLength(size);
-            sep.style.fontSize = new StyleLength(size - 2f);
             _boxState[key] = (pd.Id, pd.Version);
+        }
+
+        static readonly Dictionary<IntPtr, float> _pairSize = new();
+
+        /// 15 px like the Player Database's numbers; 13 or 11 px when the column is too narrow for the widest
+        /// pair, "152 / 171" (6 bold digits at about 0.62 em, the " / ", 6 px left inset and a little room).
+        static float PairSize(float w)
+        {
+            if (float.IsNaN(w) || w <= 0f) return 15f;   // not laid out yet: fixed on the next pass
+            return 6 * 15f * 0.62f + 15f * 0.9f + 10f <= w ? 15f : 6 * 13f * 0.62f + 13f * 0.9f + 10f <= w ? 13f : 11f;
         }
 
         static VisualElement BuildPair(VisualElement cell)
@@ -469,6 +484,7 @@ namespace FM27CAPA
             box.Add(pa);
             cell.Add(box);
             _boxState.Remove(box.Pointer);   // a new element can reuse a freed one's address
+            _pairSize.Remove(box.Pointer);
             return box;
         }
 
