@@ -176,6 +176,15 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   from the contract at P+0xA8). It has filters and a sort of its own; its nationality tree offers
   nations only, and "Free agents only" is hidden there. A preset you click stays gold while the
   filters are still the ones it set.
+  - **NATION** (0.10.19): when the manager's team is no club's first team (a national team: Norway, team 660), FM is
+    asked for the team's nation (`IsNation`, `Nation`, `Nation.Name`, `Name` on the team reference; a nation
+    reference's DatabaseReferenceField = 0x0A000000 + NationInfo.Id, checked against FM's name, else one exact name
+    match). The button then reads NATION and lists every player whose first nationality (P+0x68) is that nation,
+    wherever he plays; leagues / clubs in the tree, MEN / WOMEN and free agents work there as in PLAYERS (a nation
+    pick other than the managed one gives 0). Dual nationals with another first nationality aren't listed (the
+    second nationality isn't read). Club saves never ask. capa.log "NFHub nation:". The status is worked out on
+    every tick, so a re-ask (reopen, a player detail) no longer leaves "Finding the club you manage…" for good.
+  - The profile's NFHUB button leaves CLUB / NATION for a player who isn't in that list (and for a name search).
 - **Status line:** how many players (or staff) are in the database, and the in-game date NFHub uses for ages,
   growth up to 28, contract dates and staff job re-asks (`GameDate.Today`). The date is FM's own top-bar date when
   NFHub can read it, shown as it is ("in-game date 22 Aug 2026", since 0.10.5); until then an estimate from players'
@@ -250,6 +259,9 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   when a save loads, but this byte alone is read again (about 0.2 s, off the main thread) when NFHub opens and
   when the filter is switched on, at most once a minute (15 s for the toggle): capa.log "mem: listings read
   again". The player detail shows FM's own LOAN STATUS ("Listed") and logs "NFHub loan-list check: N of M agree".
+  FM's loan status can also be "Unavailable" (not available for loan, set by FM for key players; Bobb, Berge,
+  Helland, Ajer on 9 Dec 2026): no listing, contract bits clear. Since 0.10.19 the check maps the texts (Not… /
+  Un… = not listed, …listed… = listed) and logs a text it doesn't know once without counting it.
 - **Transfer listed** (0.9.22, players and CLUB): the same flag byte, bit 1 - a toggle next to Listed for loan in
   CLUB · CONTRACT and the preset **Transfer listed** (best first). Both toggles on = listed both ways. Free
   agents only switches both off. Re-read with the loan flag (capa.log "mem: listings read again … N transfer
@@ -471,9 +483,18 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
       - Checked: 146 of 146 scores and 126 of 126 numbers of the rows FM had cached for ten players (with FM's judge, a
         staff member whose eye for ability is part of FM's number; NFHub leaves the judge out, so a number can differ
         from FM's by 1), and FM's stored best fits for 99.5% of all 99,339 players.
-      - Only on the FM build it was worked out on (game_plugin.dll image size 407,478,272); after an FM patch NFHub shows
-        no numbers of its own until it is checked again. The tables are also compared with FM's stored fits (below 97%:
-        off), and every list FM does rate is compared with NFHub's numbers. capa.log: "NFHub role model", "NFHub role check".
+      - The tables are compared with FM's stored fits (below 97%: off), and every list FM does rate is compared with
+        NFHub's numbers. capa.log: "NFHub role model", "NFHub role check".
+      - Other FM builds (0.10.19; FM's 9 Dec 2026 patch: game_plugin.dll image 402,440,192 instead of 407,478,272):
+        nothing is read at the old build's game_plugin addresses (date, average rating, season start); the date is FM's
+        top-bar date and form is measured against 7.0. NFHub's numbers are shown only once FM's own agree: 30 rated
+        rows from 3 players, 95% exact and 99% within 1 (players FM rates, opened in NFHub's detail). The check keeps
+        running and hides them again if they stop agreeing. An agreeing build is remembered in the config
+        (`RoleModelAcceptedBuild`, Diagnostics), so it shows from the start next time. Until then the roles note says
+        how far the check is. capa.log "NFHub role model: ACCEPTED / NOT accepted".
+      - National teams (0.10.19): FM's reference for a team that is no club's first team isn't known. The scores are
+        worked out without one, and the reference is the one FM's own numbers fit best (1000-35000, the middle of the
+        best run), accepted by the same check (per team and save). The Norway log of 9 Dec suggested about 31,200-32,000.
       - Not covered: the youth scale 1-10 (only FM's own young players, whom FM rates itself), potential numbers, FM's
         play-style term after day 300 of a season. Most players are 11-13 at a top club: the number is relative to it.
         Two in-possession and ten out-of-possession role names are guesses until FM shows its own.
@@ -504,6 +525,11 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
         modifiers (Short-tempered, Volatile, Unflappable, Reserved, Confrontational).
       - Checked against FM's labels: Foden "Fairly Ambitious" / "Level-headed" and Donnarumma
         "Fairly Determined".
+      - Media handling is rougher: Ryerson (Con 8, Tem 6) is "Outspoken, Evasive" in FM, NFHub said "Evasive,
+        Volatile" - two primaries at once, no Volatile at Tem 6. Since 0.10.19 capa.log counts personality and media
+        apart ("NFHub label check: … (personality a/b, media handling c/d)"), logs media hits with their values
+        ("mediahandling sample"), and checks listed players too ("NFHub mediahandling check (list)", first 400), to
+        tune the rules from one run.
 
   "‹ Back to results" or Esc returns to the list. Club, value and the facts are shown only when
   FM's name for the reference matches the memory record. Otherwise they are hidden and
@@ -644,6 +670,13 @@ Position ratings order: GK, SW, DL, DC, DR, DM, ML, MC, MR, AML, AMC, AMR, ST, W
 
 `bootstrap.txt` (plugin folder) remembers one player ID so the database is located
 right after a save loads, before any screen is opened.
+
+The first person in FM's data tree (the template for references) is the human manager in every log so far. No
+player object exists for a manager, so since 0.10.19 that person is never used to search for the player table
+(`PersonData.NotPlayer`); when he appears (a save is loaded) the remembered player is tried at once, but never
+inside the 10 s wait after a save switch. Before, the search with the manager failed and the 10 s retry wait left
+NFHub empty in the Norway save until a player profile was opened. Opening NFHub without a player list retries a
+failed search and starts the early start at once (capa.log "NFHub opened without a player list").
 
 Loading another save while FM is running is detected from the session id inside FM's person
 references (checked every 30 s and whenever NFHub opens). The mod then drops the old save's
