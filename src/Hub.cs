@@ -360,7 +360,7 @@ namespace FM27CAPA
         }
 
         /// Called every frame from the plugin's runner.
-        public static void Tick(bool escPressed)
+        public static void Tick(bool escPressed, bool enterPressed = false)
         {
             if (!IsOpen)
             {
@@ -377,13 +377,14 @@ namespace FM27CAPA
             {
                 if (escPressed)
                 {
-                    if (FilterPanelOpen) CloseFilterPanel();   // Esc closes the filter screen first
+                    if (CancelNumBoxEdit()) { }                  // 0.10.18: Esc in a number box drops the edit
+                    else if (FilterPanelOpen) CloseFilterPanel();   // Esc closes the filter screen first
                     else if (DetailOpen) CloseDetail();       // then the player detail (back to the results)
                     else { Close("Esc"); return; }
                 }
                 float now = Time.realtimeSinceStartup;
                 FilterPanelTick();   // the filter screen's search box narrows it as the user types
-                NumBoxTick();        // 0.10.18: numbers typed into the steppers' boxes
+                NumBoxTick(enterPressed);   // 0.10.18: numbers typed into the steppers' boxes (Enter or leaving uses them)
                 BoardTick(now);   // staff mode: who on the next pages sits on a board (they drop out of the list)
                 ValueTick(now);   // VALUE sort: FM's values for the whole list, then the list sorted by them
                 UpdateNoteTick();   // 0.10.9: the update check's word in the top bar
@@ -1359,8 +1360,8 @@ namespace FM27CAPA
             public TextField Box;
             public Func<int> Get;
             public Action<int> Apply;
-            public string Seen;   // the text last looked at while it had the focus
-            public bool Guarded;  // FM's shortcuts were paused when it was last typed in (for the log)
+
+            public bool Guarded;  // FM's shortcuts were paused while it had the focus (for the log)
         }
 
         static readonly List<NumBox> _numBoxes = new();
@@ -1404,46 +1405,73 @@ namespace FM27CAPA
         }
 
         /// Every frame NFHub is open. A box that gets the focus is emptied, so what you type replaces the
-        /// number. A whole number counts as you type (clamped; the search waits for a pause), anything else
-        /// is ignored. Leaving the box (another box, a button, the filter screen closing) shows the number in use.
-        static void NumBoxTick()
+        /// number. Nothing counts while you type: the number takes effect when you press Enter or leave the box
+        /// (another box, a button, the filter screen closing), read from the box at that moment. A whole number
+        /// is used (clamped); empty or anything else leaves the number as it was. Esc in a box cancels the edit.
+        static void NumBoxTick(bool enterPressed)
         {
             var f = FocusedNumBox();
             if (!ReferenceEquals(f, _numFocused))
             {
                 var left = _numFocused;
                 _numFocused = f;
-                if (left != null)
+                if (left != null) CommitNumBox(left);   // a digit typed in the same frame still counts
+                if (f != null)
                 {
                     try
                     {
-                        string typed = left.Seen;
-                        left.Box.value = left.Get().ToString();
-                        if (!string.IsNullOrEmpty(typed) && !_typedLogged)
-                        {
-                            _typedLogged = true;
-                            Log.W($"NFHub number box: typed '{typed}' -> {left.Get()} in use, FM shortcuts were {(left.Guarded ? "paused" : "NOT paused")}");
-                        }
+                        // emptied, unless typing already began in the frame the box was clicked
+                        if ((f.Box.value ?? "") == f.Get().ToString()) f.Box.value = "";
                     }
-                    catch (Exception e) { Log.ErrOnce("NFHub number box", e); }
-                    left.Seen = null;
-                }
-                if (f != null)
-                {
-                    try { f.Box.value = ""; f.Seen = ""; }
                     catch (Exception e) { Log.ErrOnce("NFHub number box", e); }
                 }
             }
             if (f == null) return;
+            if (_typing) f.Guarded = true;
+            if (!enterPressed) return;
+            CommitNumBox(f);
+            LeaveNumBox(f);
+        }
+
+        /// Use the number typed into the box (clamped), or keep the old one for an empty box or letters,
+        /// then show the number in use.
+        static void CommitNumBox(NumBox nb)
+        {
             try
             {
-                string t = f.Box.value ?? "";
-                if (t == f.Seen) return;
-                f.Seen = t;
-                f.Guarded = _typing;
-                if (int.TryParse(t.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int n)) f.Apply(n);
+                string t = (nb.Box.value ?? "").Trim();
+                int before = nb.Get();
+                if (int.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out int n)) nb.Apply(n);
+                nb.Box.value = nb.Get().ToString();
+                if (t.Length > 0 && !_typedLogged)
+                {
+                    _typedLogged = true;
+                    Log.W($"NFHub number box: typed '{t}' -> {nb.Get()} in use (was {before}), FM shortcuts were {(nb.Guarded ? "paused" : "NOT paused")}");
+                }
+                nb.Guarded = false;
             }
             catch (Exception e) { Log.ErrOnce("NFHub number box", e); }
+        }
+
+        /// Take the focus off a box (Enter, Esc). _numFocused is cleared first, so the next frame
+        /// doesn't treat it as left (and commit again).
+        static void LeaveNumBox(NumBox nb)
+        {
+            if (ReferenceEquals(_numFocused, nb)) _numFocused = null;
+            try { nb.Box.Blur(); }
+            catch (Exception e) { Log.ErrOnce("NFHub number box blur", e); }
+        }
+
+        /// Esc while typing in a number box: the edit is dropped and the old number comes back.
+        static bool CancelNumBoxEdit()
+        {
+            var nb = _numFocused;
+            if (nb == null) return false;
+            try { nb.Box.value = nb.Get().ToString(); }
+            catch (Exception e) { Log.ErrOnce("NFHub number box", e); }
+            nb.Guarded = false;
+            LeaveNumBox(nb);
+            return true;
         }
 
         /// True when this step comes from the button's repeater (held down), not from a press or a key.

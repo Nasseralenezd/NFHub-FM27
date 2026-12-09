@@ -279,11 +279,16 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   clamp, set, `_dirty`, the search pushed 0.25 s on, `after`), so a held button or typing searches once it
   stops; a value already in use changes nothing and asks for nothing. **Typing**: the number is a
   TextField named `nfhub-num` (max 3 characters, `NumBoxTick` every frame, no callbacks). A box that gets
-  the focus is emptied so typing replaces the number; a whole number counts as typed (clamped, text left
-  alone while it has the focus), anything else is ignored; leaving it (another box, a button, the filter
-  screen closing) shows the number in use. Refreshers and the buttons never rewrite a box being typed
-  in. `UpdateTyping` counts a focused number box, so FM's shortcuts pause (digits, Enter). The first
-  typed box logs "NFHub number box: typed …" when it is left. The first held
+  the focus is emptied (unless typing already began that frame) so typing replaces the number. Nothing
+  counts while typing: **Enter** (the runner passes it like Esc) or **leaving the box** (another box, a
+  button, the filter screen closing) reads the box at that moment (`CommitNumBox`): a whole number is
+  used (clamped), empty or letters keep the old number, then the box shows the number in use. **Esc** in a
+  box drops the edit (`CancelNumBoxEdit`, before Esc closes the filter screen). Live use while typing
+  (first try) was dropped after review: typing 1 then Backspace left CA max at 1, retyping a number
+  searched on its prefixes and reset the page, and a digit typed in the frame of leaving was lost.
+  Refreshers and the buttons never rewrite a box being typed in. `UpdateTyping` counts a focused number
+  box, so FM's shortcuts pause (digits, Enter). The first typed box logs "NFHub number box: typed …".
+  The first held
   run logs "NFHub stepper: hold repeat works": a step counts as held when the button's `m_Repeater` is
   active (`FromRepeater`; Unity steps on the press before it starts the repeater and pauses it on
   release), so fast clicking by hand never logs it. A hold cut short by NFHub leaving FM's panel (a
