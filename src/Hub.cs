@@ -167,6 +167,7 @@ namespace FM27CAPA
             ReleaseValueAsks();   // the VALUE sort's too (asked again on the next open)
             if (_selfTestAt > 0) { _selfTested = false; _selfTestAt = -1; }   // cancelled unanswered: run it again on the next page
             ForgetTeam();   // asked again on the next open (the manager may have moved)
+            StopNationAsk();   // 0.10.19: a nation lookup in flight is asked again on the next open
             ReleaseSelfTest();
             try { _root?.RemoveFromHierarchy(); } catch { }
             _root = null;
@@ -211,6 +212,7 @@ namespace FM27CAPA
             Projection.Close();
             ForgetTeam();   // FM's profile may have asked for it under an earlier job (HubProfile)
             _clubRetries = 0; _clubRetryAt = 0f;   // CLUB: a few more tries to find the manager's club
+            if (_natStep == 9) _natStep = 0; _natKeptLogged = false;   // NATION (0.10.19): FM is asked again after a timeout
             Game.CheckSessionNow();   // another save loaded since the last look? reset before the first page
             Game.KickDiscovery();     // 0.10.19: no player list yet - search again now
             ExpireJobs();             // the game moved on since jobs were learned: ask again (board seats stay)
@@ -369,7 +371,7 @@ namespace FM27CAPA
             {
                 // FM dropped our tree without a Close (e.g. its root was rebuilt): release what the
                 // open hub still holds. After a normal Close all of these are already empty.
-                if (_rowKeys.Count > 0 || DetailOpen || _selfTestKey.m_key != 0 || _boardAsks.Count > 0 || _valueAsks.Count > 0)
+                if (_rowKeys.Count > 0 || DetailOpen || _selfTestKey.m_key != 0 || _boardAsks.Count > 0 || _valueAsks.Count > 0 || _natKeys.Count > 0)
                 {
                     try { Close("NFHub detached by FM"); }
                     catch (Exception e) { Log.ErrOnce("Hub detach", e); }
@@ -487,7 +489,9 @@ namespace FM27CAPA
             _dateAtQuery = GameDate.Today;
             _listedAtQuery = MemReader.ListedStamp;
             var res = new List<PlayerInfo>(4096);
-            int onlyClub = _clubMode ? _myClub : -2;   // CLUB: the manager's club; none until it is known (-1 would be the free agents)
+            bool natList = NationList;   // 0.10.19: CLUB for a national-team manager = his nation's players
+            int onlyClub = _clubMode && !natList ? _myClub : -2;   // CLUB: the manager's club; none until it is known (-1 would be the free agents)
+            int onlyNation = natList ? _myNation : -1;
             if (all != null && onlyClub != -1)
             {
                 string q = MemReader.FoldText(F.Name.Trim());
@@ -513,13 +517,14 @@ namespace FM27CAPA
                 // free agents and contracts without an end date are left out
                 int contractBy = F.ContractMonths > 0 && ageKnown ? ContractKey(GameDate.Today.Value.AddMonths(F.ContractMonths)) : 0;
                 var nations = F.Nations.Count > 0 ? F.Nations : null;
-                var clubs = !_clubMode && F.Clubs.Count > 0 ? F.Clubs : null;     // CLUB: one club already (the tree offers nations only)
-                var leagues = !_clubMode && F.Leagues.Count > 0 ? F.Leagues : null;   // a club's league = its first team's (MemIndex)
+                var clubs = !OneClub && F.Clubs.Count > 0 ? F.Clubs : null;     // CLUB: one club already (the tree offers nations only)
+                var leagues = !OneClub && F.Leagues.Count > 0 ? F.Leagues : null;   // a club's league = its first team's (MemIndex)
                 int lfIdx = MemReader.AttrIndex["LeftFoot"], rfIdx = MemReader.AttrIndex["RightFoot"];
                 foreach (var p in all)
                 {
                     if (onlyClub >= 0 && p.Club != onlyClub && p.ContractClub != onlyClub) continue;   // at the club, or its own player out on loan
-                    if (!_clubMode && !GenderOk(p.Female)) continue;   // MEN / WOMEN / ALL (0.10.8)
+                    if (onlyNation >= 0 && p.Nation != onlyNation) continue;   // NATION: his first nationality
+                    if (!OneClub && !GenderOk(p.Female)) continue;   // MEN / WOMEN / ALL (0.10.8)
                     var r = p.Rec;
                     if (r.CA < F.CaMin || r.CA > F.CaMax || r.PA < F.PaMin || r.PA > F.PaMax) continue;
                     var age = needAge ? GameDate.AgeOf(r) : null;
@@ -530,7 +535,7 @@ namespace FM27CAPA
                     if (F.UnderMin > 0 && (Model.PastGrowth(age) || r.PerceivedPA <= 0 || r.PA - r.PerceivedPA < F.UnderMin)) continue;
                     if (nations != null && !nations.Contains(p.Nation)) continue;
                     if ((clubs != null || leagues != null) && !(clubs != null && clubs.Contains(p.Club)) && !(leagues != null && InLeagues(p, leagues))) continue;
-                    if (F.FreeAgents && !_clubMode && p.Club >= 0) continue;
+                    if (F.FreeAgents && !OneClub && p.Club >= 0) continue;
                     if (F.LoanListed && (p.Listed & PlayerInfo.ListedLoan) == 0) continue;
                     if (F.TransferListed && (p.Listed & PlayerInfo.ListedTransfer) == 0) continue;
                     if (F.Loans != 0)   // 0.10.17; CLUB: only the club's own players out on loan (not those it borrowed)
@@ -1662,7 +1667,7 @@ namespace FM27CAPA
         {
             void Show(VisualElement e, bool on) { if (!(e is null)) e.style.display = new StyleEnum<DisplayStyle>(on ? DisplayStyle.Flex : DisplayStyle.None); }
             foreach (var e in _playerOnly) Show(e, !_staffMode);
-            foreach (var e in _notClub) Show(e, !_staffMode && !_clubMode);
+            foreach (var e in _notClub) Show(e, !_staffMode && !OneClub);
             foreach (var e in _staffOnly) Show(e, _staffMode);
             // job titles ("Head of Youth Development") need more room than position lists
             // and "Director of football 16 · Recruitment analyst 15" more than a transfer value
@@ -1700,7 +1705,7 @@ namespace FM27CAPA
             RefreshTree();   // most people of the mode now shown first; leagues and clubs only for players
             RefreshAll();
             ApplyFilterSearch();   // the attribute list changes with the mode
-            Log.W("NFHub mode: " + (staff ? "staff" : _clubMode ? "club" : "players"));
+            Log.W("NFHub mode: " + (staff ? "staff" : _clubMode ? (NationJob ? "club (nation list)" : "club") : "players"));
             // now, not on the next tick: until then the rows would still show the other mode's
             // people while a row click already reads this mode's results
             _dirty = _autoDirty = false;

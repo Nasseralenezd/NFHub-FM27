@@ -428,6 +428,24 @@ namespace FM27CAPA
             return -1;
         }
 
+        /// The nation id of a nation reference (DatabaseReferenceField = 0x0A000000 + NationInfo.Id), or -1 (0.10.19).
+        public static int NationIdOf(TypedValue v)
+        {
+            var r = AsRef(v);
+            if (r is null || !PropIds.TryGetValue("DatabaseReferenceField", out var drfId)) return -1;
+            try
+            {
+                var l = r.m_id;
+                for (int i = 0; i < l.Count; i++)
+                {
+                    var p = l[i];
+                    if (p.m_id == drfId) return p.m_value >> 24 == 0x0A ? p.m_value & 0xFFFFFF : -1;
+                }
+            }
+            catch (Exception e) { Log.ErrOnce("NationIdOf", e); }
+            return -1;
+        }
+
         /// Copies of a list value's elements (FM's own values are pooled: a callback must not keep them).
         public static List<TypedValue> ListItems(TypedValue v)
         {

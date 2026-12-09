@@ -1,4 +1,8 @@
+using System;
+using System.Collections.Generic;
 using System.Linq;
+using SI.Bindable;
+using SI.Core;
 
 namespace FM27CAPA
 {
@@ -6,6 +10,10 @@ namespace FM27CAPA
     /// own. The club comes from the manager's team (TeamTick in HubRoles, the same answer the role ratings use): the
     /// club whose first team that is. Listed: everyone who plays there (players loaned in included, like FM's squad)
     /// and the club's own players out on loan (their contract is with the club: PlayerInfo.ContractClub).
+    ///
+    /// 0.10.19: a manager whose team is no club's first team (a national team) gets NATION instead: every player whose
+    /// first nationality is that team's nation, wherever he plays. FM is asked for the team's nation (IsNation, Nation,
+    /// Nation.Name, Name) once the team is known; club saves never ask, so they run exactly as before.
     static partial class Hub
     {
         static bool _clubMode;
@@ -16,6 +24,30 @@ namespace FM27CAPA
         static int _clubRetries;        // lookups asked again after one timed out (per NFHub open)
         static float _clubRetryAt;
 
+        // 0.10.19: the national team the manager runs (asked only when his team is no club's first team)
+        static int _myNation = -1;      // NationInfo id, -1 not known
+        static string _myNationTeam;    // FM's name of the team ("Norway", "Norway U21")
+        static int _natStep;            // 0 not asked, 1 asking, 3 answered, 9 no answer in time
+        static float _natAt;
+        static bool _natKeptLogged;
+        static TypedValue _natSrc;      // the team reference asked (kept referenced while asked)
+        static readonly List<Bindings.Key> _natKeys = new();
+        // written inside FM's callbacks: plain fields only
+        static string _natIsNation, _natName, _natTeamName;
+        static TypedValue _natRef;
+
+        /// The manager runs a national team, and its nation is known.
+        static bool NationJob => _myClub < 0 && _myNation >= 0;
+        /// CLUB mode shows the nation's players (the button reads NATION).
+        static bool NationList => _clubMode && NationJob;
+        /// CLUB mode shows one club: the tree has nations only, no MEN / WOMEN, no free agents. Equal to _clubMode in
+        /// every club save (_myNation stays -1 there).
+        static bool OneClub => _clubMode && !NationJob;
+
+        /// In the CLUB / NATION list before any filter (the same rule as Requery's).
+        static bool InMyList(PlayerInfo p)
+            => p != null && (NationJob ? p.Nation == _myNation : _myClub >= 0 && (p.Club == _myClub || p.ContractClub == _myClub));
+
         /// Another save: its clubs and its manager are new.
         static void ForgetMyClub()
         {
@@ -24,6 +56,33 @@ namespace FM27CAPA
             _holder = null;
             _clubRetries = 0;
             _clubRetryAt = 0f;
+            ForgetNation();
+        }
+
+        static void StopNationAsk()
+        {
+            foreach (var k in _natKeys) Game.Release(k);
+            _natKeys.Clear();
+            _natSrc = null;
+            if (_natStep == 1) _natStep = 0;   // asked again when CLUB is shown next
+        }
+
+        static void ForgetNation()
+        {
+            StopNationAsk();
+            _myNation = -1;
+            _myNationTeam = null;
+            _natStep = 0;
+            _natKeptLogged = false;
+        }
+
+        /// The mode button, the tree and the filter sections follow CLUB / NATION (main thread, from Tick).
+        static void RepaintJob()
+        {
+            PaintModes();
+            PaintGender();
+            ShowModeSections();
+            RefreshTree();
         }
 
         /// From Tick while NFHub is open (main thread, outside FM's callbacks).
@@ -33,6 +92,7 @@ namespace FM27CAPA
             {
                 // left CLUB before FM answered (no detail asking): let the lookup finish or time out, so its requests are released
                 if (_teamKeys.Count > 0 && _detail == null && _holder != null) TeamTick(now, _holder);
+                if (_natKeys.Count > 0) StopNationAsk();
                 return;
             }
             var all = MemReader.All;
@@ -43,7 +103,7 @@ namespace FM27CAPA
                 _holder = all.FirstOrDefault(x => x.Club >= 0 && x.EndYear != 0);
             // every tick, also once answered: TeamTick then releases its requests to FM
             if (_holder != null) TeamTick(now, _holder);
-            if (asking && _myClub < 0) why = Game.CanMakeReferences ? null : "Waiting for FM - open any player's profile once";
+            if (asking && _myClub < 0 && _myNation < 0) why = Game.CanMakeReferences ? null : "Waiting for FM - open any player's profile once";
 
             if (_teamStep == 3)
             {
@@ -51,18 +111,35 @@ namespace FM27CAPA
                 if (id < 0)
                 {
                     // FM answered without a team (no job now): an earlier club is no longer his
-                    if (_myClub >= 0) { _myClub = _myTeamId = -1; _dirty = true; Log.W("NFHub club: the manager has no team now"); }
+                    if (_myClub >= 0 || _myNation >= 0)
+                    {
+                        bool hadNation = _myNation >= 0;
+                        _myClub = _myTeamId = -1;
+                        ForgetNation();
+                        if (hadNation) RepaintJob();
+                        _dirty = true;
+                        Log.W("NFHub club: the manager has no team now");
+                    }
                     why = "You don't manage a team right now";
                 }
-                else if (id != _myTeamId)
+                else
                 {
-                    _myTeamId = id;
-                    var c = MemReader.Clubs?.FirstOrDefault(x => x.FirstTeamId == id);
-                    int before = _myClub;
-                    _myClub = c?.Id ?? -1;
-                    why = c != null ? null : "The team you manage isn't a club's first team (a national team?)";
-                    Log.W($"NFHub club: the manager's team {id} -> {(c == null ? "no club" : $"{c.Name} (club {c.Id}, {c.Players} players)")}");
-                    if (_myClub != before) _dirty = true;   // page 1 of the new club
+                    if (id != _myTeamId)
+                    {
+                        _myTeamId = id;
+                        var c = MemReader.Clubs?.FirstOrDefault(x => x.FirstTeamId == id);
+                        int before = _myClub;
+                        _myClub = c?.Id ?? -1;
+                        why = c != null ? null : _myClubWhy;
+                        Log.W($"NFHub club: the manager's team {id} -> {(c == null ? "no club" : $"{c.Name} (club {c.Id}, {c.Players} players)")}");
+                        bool hadNation = _myNation >= 0;
+                        ForgetNation();   // another team: its nation is asked again
+                        if (hadNation) RepaintJob();
+                        if (_myClub != before || hadNation) _dirty = true;   // page 1 of the new club
+                    }
+                    // 0.10.19: every tick, not only when the team changes. A re-ask (reopen, the 3 s retry, a player
+                    // detail) cleared `why` while it asked, and the same team id then left "Finding the club…" for good.
+                    if (_myClub < 0) why = NationWhy(now);
                 }
             }
             else if (_teamStep == 9)
@@ -74,13 +151,91 @@ namespace FM27CAPA
                     if (_clubRetryAt <= 0f) _clubRetryAt = now + 3f;
                     else if (now >= _clubRetryAt) { _clubRetryAt = 0f; _clubRetries++; ForgetTeam(); }
                 }
-                else if (_myClub < 0) why = "NFHub couldn't find the club you manage (no job?)";
+                else if (_myClub < 0 && _myNation < 0) why = "NFHub couldn't find the club you manage (no job?)";
             }
             if (why != _myClubWhy) { _myClubWhy = why; UpdateStatus(); }
         }
 
+        /// The manager's team is no club's first team: its nation (asked from FM once), or the status text while it isn't
+        /// known (null once it is).
+        static string NationWhy(float now)
+        {
+            if (_myNation >= 0)
+            {
+                if (!_natKeptLogged) { _natKeptLogged = true; Log.W($"NFHub nation: the manager's team {_myTeamId} again - {_myNationTeam} kept"); }
+                return null;
+            }
+            if (_natStep == 0) AskNation(now);
+            NationTick(now);
+            if (_myNation >= 0) return null;
+            return _natStep == 1 ? "Finding the national team you manage…"
+                 : _natStep == 9 ? "FM didn't say which nation your team plays for - close and reopen NFHub to ask again"
+                 : "The team you manage is neither a club's first team nor a national team NFHub knows";
+        }
+
+        static void AskNation(float now)
+        {
+            if (_teamTv is null) return;
+            StopNationAsk();
+            _natIsNation = _natName = _natTeamName = null;
+            _natRef = null;
+            _natStep = 1;
+            _natAt = now;
+            _natSrc = TypedValue.CreateCopyFrom(_teamTv);
+            void Keep(Bindings.Key k) { if (k.m_key != 0) _natKeys.Add(k); }
+            Keep(Game.RequestValue(_natSrc, "IsNation", s => _natIsNation = s));
+            Keep(Game.RequestRaw(_natSrc, "Nation", v => { if (_natRef is null) _natRef = TypedValue.CreateCopyFrom(v); }));
+            Keep(Game.RequestValue(_natSrc, "Nation.Name", s => _natName = s));
+            Keep(Game.RequestValue(_natSrc, "Name", s => _natTeamName = s));
+            Log.W($"NFHub nation: team {_myTeamId} isn't a club's first team - asking FM for its nation ({_natKeys.Count} requests)");
+        }
+
+        static void NationTick(float now)
+        {
+            if (_natStep != 1) return;
+            bool isNat = string.Equals(_natIsNation, "True", StringComparison.OrdinalIgnoreCase);
+            bool notNat = _natIsNation != null && !isNat;
+            int natId = Game.NationIdOf(_natRef);
+            bool allIn = _natIsNation != null && natId >= 0 && _natName != null && _natTeamName != null;
+            if (!allIn && !notNat && now - _natAt < 4f) return;
+            StopNationAsk();
+            bool none = _natIsNation == null && natId < 0 && _natName == null && _natTeamName == null;
+            _natStep = none ? 9 : 3;
+            NationInfo n = null;
+            string how = "";
+            if (!notNat)
+            {
+                string fm = Fold(Clean(_natName ?? "")), team = Fold(Clean(_natTeamName ?? ""));
+                n = natId >= 0 ? MemReader.NationById(natId) : null;
+                if (n != null) how = "by FM's nation id";
+                if (n != null && fm.Length > 0 && Fold(n.Name) != fm) { how = $"FM's id {natId} is '{n.Name}' in memory, not '{_natName}' - "; n = null; }
+                // by name: FM's nation name, else the team's own name ("Norway"); only a single match counts
+                foreach (var name in new[] { fm, team })
+                {
+                    if (n != null || name.Length == 0) continue;
+                    var hits = MemReader.Nations?.Where(x => Fold(x.Name) == name).Take(2).ToList();
+                    if (hits != null && hits.Count == 1) { n = hits[0]; how += $"matched by name '{name}'"; }
+                }
+            }
+            Log.W($"NFHub nation: team {_myTeamId} '{_natTeamName}' IsNation={_natIsNation ?? "no answer"}, FM nation {natId} '{_natName}' -> "
+                + (n == null ? "not found" : $"{n.Name} (memory nation {n.Id}, {how}; {n.Players:N0} players of that first nationality)"));
+            if (n == null) return;
+            _myNation = n.Id;
+            string t = Clean(_natTeamName ?? "");
+            _myNationTeam = t.Length > 0 ? t : n.Name;
+            _natKeptLogged = true;
+            _logQuery = "nation list";
+            _dirty = true;
+            RepaintJob();
+        }
+
         static string ClubStatus()
         {
+            if (NationJob)
+            {
+                var n = MemReader.NationById(_myNation);
+                return $"{_myNationTeam ?? n?.Name}: every {n?.Adj ?? "national"} player (first nationality), wherever he plays";
+            }
             var c = _myClub >= 0 ? MemReader.ClubById(_myClub) : null;
             if (c != null) return $"{c.Name}: the players at your club, and yours out on loan";
             return _myClubWhy ?? "Finding the club you manage…";

@@ -53,7 +53,7 @@ namespace FM27CAPA
         static void PaintGender()
         {
             if (_genderBox is null) return;
-            _genderBox.style.display = new StyleEnum<DisplayStyle>(_clubMode ? DisplayStyle.None : DisplayStyle.Flex);
+            _genderBox.style.display = new StyleEnum<DisplayStyle>(OneClub ? DisplayStyle.None : DisplayStyle.Flex);
             void Paint(Button b, bool on) { if (b is null) return; if (Th.Skin) Th.Tab(b, on); else PaintChip(b, on); }
             int g = Gender;
             Paint(_gMen, g == 1);

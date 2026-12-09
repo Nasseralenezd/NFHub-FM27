@@ -175,6 +175,7 @@ namespace FM27CAPA
             Paint(_modePlayers, ModeOf == 0);
             Paint(_modeStaff, ModeOf == 1);
             Paint(_modeClub, ModeOf == 2);
+            if (!(_modeClub is null)) { var t = NationJob ? "NATION" : "CLUB"; if (_modeClub.text != t) _modeClub.text = t; }   // 0.10.19: a national-team manager's list
         }
 
         // ------------------------------------------------------------ active filters as chips
@@ -991,7 +992,7 @@ namespace FM27CAPA
             _treeItems.Clear();
             var nations = MemReader.Nations;
             if (nations == null) return;
-            bool players = !_staffMode, places = players && !_clubMode;   // CLUB: nations only (one club already)
+            bool players = !_staffMode, places = players && !OneClub;   // CLUB: nations only (one club already); NATION (0.10.19): leagues and clubs too
             var leaguesOf = places ? LoadedLeaguesByNation() : new Dictionary<int, List<LeagueInfo>>();
             // MEN / WOMEN / ALL (0.10.8): only the leagues and clubs of the chosen kind (a nation without any can't open)
             foreach (var key in leaguesOf.Keys.ToList())
@@ -1136,9 +1137,9 @@ namespace FM27CAPA
             if (!(_treeHead is null))
             {
                 var f = F;
-                int picks = f.Nations.Count + (_staffMode || _clubMode ? 0 : f.Leagues.Count + f.Clubs.Count);
+                int picks = f.Nations.Count + (_staffMode || OneClub ? 0 : f.Leagues.Count + f.Clubs.Count);
                 _treeHead.text = Th.G(MemReader.Nations == null ? "waiting for the game database…"
-                    : _staffMode || _clubMode ? (f.Nations.Count > 0 ? $"{f.Nations.Count} picked  ·  click again to remove" : "click a nation to filter by nationality")
+                    : _staffMode || OneClub ? (f.Nations.Count > 0 ? $"{f.Nations.Count} picked  ·  click again to remove" : "click a nation to filter by nationality")
                     : picks > 0 ? $"{f.Nations.Count} nation(s), {f.Leagues.Count} league(s), {f.Clubs.Count} club(s) picked  ·  click again to remove"
                     : "a name filters (nation = nationality, league = its clubs' players, club); ▸ opens the leagues this save plays, then their clubs");
             }

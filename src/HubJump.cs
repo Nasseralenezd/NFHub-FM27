@@ -13,7 +13,9 @@ namespace FM27CAPA
                 if (!IsOpen) Open();
                 if (!IsOpen) return;
                 CloseFilterPanel();
-                if (_staffMode) SetMode(0);   // before the detail: SetMode closes it
+                // before the detail: SetMode closes it. 0.10.19: also CLUB / NATION when he isn't in that list (or isn't in
+                // NFHub's index: the name search then runs over every player)
+                if (_staffMode || (_clubMode && !InMyList(p))) SetMode(0);
                 if (p != null) { ShowDetail(p); return; }
                 SearchName(nameIfMissing, "player");
             }
