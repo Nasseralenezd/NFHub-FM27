@@ -419,7 +419,7 @@ namespace FM27CAPA
             catch (Exception e) { Log.ErrOnce("NFHub listing check", e); }
         }
 
-        static readonly HashSet<int> _loanChecked = new();
+        static readonly HashSet<int> _loanChecked = new(), _loanRawSeen = new();
         static int _loanChecks, _loanAgree, _loanLogs, _loanRawLogs;
 
         /// FM's own IsLoanIn for the open player against OnLoan from memory (0.10.17: a player at his club's own
@@ -431,7 +431,7 @@ namespace FM27CAPA
             {
                 string t = (raw ?? "").Trim();
                 bool mem = OnLoan(p);
-                if (_loanRawLogs < 5) { _loanRawLogs++; Log.W($"NFHub loan check: {p.Name} FM IsLoanIn '{t}', memory {(mem ? "on loan" : "not on loan")}"); }
+                if (_loanRawLogs < 5 && _loanRawSeen.Add(p.Index)) { _loanRawLogs++; Log.W($"NFHub loan check: {p.Name} FM IsLoanIn '{t}', memory {(mem ? "on loan" : "not on loan")}"); }
                 bool yes = t.Equals("True", StringComparison.OrdinalIgnoreCase) || t == "1";
                 bool no = t.Equals("False", StringComparison.OrdinalIgnoreCase) || t == "0";
                 if ((!yes && !no) || !_loanChecked.Add(p.Index)) return;
@@ -550,7 +550,8 @@ namespace FM27CAPA
             _contractChecked.Clear();
             _contractChecks = _contractAgree = _contractLogs = 0;
             _loanChecked.Clear();
-            _loanChecks = _loanAgree = _loanLogs = 0;
+            _loanRawSeen.Clear();
+            _loanChecks = _loanAgree = _loanLogs = _loanRawLogs = 0;
             for (int k = 0; k < 2; k++) { _listChecked[k].Clear(); _listChecks[k] = _listAgree[k] = _listLogs[k] = 0; }
             _listLabelChecked.Clear();
             _listLabelChecks = _listLabelAgree = _listLabelLogs = 0;
