@@ -550,6 +550,9 @@ namespace FM27CAPA
 
         // ---- column 1: basics + presets
 
+        /// 0.10.18: quick minimum buttons under CA and PA
+        static readonly int[] AbilityQuick = { 100, 120, 140, 160, 180 };
+
         static VisualElement BuildBasicsColumn()
         {
             var col = FilterColumn("BASICS", 350f);
@@ -564,8 +567,8 @@ namespace FM27CAPA
             _ageNote = Th.Text("Ages start once FM has shown a player list (the in-game date comes from it).", 11f, Th.Hex("#F0A04B"));
             _ageNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
             c.Add(_ageNote);
-            c.Add(Searchable(Range("CA", () => F.CaMin, v => F.CaMin = v, () => F.CaMax, v => F.CaMax = v, 5, 1, 200), "ca current ability"));
-            c.Add(Searchable(Range("PA", () => F.PaMin, v => F.PaMin = v, () => F.PaMax, v => F.PaMax = v, 5, 1, 200), "pa potential ability"));
+            c.Add(Searchable(Range("CA", () => F.CaMin, v => F.CaMin = v, () => F.CaMax, v => F.CaMax = v, 5, 1, 200, AbilityQuick), "ca current ability"));
+            c.Add(Searchable(Range("PA", () => F.PaMin, v => F.PaMin = v, () => F.PaMax, v => F.PaMax = v, 5, 1, 200, AbilityQuick), "pa potential ability"));
             c.Add(Searchable(LabeledStepper("Growth (PA−CA) +", () => F.GrowthMin, v => F.GrowthMin = v, 5, 0, 100), "growth room improve potential +/-"));
             // players stop growing at 28 (Model.GrowthEndAge); staff ability grows with experience at any age
             var growNote = Th.Text($"players {Model.GrowthEndAge}+ count as no growth: FM's own potential estimate equals their current ability", 11f, Dim);

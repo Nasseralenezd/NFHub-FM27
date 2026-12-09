@@ -271,6 +271,14 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   distinct (answer, memory state) pairs are logged raw as "NFHub loan answer <path>: …", "no value"
   included; the answers are only recorded in FM's callback and judged when the detail is left (FM may
   answer "no value" first), each player once per path; club names go through Clean() (link data).
+- **Number steppers** (0.10.18, every − n + in FILTERS): `Btn(..., repeat: true)` gives the button Unity's
+  repeating `Clickable(action, 400, 80)` (one step on press, then every 80 ms after 400 ms while the pointer
+  stays on it; it replaces the Button's own Clickable, so no `add_clicked`). Steps land on the step's grid
+  (`StepTo`: CA from 1 goes 5, 10 … 150, not 6 … 151). Each change pushes the search 0.25 s on, so a held
+  button searches once it stops; a step at the end changes nothing and asks for nothing. The first held
+  run logs "NFHub stepper: hold repeat works". Under CA and PA, quick minimums **100+ … 180+**
+  (`QuickMins`): set the minimum (the maximum goes to the top if it was lower), the lit one is the current
+  minimum, clicking it again clears it.
 - **Personality** (0.9.22, players and CLUB): FILTERS → Basics → PERSONALITY, label chips in three groups
   (Driven · professional: Model Citizen, Model Professional, Professional, Perfectionist, Resolute, Driven,
   Determined, Iron Willed, Resilient; Leaders: Born Leader, Charismatic Leader, Leader; Others: the Fairly …

@@ -1259,12 +1259,20 @@ namespace FM27CAPA
         static Color Txt => Th.Hex("#E6EDF3");
         static Color Dim => Th.Hex("#8B949E");
 
-        static Button Btn(string text, Action onClick, float width = -1f, float fontSize = 13f)
+        // 0.10.18: a held − / + keeps stepping (Unity's repeating Clickable: one step on press, then
+        // every HoldEveryMs after HoldDelayMs while the pointer stays on the button)
+        const long HoldDelayMs = 400, HoldEveryMs = 80;
+        const float HoldGapS = 0.15f;       // steps closer together than this come from a held button
+        const float QuerySettleS = 0.25f;   // the search runs once the number has stopped for this long
+        static bool _holdLogged;
+
+        static Button Btn(string text, Action onClick, float width = -1f, float fontSize = 13f, bool repeat = false)
         {
             var b = new Button { text = text };
             Il2CppSystem.Action a = onClick;
             _keep.Add(a);
-            b.add_clicked(a);
+            if (repeat) b.clickable = new Clickable(a, HoldDelayMs, HoldEveryMs);   // replaces the Button's own Clickable
+            else b.add_clicked(a);
             Ui.Box(b, Th.Hex("#FFFFFF", 0.07f), 4f, Th.Hex("#FFFFFF", 0.16f), 1f);
             b.style.color = new StyleColor(Txt);
             b.style.fontSize = new StyleLength(fontSize);
@@ -1282,32 +1290,62 @@ namespace FM27CAPA
             return l;
         }
 
-        static VisualElement Stepper(Func<int> get, Action<int> set, int step, int min, int max) => Stepper(get, set, step, min, () => max);
+        static VisualElement Stepper(Func<int> get, Action<int> set, int step, int min, int max, Action after = null) => Stepper(get, set, step, min, () => max, after);
 
-        static VisualElement Stepper(Func<int> get, Action<int> set, int step, int min, Func<int> maxOf)
+        /// − n + . Hold a button to keep stepping (0.10.18); steps land on the step's grid, so CA from 1
+        /// goes 5, 10 … 150 (it used to go 6, 11 … 151). `after` runs when the number changed.
+        static VisualElement Stepper(Func<int> get, Action<int> set, int step, int min, Func<int> maxOf, Action after = null)
         {
             var row = new VisualElement();
             Ui.Row(row);
             var val = Th.Text(get().ToString(), 13f, Txt, true);
             val.style.width = new StyleLength(34f);
             val.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
-            void Change(int d)
+            float lastAt = -1f;
+            int run = 0;
+            void Change(int dir)
             {
-                set(Math.Max(min, Math.Min(maxOf(), get() + d)));
-                val.text = get().ToString();
-                _dirty = true;
+                // runs from Unity's panel scheduler while held: nothing may throw out of here
+                try
+                {
+                    float now = Time.realtimeSinceStartup;
+                    run = lastAt >= 0f && now - lastAt < HoldGapS ? run + 1 : 0;
+                    lastAt = now;
+                    if (run == 3 && !_holdLogged)
+                    {
+                        _holdLogged = true;
+                        Log.W($"NFHub stepper: hold repeat works (4 steps {HoldEveryMs} ms apart after {HoldDelayMs} ms)");
+                    }
+                    int v = get();
+                    int n = Math.Max(min, Math.Min(maxOf(), StepTo(v, dir, step)));
+                    if (n == v) return;   // held at the end: no search to run
+                    set(n);
+                    val.text = n.ToString();
+                    _dirty = true;
+                    _nextQuery = Math.Max(_nextQuery, now + QuerySettleS);   // held: search once the number stops
+                    after?.Invoke();
+                }
+                catch (Exception e) { Log.ErrOnce("NFHub stepper", e); }
             }
-            row.Add(Btn("−", () => Change(-step), 26f));
+            row.Add(Btn("−", () => Change(-1), 26f, repeat: true));
             row.Add(val);
-            row.Add(Btn("+", () => Change(step), 26f));
+            row.Add(Btn("+", () => Change(1), 26f, repeat: true));
             _refreshers.Add(() => val.text = get().ToString());
             return row;
         }
 
-        static VisualElement Range(string label, Func<int> getMin, Action<int> setMin, Func<int> getMax, Action<int> setMax, int step, int min, int max) =>
-            Range(label, getMin, setMin, getMax, setMax, step, min, () => max);
+        /// The next value on the step's grid in that direction: up from 1 or 4 is 5, down from 7 is 5, down from 5 is 0.
+        static int StepTo(int v, int dir, int step)
+        {
+            if (step <= 0) return v;
+            int below = (int)Math.Floor((double)v / step) * step;   // the grid value at or under v
+            return dir > 0 ? below + step : below == v ? v - step : below;
+        }
 
-        static VisualElement Range(string label, Func<int> getMin, Action<int> setMin, Func<int> getMax, Action<int> setMax, int step, int min, Func<int> max)
+        static VisualElement Range(string label, Func<int> getMin, Action<int> setMin, Func<int> getMax, Action<int> setMax, int step, int min, int max, int[] quick = null) =>
+            Range(label, getMin, setMin, getMax, setMax, step, min, () => max, quick);
+
+        static VisualElement Range(string label, Func<int> getMin, Action<int> setMin, Func<int> getMax, Action<int> setMax, int step, int min, Func<int> max, int[] quick = null)
         {
             var row = new VisualElement();
             Ui.Row(row);
@@ -1315,11 +1353,58 @@ namespace FM27CAPA
             var l = Th.Text(label, 13f, Txt);
             l.style.width = new StyleLength(44f);
             row.Add(l);
-            row.Add(Stepper(getMin, setMin, step, min, max));
+            Action paint = null;   // the quick buttons, built below: the lit one follows the minimum
+            row.Add(Stepper(getMin, setMin, step, min, max, () => paint?.Invoke()));
             var dash = Th.Text("–", 13f, Dim);
             Ui.Margin(dash, 2f, 0f, 6f, 0f);
             row.Add(dash);
             row.Add(Stepper(getMax, setMax, step, min, max));
+            if (quick == null || quick.Length == 0) return row;
+            var box = new VisualElement();
+            Ui.Column(box);
+            box.Add(row);
+            box.Add(QuickMins(label, quick, getMin, setMin, getMax, setMax, min, max, out paint));
+            return box;
+        }
+
+        /// 0.10.18: one click for a usual minimum ("140+"). The lit one is the current minimum; clicking it
+        /// again clears the minimum. A minimum above the maximum lifts the maximum to the top.
+        static VisualElement QuickMins(string label, int[] values, Func<int> getMin, Action<int> setMin, Func<int> getMax, Action<int> setMax,
+                                       int min, Func<int> maxOf, out Action paint)
+        {
+            var row = new VisualElement();
+            row.style.flexDirection = new StyleEnum<FlexDirection>(FlexDirection.Row);
+            row.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
+            Ui.Margin(row, 44f, 0f, 0f, 4f);   // under the steppers, past the label
+            var chips = new Button[values.Length];
+            for (int i = 0; i < values.Length; i++)
+            {
+                int v = values[i];
+                chips[i] = Btn(v + "+", () =>
+                {
+                    try
+                    {
+                        if (getMin() == v) setMin(min);
+                        else
+                        {
+                            setMin(v);
+                            if (getMax() < v) setMax(maxOf());
+                        }
+                        FiltersChanged(label + " " + v + "+");   // steppers, these buttons and the filter chips
+                    }
+                    catch (Exception e) { Log.ErrOnce("NFHub quick minimum", e); }
+                }, -1f, 12f);
+                Ui.Margin(chips[i], 0f, 0f, 4f, 0f);
+                row.Add(chips[i]);
+            }
+            void Paint()
+            {
+                int m = getMin();
+                for (int i = 0; i < chips.Length; i++) PaintChip(chips[i], m == values[i]);
+            }
+            _refreshers.Add(Paint);
+            Paint();
+            paint = Paint;
             return row;
         }
 
