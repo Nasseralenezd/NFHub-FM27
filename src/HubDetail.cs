@@ -100,14 +100,15 @@ namespace FM27CAPA
                 int page = t / PageSize;
                 if (page < _page && _staffMode && WantJobs)
                 {
-                    // staff going back a page: as GoPage does, query again so board members / other jobs kept in place
+                    // staff, onto a page before the list's: as GoPage does going back, query again so board members / other jobs kept in place
                     // on the earlier pages go; then the one before this person in the new list
                     _page = page;
                     _scrollTop = true;
                     RequeryStaff(keepPage: true);
                     int k2 = DetailPos();
-                    if (k2 < 1) return;
-                    t = k2 - 1;
+                    if (k2 < 0) return;
+                    t = k2 + delta;   // the step asked for, from his place in the new list
+                    if (t < 0 || t >= ResultCount) return;
                     page = t / PageSize;
                 }
                 if (page != _page) { _page = page; _scrollTop = true; RenderPage(); }   // a page turn only

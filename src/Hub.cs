@@ -822,6 +822,7 @@ namespace FM27CAPA
                 float y = 0f;
                 try { y = _rowsScroll?.scrollOffset.y ?? 0f; } catch { }
                 _closedScroll = float.IsNaN(y) || y < 0f ? 0f : y;
+                if (_scrollToY >= 0f) _closedScroll = _scrollToY;   // a restore not applied yet (the list was hidden behind a detail)
                 if (_markIdx < 0 || _markMode != ModeOf) return;
                 int start = _page * PageSize, end = Math.Min(start + PageSize, ResultCount);
                 for (int k = start; k < end; k++)
@@ -891,6 +892,7 @@ namespace FM27CAPA
             if (!_scrollTop || _rowsScroll is null) return;
             _scrollTop = false;
             _scrollToRow = -1;   // a new query or page wins over an older "scroll to that row"
+            _scrollToY = -1f;    // and over a scroll restore still waiting (e.g. behind a detail)
             try { _rowsScroll.scrollOffset = Vector2.zero; } catch { }
         }
 
