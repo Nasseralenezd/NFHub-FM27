@@ -2,7 +2,8 @@ using System;
 
 namespace FM27CAPA
 {
-    /// NFHub opened straight on one person, from the NFHUB button on FM's player / staff profile (0.9.19).
+    /// NFHub opened straight on one person, from the NFHUB button on FM's player / staff profile (0.9.19). Since 0.10.20 in
+    /// a tab of its own (HubTabs.JumpTab): the tab already showing him, else a new one, so the list in the shown tab stays.
     static partial class Hub
     {
         /// From a UI click (main thread, not inside FM's binding callbacks).
@@ -10,9 +11,10 @@ namespace FM27CAPA
         {
             try
             {
-                if (!IsOpen) Open();
+                if (!IsOpen) Open(showTabPage: false);   // 0.10.20: the tab is picked first (JumpTab)
                 if (!IsOpen) return;
                 CloseFilterPanel();
+                if (JumpTab(p?.Index ?? -1, staff: false)) return;   // a tab already on him; else a new tab (or this one)
                 // before the detail: SetMode closes it. 0.10.19: also CLUB / NATION when he isn't in that list (or isn't in
                 // NFHub's index: the name search then runs over every player)
                 // (while the club / nation isn't known yet - the first jump after a load - CLUB stays: it fills in once known;
@@ -28,9 +30,10 @@ namespace FM27CAPA
         {
             try
             {
-                if (!IsOpen) Open();
+                if (!IsOpen) Open(showTabPage: false);
                 if (!IsOpen) return;
                 CloseFilterPanel();
+                if (JumpTab(s?.Index ?? -1, staff: true)) return;
                 if (!_staffMode) SetMode(1);
                 if (s != null) { ShowStaffDetail(s); return; }
                 SearchName(nameIfMissing, "staff member");

@@ -185,6 +185,29 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     second nationality isn't read). Club saves never ask. capa.log "NFHub nation:". The status is worked out on
     every tick, so a re-ask (reopen, a player detail) no longer leaves "Finding the club you manage…" for good.
   - The profile's NFHUB button leaves CLUB / NATION for a player who isn't in that list (and for a name search).
+- **Tabs (0.10.20**, `src/HubTabs.cs`; the user: "+" opens a new tab, a click switches, "×" closes). A row between the
+  top sheet and the list, right above the column titles and above a player / staff page (it can't sit in the results
+  sheet: a detail page hides that). Up to 8 tabs; × goes when one is left, **+ New tab** at 8. Each tab keeps its own
+  mode, the filters of all three modes, the sorts, MEN / WOMEN / ALL, the filter screen's FIND text and whether it was
+  open, its place in the list and the page open in it. The name is automatic: the person on the open page, else the
+  preset it still is, else the mode and its filters ("Players: Age up to 21, PA 160+"), else the mode; cut at 26
+  characters. A new tab starts as a plain PLAYERS list (`new Filters()`, staff `AgeMax = 90`, PA / CA / CA sorts,
+  `HubGender`).
+  - **How.** The live statics are always the shown tab; the others are snapshots holding no FM requests (people by
+    Index, Uid compared only when both are non-zero: FM-made youth read 0). A switch saves the shown tab, closes its page
+    and requests (rows, board, VALUE asks; answers stay cached for every tab), puts the other's state straight into
+    the statics (not through SetMode / SetGender / SetPageSize, which go to page 1 or write the config), repaints in the
+    same click (the name-box poll would copy one tab's name into the other), queries through the 0.10.17 keep-place path
+    (`_closed*` + `PlaceOnOpen`; a ROWS change meanwhile keeps the same first row), then shows the tab's page again
+    (`MemReader.ByIndex` / `StaffByIndex`, and the pitch dot picked in it). A page no longer found leaves the tab on its list.
+  - **NFHub closed and opened:** Close saves the shown tab the same way, so the next open comes back on its page (before
+    0.10.20 every open showed the results). Another save: every tab forgets its page, place and marked row (filters stay).
+  - **FM's NFHUB button** (player / staff profile): a tab already on that person comes to the front; else the person
+    gets a new tab, so the shown list stays. The shown tab takes him when it has nothing to lose (no page open, no
+    filter) or when all 8 are in use.
+  - Not kept: the scroll inside a player / staff page (one scroll view each, shared), tabs across FM restarts. A VALUE
+    sort still goes back to page 1 when FM's last values come in (as before tabs).
+  - capa.log "NFHub view tab:" (switch, new, close), and "NFHub view tab N: M matches" for the tab's query.
 - **Status line:** how many players (or staff) are in the database, and the in-game date NFHub uses for ages,
   growth up to 28, contract dates and staff job re-asks (`GameDate.Today`). The date is FM's own top-bar date when
   NFHub can read it, shown as it is ("in-game date 22 Aug 2026", since 0.10.5); until then an estimate from players'
@@ -236,7 +259,8 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     Injury Proneness, Dirtiness and Controversy are maximums, since lower is better. A player whose
     personality values couldn't be read fails a personality slot.
 - **MEN / WOMEN / ALL (0.10.8**; the user: "search only male or female not both in same"). Tabs after PLAYERS /
-  STAFF / CLUB, one choice for the player and staff searches, Men by default, kept in config `HubGender`. Hidden in
+  STAFF / CLUB, one choice for the player and staff searches (per tab since 0.10.20), Men by default, kept in config
+  `HubGender` (the last one picked; a new tab starts with it). Hidden in
   CLUB (one club: all of one kind). The gender is bit 0x10 of the byte at person +0x19 (`MemReader.OffFemale`),
   found 8 Dec 2026 read-only on a live game: set for 9 of 9 women players and 5 of 5 women staff, clear for 10 men
   players and 3 men staff, the only bit splitting both. The filters' league / club tree follows it: a club is a

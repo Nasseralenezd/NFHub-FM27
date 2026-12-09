@@ -158,8 +158,8 @@ namespace FM27CAPA
         {
             FlushNumBox();   // 0.10.18: a number still being typed counts (in this mode)
             UnblockFmShortcuts();   // FM shortcuts work again at once
-            RememberPlace();   // 0.10.17: the next open comes back here
-            CloseDetail();   // the next open shows the results again
+            SaveShownTab();   // 0.10.20: the shown tab as it is - its place (0.10.17) and the page open in it - for the next open
+            CloseDetail();   // its page goes now (FM's requests); the next open shows it again (ShowShownTabPage)
             CloseFilterPanel();
             _closeAfterOpen = false;
             ReleaseRowKeys();
@@ -188,6 +188,7 @@ namespace FM27CAPA
             ForgetTeam();   // the manager's team is per save
             ForgetMyClub();   // and so is his club (club ids are the save's)
             ForgetPlace(); _markIdx = -1; _markMode = -1; _detailK = -1;   // the place and the mark were the old save's people (0.10.17)
+            ForgetTabPeople();   // 0.10.20: in every tab (their filters stay, as they always have)
             _clubChecked.Clear(); _clubChecks = _clubMismatches = _clubMismatchLogs = 0;   // the club check again for the new save
             _selfTested = false;
             _selfTestAt = -1;
@@ -204,7 +205,8 @@ namespace FM27CAPA
         static string _logQuery;
         static Label _ageNote;
 
-        static void Open()
+        /// showTabPage false: from FM's NFHUB button (HubJump), which picks the tab before any page is shown.
+        static void Open(bool showTabPage = true)
         {
             _closeAfterOpen = false;   // a stale "close after opening a profile" must not close this open
             var main = Ui.MainRoot();
@@ -247,6 +249,7 @@ namespace FM27CAPA
                     _tree.Add(BuildTopBar());     // mode, name, FILTERS, count, paging, close
                     _tree.Add(BuildChipsRow());   // the active filters, each removable
                 }
+                _tree.Add(BuildTabRow());   // 0.10.20: NFHub's own tabs, right above the column titles (and above a detail page)
                 var content = new VisualElement { name = "nfhub-content" };
                 Ui.Row(content, center: false);
                 content.style.flexGrow = new StyleFloat(1f);
@@ -271,13 +274,14 @@ namespace FM27CAPA
             _panelsAtOpen.Clear();
             foreach (var p in VisiblePanels(main)) _panelsAtOpen.Add(p);
             _openedAt = Time.realtimeSinceStartup;
-            _placeOnOpen = true;   // 0.10.17: back on the page of the row opened last (a trip to FM's profile kept your place)
+            PlaceFromTab(ShownTab);   // 0.10.17: back on the page of the row opened last (a trip to FM's profile kept your place); per tab (0.10.20)
             MemReader.RefreshIndexIfOlderThan(300);
             MemReader.RereadIfNewMonth(GameDate.Today);   // 0.10.14: new youth players join in a new in-game month
             MemReader.RefreshListedIfOlderThan(60);   // transfer / loan listings move on while the save plays
             Log.W($"NFHub opened ({MemReader.All?.Length ?? 0} players indexed, memory {MemReader.State}, " +
                   $"in-game date {(GameDate.Today.HasValue ? GameDate.Today.Value.ToString("yyyy-MM-dd") : "unknown")}, references {(Game.CanMakeReferences ? "on" : "off")})");
             Requery();
+            ShowShownTabPage(showTabPage);   // 0.10.20: the page open in the tab when NFHub closed
         }
 
         static volatile bool _typing;
@@ -1296,6 +1300,7 @@ namespace FM27CAPA
             if (!(_count is null)) _count.text = all == null ? "" : $"{ResultCount:N0} match";
             if (!(_panelCount is null)) _panelCount.text = all == null ? "" : $"{ResultCount:N0} match";
             if (DetailOpen) UpdateStepper();   // 0.10.17: the results changed under an open detail (every re-query ends here)
+            PaintTabs();   // 0.10.20: the shown tab's name follows its filters / open page
         }
 
         // ------------------------------------------------------------ building blocks
