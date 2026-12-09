@@ -368,7 +368,7 @@ namespace FM27CAPA
         // ------------------------------------------------------------ NFHub's own numbers (0.9.9, RoleModel)
 
         static bool _calcDone, _roleModelOk;
-        static int _roleModelGen = -1, _calcLogs, _chkLogs, _chkN, _chkExact, _chkNear;
+        static int _roleModelGen = -1, _calcLogs, _chkLogs;
         static readonly Dictionary<(bool ip, int bit), string> _fmRoleNames = new();   // FM's own names, learned from its rows
 
         /// The tables match this FM: checked once per memory session against FM's own stored best fits.
@@ -401,7 +401,11 @@ namespace FM27CAPA
                 s.Dirty = true;
             }
             if (_calcLogs++ < 10)
-                Log.W($"NFHub role model: {_detail.Name} {MemReader.PosNames[_rolePos]} ({text}): in {string.Join(" ", rates[0].Select(x => x.Number))}, out {string.Join(" ", rates[1].Select(x => x.Number))}");
+            {
+                bool scores = _ownNoClub && _ownRef <= 0;   // no reference learned yet: the numbers mean nothing
+                string Side(List<RoleModel.Rating> r) => string.Join(" ", r.Select(x => scores ? x.Score : x.Number));
+                Log.W($"NFHub role model: {_detail.Name} {MemReader.PosNames[_rolePos]} ({text}): {(scores ? "scores " : "")}in {Side(rates[0])}, out {Side(rates[1])}{(ShowOwnNumbers ? "" : " (checking only: not shown yet)")}");
+            }
         }
 
         /// The player's roles at a position, in and out of possession, against the manager's team (which must be known);
@@ -409,10 +413,14 @@ namespace FM27CAPA
         static List<RoleModel.Rating>[] RateBoth(PlayerInfo p, int pos, out string text, out string why)
         {
             text = "";
-            var save = MemReader.ReadRoleSave(Game.TeamIdOf(_teamTv), p.Ptr, out why);
+            int team = Game.TeamIdOf(_teamTv);
+            var save = MemReader.ReadRoleSave(team, p.Ptr, out why);
             if (save == null) return null;
+            NoteOwnTeam(team, save);
+            // no club: the reference FM's own numbers were found to fit (30000 until then: shown nowhere, see ShowOwnNumbers)
+            if (save.NoClub) save.Reference = _ownRef > 0 ? _ownRef : 30000;
             var form = MemReader.ReadForm(p.Ptr, p.Uid);
-            text = $"{save.Text}; form {(form == null ? "not readable" : "read")}";
+            text = $"{save.Text}{(save.NoClub && _ownRef > 0 ? $", learned reference {_ownRef}" : "")}; form {(form == null ? "not readable" : "read")}";
             var pl = new RoleModel.Player(p.Rec) { Form = form, Age = save.AgeOf(p.Rec.DobDay, p.Rec.DobYear) };
             return new[] { RoleModel.Rate(pl, save, pos, true), RoleModel.Rate(pl, save, pos, false) };
         }
@@ -423,9 +431,8 @@ namespace FM27CAPA
         /// FM rated this side itself: compare (the permanent check of the model) and learn FM's role names.
         static void CompareRoles(RoleSide s)
         {
-            int n = 0, exact = 0, near = 0;
-            var fm = new List<string>();
-            var mine = new List<string>();
+            var pairs = new List<(RoleRow row, RoleModel.Rating c)>();
+            bool added = false;
             foreach (var row in s.Rows)
             {
                 if (row.Bit < 0) continue;
@@ -433,17 +440,158 @@ namespace FM27CAPA
                 if (row.Half < 0 || row.Youth) continue;
                 int i = s.Calc.FindIndex(x => x.Bit == row.Bit);
                 if (i < 0) continue;
-                int c = s.Calc[i].Number;
-                n++;
-                if (c >= row.Min && c <= row.Max) exact++;
-                if (c >= row.Min - 1 && c <= row.Max + 1) near++;
-                fm.Add(row.Min == row.Max ? Num(row.Max) : $"{Num(row.Min)}-{Num(row.Max)}");
-                mine.Add(c.ToString());
+                var c = s.Calc[i];
+                pairs.Add((row, c));
+                if (_ownSamples.Count < OwnMaxSamples && _ownSeen.Add((_detail.Index, _rolePos, s.Ip, row.Bit)))
+                {
+                    _ownSamples.Add(new OwnSample { Player = _detail.Index, Score = c.Score, Number = c.Number, Min = row.Min, Max = row.Max });
+                    added = true;
+                }
             }
-            if (n == 0) return;
-            _chkN += n; _chkExact += exact; _chkNear += near;
+            if (pairs.Count == 0) return;
+            if (added) EvaluateOwn();
+            int n = 0, exact = 0, near = 0;
+            var fm = new List<string>();
+            var mine = new List<string>();
+            foreach (var (row, c) in pairs)
+            {
+                int num = OwnNumber(c);
+                n++;
+                if (num >= row.Min && num <= row.Max) exact++;
+                if (num >= row.Min - 1 && num <= row.Max + 1) near++;
+                fm.Add(row.Min == row.Max ? Num(row.Max) : $"{Num(row.Min)}-{Num(row.Max)}");
+                mine.Add(num.ToString());
+            }
             if (_chkLogs++ < 60)
-                Log.W($"NFHub role check: {_detail.Name} {MemReader.PosNames[_rolePos]} {(s.Ip ? "in" : "out of")} possession: {exact} of {n} exact, {near} within 1 (FM {string.Join(" ", fm)} / NFHub {string.Join(" ", mine)}); so far {_chkExact} of {_chkN} exact, {_chkNear} within 1");
+                Log.W($"NFHub role check: {_detail.Name} {MemReader.PosNames[_rolePos]} {(s.Ip ? "in" : "out of")} possession: {exact} of {n} exact, {near} within 1 (FM {string.Join(" ", fm)} / NFHub {string.Join(" ", mine)}{(_ownNoClub ? $" at reference {_ownFitRef}" : "")}); so far {_ownExact} of {_ownSamples.Count} exact, {_ownNear} within 1, {_ownPlayers} players");
+        }
+
+        // ------------------------------------------------------------ 0.10.19: NFHub's numbers checked against FM's own
+        // On the FM build the formula was worked out on, at a club, NFHub's numbers show as before. On another build, or
+        // for a team that is no club's first team (national team: FM's reference for it isn't known), they show only once
+        // enough of FM's own numbers agree: 30 rows from 3 players, 95% exact, 99% within 1. For a national team the
+        // reference is the one FM's own numbers fit best. The check keeps running: numbers that stop agreeing are hidden.
+
+        struct OwnSample { public int Player, Score, Number; public double Min, Max; }
+        static readonly List<OwnSample> _ownSamples = new();
+        static readonly HashSet<(int player, int pos, bool ip, int bit)> _ownSeen = new();
+        static int _ownTeam = int.MinValue;          // the manager's team the samples belong to
+        static bool _ownNoClub, _ownKnown;           // that team's last Save: no club's first team / the worked-out FM build
+        static bool _ownOk, _ownFailed;              // enough samples agree / enough samples and they don't
+        static int _ownRef, _ownFitRef;              // no club: the accepted reference (0: none) / the best fit so far
+        static int _ownExact, _ownNear, _ownPlayers, _ownLogs;
+        /// Bumps whenever what NFHub may show changes (FM profile's role panel redraws: HubProfile).
+        internal static int OwnVersion;
+        const int OwnRows = 30, OwnPlayers = 3, OwnMaxSamples = 400;
+
+        /// NFHub's own numbers may be shown for the manager's team.
+        static bool ShowOwnNumbers => _ownOk || (!_ownNoClub && (_ownKnown || (!_ownFailed && RememberedBuild())));
+
+        /// A Save was read for this team (RateBoth): a new team starts its check from nothing.
+        static void NoteOwnTeam(int team, RoleModel.Save save)
+        {
+            if (team != _ownTeam) { ResetOwnCheck(); _ownTeam = team; }
+            _ownNoClub = save.NoClub;
+            _ownKnown = save.Known;
+        }
+
+        /// Another save (Hub.ResetSession) or another team: nothing checked yet.
+        static void ResetOwnCheck()
+        {
+            _ownSamples.Clear();
+            _ownSeen.Clear();
+            _ownTeam = int.MinValue;
+            _ownNoClub = _ownKnown = _ownOk = _ownFailed = false;
+            _ownRef = _ownFitRef = 0;
+            _ownExact = _ownNear = _ownPlayers = 0;
+            OwnVersion++;
+        }
+
+        /// NFHub's number for a row it is compared on: for a team with no club at the best-fitting reference so far.
+        static int OwnNumber(RoleModel.Rating c) => _ownNoClub ? RoleModel.Number(c.Score, _ownFitRef > 0 ? _ownFitRef : 30000) : c.Number;
+
+        static void EvaluateOwn()
+        {
+            int n = _ownSamples.Count;
+            if (n == 0) return;
+            _ownPlayers = _ownSamples.Select(x => x.Player).Distinct().Count();
+            if (_ownNoClub) _ownFitRef = FitReference(out _ownExact, out _ownNear);
+            else Tally(0, out _ownExact, out _ownNear);
+            bool enough = n >= OwnRows && _ownPlayers >= OwnPlayers;
+            bool ok = enough && _ownExact >= 0.95 * n && _ownNear >= 0.99 * n;
+            bool failed = enough && !ok;
+            int r = ok && _ownNoClub ? _ownFitRef : 0;
+            if (ok == _ownOk && failed == _ownFailed && r == _ownRef) return;
+            _ownOk = ok; _ownFailed = failed; _ownRef = r;
+            OwnVersion++;
+            if (!_ownNoClub) RememberBuild(ok, failed);
+            if (_ownLogs++ < 20)
+                Log.W($"NFHub role model: {(ok ? "ACCEPTED" : "NOT accepted")} {(_ownNoClub ? $"for team {_ownTeam} (no club's first team) with reference {_ownFitRef}" : "for the club")} on this FM build (image {MemReader.PluginImage()}{(_ownKnown ? ", the worked-out one" : "")}): {_ownExact} of {n} exact, {_ownNear} within 1, {_ownPlayers} players -> NFHub's own numbers {(ShowOwnNumbers ? "shown" : "hidden")}");
+            _calcDone = false;   // RolesTick works the numbers out again (with the accepted reference)
+            foreach (var s in _roleSides) s.Dirty = true;
+        }
+
+        /// No club: the reference FM's own numbers fit best (most exact, then most within 1), the middle of the best run.
+        static int FitReference(out int exact, out int near)
+        {
+            int bestE = -1, bestN = -1, lo = 1000, hi = 1000;
+            for (int r = 1000; r <= 35000; r += 20)
+            {
+                Tally(r, out int e, out int nn);
+                if (e > bestE || (e == bestE && nn > bestN)) { bestE = e; bestN = nn; lo = hi = r; }
+                else if (e == bestE && nn == bestN && hi == r - 20) hi = r;
+            }
+            int fE = -1, fN = -1, flo = lo, fhi = lo;
+            for (int r = Math.Max(1000, lo - 19); r <= Math.Min(35000, hi + 19); r++)
+            {
+                Tally(r, out int e, out int nn);
+                if (e > fE || (e == fE && nn > fN)) { fE = e; fN = nn; flo = fhi = r; }
+                else if (e == fE && nn == fN && fhi == r - 1) fhi = r;
+            }
+            exact = fE; near = fN;
+            return (flo + fhi) / 2;
+        }
+
+        /// How many samples agree with FM at a reference (0: NFHub's numbers as worked out, a club's own reference).
+        static void Tally(int reference, out int exact, out int near)
+        {
+            exact = near = 0;
+            foreach (var x in _ownSamples)
+            {
+                int c = reference > 0 ? RoleModel.Number(x.Score, reference) : x.Number;
+                if (c >= x.Min && c <= x.Max) exact++;
+                if (c >= x.Min - 1 && c <= x.Max + 1) near++;
+            }
+        }
+
+        /// A club on another FM build: remembered as agreeing (shown from the start next time) or forgotten again.
+        static bool RememberedBuild()
+        {
+            try { uint img = MemReader.PluginImage(); return img != 0 && Plugin.RoleModelAcceptedBuild.Value == img.ToString(CultureInfo.InvariantCulture); }
+            catch { return false; }
+        }
+
+        static void RememberBuild(bool ok, bool failed)
+        {
+            try
+            {
+                if (_ownKnown) return;
+                uint img = MemReader.PluginImage();
+                if (img == 0) return;
+                string v = img.ToString(CultureInfo.InvariantCulture), cur = Plugin.RoleModelAcceptedBuild.Value ?? "";
+                if (ok && cur != v) { Plugin.RoleModelAcceptedBuild.Value = v; Log.W($"NFHub role model: build {v} remembered as agreeing with FM (config RoleModelAcceptedBuild)"); }
+                else if (failed && cur == v) { Plugin.RoleModelAcceptedBuild.Value = ""; Log.W($"NFHub role model: build {v} forgotten - its numbers no longer agree with FM's"); }
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub role model build", e); }
+        }
+
+        /// The line under the roles heading while NFHub has numbers it may not show yet.
+        static string OwnWaitText()
+        {
+            if (_ownFailed) return _ownNoClub ? $"NFHub's own numbers are hidden: no reference fits FM's own numbers for your team well enough ({_ownExact} of {_ownSamples.Count} exact)"
+                : $"NFHub's own numbers are hidden: they don't agree with FM's on this FM build ({_ownExact} of {_ownSamples.Count} exact)";
+            string what = _ownNoClub ? "it has learned what FM measures your national team against" : "they agree with FM's on this FM build";
+            return $"NFHub's own numbers show once {what}: {Math.Min(_ownSamples.Count, OwnRows)} of {OwnRows} of FM's numbers from {Math.Min(_ownPlayers, OwnPlayers)} of {OwnPlayers} players so far - open a few players FM rates";
         }
 
         // ------------------------------------------------------------ drawing
@@ -458,7 +606,7 @@ namespace FM27CAPA
             _dRolesNote = Th.Text("FM's number (20 = 5 stars), compared with your team: most players are 11-13  ·  click a position on the pitch", 11f, Dim);
             Ui.Margin(_dRolesNote, 0f, 2f, 0f, 0f);
             _dRoles.Add(_dRolesNote);
-            _dCalcNote = Th.Text("blue: worked out by NFHub with FM's formula (FM rates only players you know about 71%)", 11f, ComputedHub);
+            _dCalcNote = Th.Text(CalcNoteText, 11f, ComputedHub);
             _dCalcNote.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             _dRoles.Add(_dCalcNote);
             var cols = new VisualElement();
@@ -498,8 +646,8 @@ namespace FM27CAPA
             if (s.List is null) return;
             s.Note = SideNote(s);   // first: RolesTick draws again while the note differs
             s.List.Clear();
-            // FM has no rating for him: NFHub's own numbers (blue)
-            if (s.Calc.Count > 0 && (s.Arrived || _rolesTimedOut) && !s.Rows.Any(r => r.Half >= 0))
+            // FM has no rating for him: NFHub's own numbers (blue), once they may be shown (0.10.19)
+            if (s.Calc.Count > 0 && ShowOwnNumbers && (s.Arrived || _rolesTimedOut) && !s.Rows.Any(r => r.Half >= 0))
             {
                 foreach (var c in s.Calc)
                     s.List.Add(RoleLine(c.Number - 10, c.Number - 10, ComputedHub, c.Number.ToString(), ComputedHub, 34f, RoleName(s.Ip, c)));
@@ -539,11 +687,16 @@ namespace FM27CAPA
             return line;
         }
 
-        /// The line under the heading: where the blue numbers come from, while there are any.
+        const string CalcNoteText = "blue: worked out by NFHub with FM's formula (FM rates only players you know about 71%)";
+
+        /// The line under the heading: where the blue numbers come from, while there are any; while NFHub has numbers it
+        /// may not show yet (0.10.19), how far the check against FM's own has got.
         static void ShowCalcNote()
         {
-            bool calc = _roleSides.Any(s => s.Calc.Count > 0 && (s.Arrived || _rolesTimedOut) && !s.Rows.Any(r => r.Half >= 0));
-            _dCalcNote.style.display = new StyleEnum<DisplayStyle>(calc ? DisplayStyle.Flex : DisplayStyle.None);
+            bool need = _roleSides.Any(s => s.Calc.Count > 0 && (s.Arrived || _rolesTimedOut) && !s.Rows.Any(r => r.Half >= 0));
+            string text = !need ? null : ShowOwnNumbers ? CalcNoteText : OwnWaitText();
+            if (text != null && _dCalcNote.text != text) _dCalcNote.text = text;
+            _dCalcNote.style.display = new StyleEnum<DisplayStyle>(need ? DisplayStyle.Flex : DisplayStyle.None);
         }
 
         /// FM's own number: 20 = 5 stars, 11 = half a star, 1-10 = the youth scale.

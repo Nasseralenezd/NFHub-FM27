@@ -69,7 +69,7 @@ namespace FM27CAPA
 
             int pos = SelectedPosition(main);
             if (pos < 0) pos = BestPosition(info.Rec);
-            string key = $"{info.Index}/{pos}/{_ppIp}/{MemReader.IndexVersion}/{Game.TeamIdOf(_teamTv)}";
+            string key = $"{info.Index}/{pos}/{_ppIp}/{MemReader.IndexVersion}/{Game.TeamIdOf(_teamTv)}/{OwnVersion}";   // OwnVersion: the check against FM's own numbers changed (0.10.19)
             bool attached = Ui.Attached(_pp) && Ui.Same(_pp.parent, main);
             if (attached && key == _ppKey)
             {
@@ -91,6 +91,7 @@ namespace FM27CAPA
             _ppKey = key;
             _pp.Clear();
             if (rates == null || (rates[0].Count == 0 && rates[1].Count == 0)) { HideProfileRoles(); return; }
+            if (!ShowOwnNumbers) { HideProfileRoles(); if (_ppLogs++ < 10) Log.W($"profile roles: FM shows none for {info.Name} - NFHub's own numbers not shown yet ({OwnWaitText()})"); return; }   // 0.10.19
             _pp.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
             FillProfileRoles(rates);
             if (_ppLogs++ < 10)

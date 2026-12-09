@@ -42,6 +42,8 @@ namespace FM27CAPA
             public float FormBase = 7.0f;   // the average rating form is measured against
             public string Text = "";        // for capa.log
             public int Judge = 20;          // FM's judge of ability (1-20); 20 = sees the truth (what NFHub uses)
+            public bool Known;              // 0.10.19: the FM build the formula was worked out on (else: checked against FM's own first)
+            public bool NoClub;             // 0.10.19: the team is no club's first team (national team): Reference is learned (HubRoles)
         }
 
         public struct Rating { public int Bit, Score, Number; public string Name; }

@@ -17,16 +17,42 @@ namespace FM27CAPA
             set { _pluginBase = value; }
         }
 
-        const uint PluginImage = 407478272;   // SizeOfImage of the build this was worked out on (25 Nov 2026)
+        const uint WorkedOutImage = 407478272;   // SizeOfImage of the build this was worked out on (25 Nov 2026)
+        static uint _image, _stamp;
+        static bool _imageLogged;
 
-        /// FM is the build the formula and the addresses here belong to. Another build could have moved a field by a
-        /// few bytes, and a neighbouring number would look plausible: then NFHub shows no numbers of its own.
-        static bool KnownBuild()
+        /// game_plugin.dll's SizeOfImage (0 while unreadable); its TimeDateStamp in PluginStamp. Read once.
+        public static uint PluginImage()
         {
+            if (_image != 0) return _image;
             var b = new byte[4];
             long gp = PluginBase;
-            return gp != 0 && Read(gp + 0x3C, b, 4) && Read(gp + BitConverter.ToInt32(b, 0) + 0x50, b, 4)
-                && BitConverter.ToUInt32(b, 0) == PluginImage;
+            if (gp == 0 || !Read(gp + 0x3C, b, 4)) return 0;
+            long nt = gp + BitConverter.ToInt32(b, 0);
+            if (!Read(nt + 0x50, b, 4)) return 0;
+            uint img = BitConverter.ToUInt32(b, 0);
+            if (Read(nt + 8, b, 4)) _stamp = BitConverter.ToUInt32(b, 0);
+            _image = img;
+            return img;
+        }
+        public static uint PluginStamp => _stamp;
+
+        /// FM is the build the formula and the addresses in game_plugin.dll belong to. On another build (0.10.19) those
+        /// addresses are never read: the date comes from FM's top bar, and NFHub's numbers are shown only once they
+        /// agree with FM's own (HubRoles), because a moved field would give a plausible but wrong number.
+        public static bool RoleBuildKnown
+        {
+            get
+            {
+                uint img = PluginImage();
+                bool known = img == WorkedOutImage;
+                if (!known && img != 0 && !_imageLogged)
+                {
+                    _imageLogged = true;
+                    Log.W($"NFHub role model: game_plugin.dll image {img} (0x{img:X}, stamp 0x{_stamp:X}) isn't the build the formula was worked out on ({WorkedOutImage}): FM's date comes from its top bar, and NFHub's numbers are checked against FM's own before any is shown");
+                }
+                return known;
+            }
         }
 
         /// What role numbers are measured against for the manager's team (a first team's id) and a player (his person
@@ -34,12 +60,21 @@ namespace FM27CAPA
         /// [[club+0x100]+0xC4] (FM refreshes it about every ten days). 65 clubs have a second value for players of the
         /// club's own nation, int32 at [[club+0x108]+0x1C8] (0x1137630; Al-Jazira 8171 instead of 27261, Man City
         /// none). League level = int16 at [league+0x188] / 10.
+        /// 0.10.19: a team that is no club's first team (a national team) gets a Save without a reference (NoClub): the
+        /// scores are worked out, and HubRoles learns the reference from FM's own numbers before any is shown.
         public static RoleModel.Save ReadRoleSave(int teamId, long person, out string why)
         {
             why = null;
-            if (!KnownBuild()) { why = "another FM build: the formula isn't checked on it"; return null; }
+            if (teamId < 0) { why = "the manager has no team"; return null; }
+            bool known = RoleBuildKnown;
             var club = Clubs?.FirstOrDefault(c => c.FirstTeam != 0 && c.FirstTeamId == teamId);
-            if (club == null) { why = $"team {teamId} isn't a club's first team"; return null; }
+            if (club == null)
+            {
+                var n = new RoleModel.Save { Reference = 0, Level = 0, Known = known, NoClub = true };
+                if (!ReadFormBase(n, known, out string nform)) { why = nform; return null; }
+                n.Text = $"team {teamId} (no club's first team: a national team?): reference learned from FM's own numbers, {nform}";
+                return n;
+            }
             var b = new byte[0x58];
             if (!Read(club.FirstTeam, b, b.Length) || BitConverter.ToInt32(b, 8) != teamId || b[0x28] != 0)
             {
@@ -60,8 +95,8 @@ namespace FM27CAPA
                 level = Math.Max(1, BitConverter.ToInt16(v, 0) / 10);
                 if (level > 30) { why = $"league level {level}"; return null; }
             }
-            var s = new RoleModel.Save { Reference = RoleModel.Reference(value), Level = level };
-            if (!ReadFormBase(s, out string form)) { why = form; return null; }
+            var s = new RoleModel.Save { Reference = RoleModel.Reference(value), Level = level, Known = known };
+            if (!ReadFormBase(s, known, out string form)) { why = form; return null; }
             s.Text = $"{club.Short}: club value {value}{(home ? " (home nation)" : "")}, reference {s.Reference}, league level {level}, {form}";
             return s;
         }
@@ -90,8 +125,20 @@ namespace FM27CAPA
 
         /// FM's date, and the rating form is measured against: 7.0 in the first 101 days of FM's season if the game's
         /// average rating is below 6.8, else that average + 0.2 (0x3146EF0).
-        static bool ReadFormBase(RoleModel.Save s, out string how)
+        /// known false (another FM build, 0.10.19): nothing is read from game_plugin.dll - the date is FM's top-bar date
+        /// and form is measured against 7.0 (what the formula gives with its own fallback average of 6.8).
+        static bool ReadFormBase(RoleModel.Save s, bool known, out string how)
         {
+            if (!known)
+            {
+                var t = GameDate.Today;
+                if (t == null || !GameDate.FromFm) { how = "waiting for FM's top-bar date (another FM build: the date isn't read from memory)"; return false; }
+                s.Day = t.Value.DayOfYear;
+                s.Year = t.Value.Year;
+                s.FormBase = 7.0f;
+                how = "another FM build: date from FM's top bar, form against 7.000";
+                return true;
+            }
             how = "FM's date or average rating isn't readable";
             long gp = PluginBase;
             byte[] b = new byte[0x18], today = new byte[4], start = new byte[4];

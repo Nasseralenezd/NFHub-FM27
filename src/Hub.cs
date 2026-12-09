@@ -183,6 +183,7 @@ namespace FM27CAPA
             ResetBoard();   // who sits on a board is per save
             ResetValues();  // and FM's values
             ResetLabelCheck();
+            ResetOwnCheck();   // NFHub's role numbers are checked against FM's own again (0.10.19)
             ForgetTeam();   // the manager's team is per save
             ForgetMyClub();   // and so is his club (club ids are the save's)
             ForgetPlace(); _markIdx = -1; _markMode = -1; _detailK = -1;   // the place and the mark were the old save's people (0.10.17)
