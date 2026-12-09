@@ -1427,25 +1427,26 @@ namespace FM27CAPA
             return null;
         }
 
-        static bool _enterSeen;   // Enter went down last frame while a box was being typed in
+        static int _enterWait;   // frames since Enter went down while a box was being typed in (0: none)
 
         /// Every frame NFHub is open, before Esc is looked at. A box that gets the focus is emptied, so what
         /// you type replaces the number. Nothing counts while you type. The box is read when the edit ends:
         /// Enter (Unity ends the edit itself after every key of that frame; the Enter key seen by the runner is
-        /// a backup used one frame late, after that frame's keys reached the box), leaving the box (another
-        /// box, the filter screen closing), or any NFHub button (FlushNumBox, before its action).
+        /// a backup used two frames late: a key the runner sees in frame E can reach UI Toolkit only in frame
+        /// E+1's dispatch, after the runner of E+1), leaving the box (another box, the filter screen closing),
+        /// or any NFHub button (FlushNumBox, before its action).
         /// A whole number is used (clamped); empty or anything else leaves the number as it was.
         static void NumBoxTick(bool enterPressed)
         {
-            bool enterLast = _enterSeen;
-            _enterSeen = false;
+            int enterWait = _enterWait;
+            _enterWait = 0;
             var f = FocusedNumBox(out bool onBox);
             bool changed = !ReferenceEquals(f, _numFocused);
             if (changed)
             {
                 var left = _numFocused;
                 _numFocused = f;
-                if (left != null) CommitNumBox(left);   // left by a click or Tab: the frame's keys are all in
+                if (left != null) CommitNumBox(left, true);   // left by a click or Tab: the frame's keys are all in
                 if (f != null)
                 {
                     f.Editing = false;
@@ -1462,8 +1463,8 @@ namespace FM27CAPA
             if (!onBox)
             {
                 f.Editing = true;
-                if (enterLast && !changed) { CommitNumBox(f); LeaveNumBox(f); return; }   // backup: Unity didn't end it
-                _enterSeen = enterPressed;
+                if (enterWait >= 2 && !changed) { CommitNumBox(f); LeaveNumBox(f); return; }   // backup: Unity didn't end it
+                _enterWait = enterPressed ? 1 : enterWait > 0 && !changed ? enterWait + 1 : 0;
                 return;
             }
             if (!f.Editing) return;   // on the field itself before any typing was seen: not an ended edit
@@ -1480,18 +1481,27 @@ namespace FM27CAPA
             var nb = _numFocused;
             if (nb == null) return;
             _numFocused = null;   // the next frame sees the focus on the button: nothing more to do
-            CommitNumBox(nb);
+            CommitNumBox(nb, true);
         }
+
+        /// The last number a box got because it was LEFT (a click elsewhere, a button), and when. A quick
+        /// "140+" button clicked right after typing 140 must not read it as already on and switch it off:
+        /// leaving the box puts 140 in use just before the button's own action runs.
+        static (int value, float at) _leftCommit = (int.MinValue, -10f);
+
+        internal static bool JustTyped(int value) =>
+            _leftCommit.value == value && Time.realtimeSinceStartup - _leftCommit.at < 0.8f;
 
         /// Use the number typed into the box (clamped), or keep the old one for an empty box or letters,
         /// then show the number in use.
-        static void CommitNumBox(NumBox nb)
+        static void CommitNumBox(NumBox nb, bool byLeaving = false)
         {
             try
             {
                 string t = (nb.Box.value ?? "").Trim();
                 int before = nb.Get();
                 if (int.TryParse(t, NumberStyles.None, CultureInfo.InvariantCulture, out int n)) nb.Apply(n);
+                if (byLeaving && nb.Get() != before) _leftCommit = (nb.Get(), Time.realtimeSinceStartup);
                 nb.Box.value = nb.Get().ToString();
                 if (t.Length > 0 && t != before.ToString() && !_typedLogged)
                 {
@@ -1609,7 +1619,9 @@ namespace FM27CAPA
                 {
                     try
                     {
-                        if (getMin() == v) setMin(min);
+                        // a lit button switches off - unless it is lit only because the box was just left with
+                        // the same number typed in (0.10.18): then the click means "this one", it stays on
+                        if (getMin() == v && !JustTyped(v)) setMin(min);
                         else
                         {
                             setMin(v);

@@ -292,7 +292,8 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   from its inner text element to the field. NFHub sees that with the LEAF focus
   (`focusController.GetLeafFocusedElement()`; `focusedElement` is retargeted to the outermost composite
   root, so it names the TextField even while typing) in `FocusedNumBox(out onBox)`, counted only after
-  typing focus was seen (`Editing`). Backup: the runner's Enter key, used one frame late (`_enterSeen`),
+  typing focus was seen (`Editing`). Backup: the runner's Enter key, used two frames late (`_enterWait`; a key
+  the runner sees in frame E can reach UI Toolkit only in frame E+1's dispatch, after the runner of E+1),
   when that frame's keys have reached the box - reading it in the same frame lost a digit typed with it,
   since the runner's Update runs before UI Toolkit's key dispatch; **Esc** - NFHub drops the
   edit (`CancelNumBoxEdit`; `NumBoxTick` runs before the Esc branch, so it acts on this frame's focus);
@@ -313,7 +314,7 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   only if the pause took, gives the button a fresh Clickable (`ResetRepeatButtons`, logged); the old
   Clickable without its button would throw in Unity's scheduler every frame if its repeater still ran.
   Under CA and PA, quick minimums **100+ … 180+**
-  (`QuickMins`): set the minimum (the maximum goes to the top if it was lower), the lit one is the current
+  (`QuickMins`): set the minimum (the maximum goes to the top if it was lower), the lit one is the current (0.10.18: a button clicked within 0.8 s of leaving a box that just got the same number - `JustTyped` - stays on instead of switching off)
   minimum, clicking it again clears it.
 - **Personality** (0.9.22, players and CLUB): FILTERS → Basics → PERSONALITY, label chips in three groups
   (Driven · professional: Model Citizen, Model Professional, Professional, Perfectionist, Resolute, Driven,
