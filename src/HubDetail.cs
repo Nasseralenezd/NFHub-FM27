@@ -396,12 +396,24 @@ namespace FM27CAPA
         // player's currency setting).
         const string ContractEndPath = "FullContract.EndDateDescription", WagePath = "FullContract.Wage.DisplayValue";
         /// FM's listings ("Listed" / "Not set"): the transfer listing (TransferStatusDetails, 0.9.22) and the loan
-        /// listing (LoanStatusDetails), kept apart by FM like the two flags in memory.
+        /// listing (LoanStatusDetails), kept apart by FM like the two flags in memory. The loan status can also be
+        /// "Unavailable" (not available for loan, set by FM for key players: no listing; Bobb, Berge, Helland, Ajer on 9 Dec).
         const string TransferStatusPath = "TransferStatusDetails.TransferStatusDescription.Text";
         const string LoanStatusPath = "LoanStatusDetails.TransferStatusDescription.Text";
 
         static readonly HashSet<int>[] _listChecked = { new HashSet<int>(), new HashSet<int>() };   // 0 transfer, 1 loan
         static readonly int[] _listChecks = new int[2], _listAgree = new int[2], _listLogs = new int[2];
+        static readonly HashSet<string> _listUnknown = new();   // "kind|text" of status texts NFHub doesn't know, logged once
+
+        /// FM's status text: listed (true), not listed (false), or a text NFHub doesn't know (null: another language or a
+        /// status not seen yet - not counted). 0.10.19: "Unavailable" was counted as listed.
+        static bool? ListedText(string t)
+        {
+            if (t.Length == 0) return null;
+            if (t.StartsWith("Not", StringComparison.OrdinalIgnoreCase) || t.StartsWith("Un", StringComparison.OrdinalIgnoreCase)) return false;   // Not set, Not for Sale, Unavailable
+            if (t.IndexOf("listed", StringComparison.OrdinalIgnoreCase) >= 0) return true;   // Listed, Transfer Listed, Listed for Loan
+            return null;
+        }
 
         /// FM's transfer (kind 0) or loan (kind 1) listing for the open player against the contract flags read from
         /// memory (PlayerInfo.Listed): logged once per player, with a tally. Inside FM's callback: logging only, no exceptions.
@@ -414,7 +426,15 @@ namespace FM27CAPA
                 if (p == null || t.Length == 0 || !_listChecked[kind].Add(p.Index)) return;
                 byte bit = kind == 0 ? PlayerInfo.ListedTransfer : PlayerInfo.ListedLoan;
                 string what = kind == 0 ? "transfer" : "loan";
-                bool fm = !t.Equals("Not set", StringComparison.OrdinalIgnoreCase), mem = (p.Listed & bit) != 0;
+                bool mem = (p.Listed & bit) != 0;
+                bool? fmL = ListedText(t);
+                if (fmL == null)
+                {
+                    if (_listUnknown.Add(kind + "|" + t))
+                        Log.W($"NFHub {what}-list check: {p.Name}: FM '{t}' - a status text NFHub doesn't know, not counted (memory {(mem ? "listed" : "not listed")})");
+                    return;
+                }
+                bool fm = fmL.Value;
                 _listChecks[kind]++;
                 if (fm == mem) _listAgree[kind]++;
                 else if (_listLogs[kind]++ < 20) Log.W($"NFHub {what}-list check: {p.Name}: FM '{t}', memory {(mem ? "listed" : "not listed")}");
@@ -545,7 +565,8 @@ namespace FM27CAPA
         static bool _dPersFm, _dMediaFm;             // the cell shows FM's own label (not NFHub's)
         static string _dPersFmText, _dMediaFmText;   // FM's own labels for the open player (null: FM doesn't know them)
         static readonly HashSet<string> _labelChecked = new();
-        static int _labelChecks, _labelAgree, _labelLogs, _regenLogs;
+        static int _labelChecks, _labelAgree, _labelLogs, _regenLogs, _mediaSampleLogs;
+        static readonly int[] _labelChecksBy = new int[2], _labelAgreeBy = new int[2];   // 0 personality, 1 media handling (0.10.19)
 
         /// When a player detail is left: compare FM's labels with NFHub's (by then FM's "Regenerated", the age and the
         /// name check are as final as they get). Main thread, outside FM's callbacks.
@@ -619,10 +640,14 @@ namespace FM27CAPA
             for (int k = 0; k < _loanRaw.Length; k++) { _loanRaw[k] = _loanLogs[k] = _loanCount[k] = 0; _loanNow[k] = default; }
             _loanP = null;
             for (int k = 0; k < 2; k++) { _listChecked[k].Clear(); _listChecks[k] = _listAgree[k] = _listLogs[k] = 0; }
+            _listUnknown.Clear();
             _listLabelChecked.Clear();
             _listLabelChecks = _listLabelAgree = _listLabelLogs = 0;
             _labelChecked.Clear();
-            _labelChecks = _labelAgree = _labelLogs = 0;
+            _labelChecks = _labelAgree = _labelLogs = _mediaSampleLogs = 0;
+            for (int k = 0; k < 2; k++) _labelChecksBy[k] = _labelAgreeBy[k] = 0;
+            _listMediaChecked.Clear();
+            _listMediaChecks = _listMediaAgree = _listMediaLogs = _listMediaSamples = 0;
             _dPersFmText = _dMediaFmText = null;
         }
 
@@ -648,17 +673,20 @@ namespace FM27CAPA
             var p = _detail;
             if (p == null || string.IsNullOrEmpty(mine) || !_labelChecked.Add(path + "|" + p.Index)) return;
             bool same = Personality.SameLabel(fm, mine);
-            _labelChecks++;
-            if (same) _labelAgree++;
-            if (!same && _labelLogs < 40)
+            int k = path == MediaPath ? 1 : 0;   // 0.10.19: personality and media handling counted apart
+            _labelChecks++; _labelChecksBy[k]++;
+            if (same) { _labelAgree++; _labelAgreeBy[k]++; }
+            // mismatches, and (0.10.19) the first media-handling agreements: the media rules have one known miss and
+            // no logged values for their hits, so both are needed to tune them
+            if ((!same && _labelLogs < 40) || (same && k == 1 && _mediaSampleLogs < 40))
             {
-                _labelLogs++;
+                if (same) _mediaSampleLogs++; else _labelLogs++;
                 var age = GameDate.AgeOf(p.Rec);
-                Log.W($"NFHub {path.ToLowerInvariant()} check: {p.Name}: FM '{fm}', NFHub '{mine}' " +
+                Log.W($"NFHub {path.ToLowerInvariant()} {(same ? "sample" : "check")}: {p.Name}: FM '{fm}'{(same ? " = NFHub" : $", NFHub '{mine}'")} " +
                       $"({Personality.Describe(_dPers, PersDet(p), PersLead(p))}, age {(age.HasValue ? age.Value.ToString() : "?")}, newgen {_dNewgen})");
             }
             if (_labelChecks % 10 == 0 || _labelChecks <= 3)
-                Log.W($"NFHub label check: {_labelAgree} of {_labelChecks} FM labels agree with NFHub's");
+                Log.W($"NFHub label check: {_labelAgree} of {_labelChecks} FM labels agree with NFHub's (personality {_labelAgreeBy[0]}/{_labelChecksBy[0]}, media handling {_labelAgreeBy[1]}/{_labelChecksBy[1]})");
         }
 
         /// FM's name for the reference must be this player (the same check as the reference

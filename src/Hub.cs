@@ -1020,8 +1020,41 @@ namespace FM27CAPA
             // against the PERSONALITY filter's rules on the stored values - logging only, for the first 400 players
             if (_listLabelChecks < 400 && p.Pers != 0 && !_listLabelChecked.Contains(p.Index))
                 Req("Personality", s => NoteListLabel(p, s));
+            // media handling check (0.10.19): the same for FM's media style against NFHub's guess (Personality.Media),
+            // whose rules have one known miss - logging only, for the first 400 players, to tune them
+            if (_listMediaChecks < 400 && p.Pers != 0 && !_listMediaChecked.Contains(p.Index))
+                Req("MediaHandling", s => NoteListMedia(p, s));
 
             if (selfTest) StartSelfTest(tv, p.Name, p.Last, p.Search);
+        }
+
+        static readonly HashSet<int> _listMediaChecked = new();
+        static int _listMediaChecks, _listMediaAgree, _listMediaLogs, _listMediaSamples;
+
+        /// FM's media handling style for a listed player against NFHub's guess: mismatches and the first 40 agreements
+        /// logged with the values, plus a tally. Inside FM's callback: logging only, no exceptions.
+        static void NoteListMedia(PlayerInfo p, string raw)
+        {
+            try
+            {
+                string fm = Clean(raw).Trim();
+                if (fm.Length == 0 || fm.Equals("Scouting Required", StringComparison.OrdinalIgnoreCase) || _listMediaChecks >= 400) return;
+                var v = new byte[8];
+                if (!p.PersInto(v) || !_listMediaChecked.Add(p.Index)) return;
+                string mine = Personality.Media(v);
+                if (string.IsNullOrEmpty(mine)) return;
+                var r = p.Rec;
+                int det = MemReader.Display(r.Attrs[MemReader.AttrIndex["Determination"]]), lead = MemReader.Display(r.Attrs[MemReader.AttrIndex["Leadership"]]);
+                var age = GameDate.AgeOf(r);
+                bool same = Personality.SameLabel(fm, mine);
+                _listMediaChecks++;
+                if (same) _listMediaAgree++;
+                if ((!same && _listMediaLogs++ < 60) || (same && _listMediaSamples++ < 40))
+                    Log.W($"NFHub mediahandling {(same ? "sample" : "check")} (list): {p.Name}: FM '{fm}'{(same ? " = NFHub" : $", NFHub '{mine}'")} ({Personality.Describe(v, det, lead)}, age {(age.HasValue ? age.Value.ToString() : "?")})");
+                if (_listMediaChecks <= 3 || _listMediaChecks % 20 == 0)
+                    Log.W($"NFHub mediahandling check (list): {_listMediaAgree} of {_listMediaChecks} FM styles agree with NFHub's");
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub mediahandling check (list)", e); }
         }
 
         static readonly HashSet<int> _listLabelChecked = new();
