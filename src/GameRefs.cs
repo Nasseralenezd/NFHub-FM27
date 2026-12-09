@@ -621,6 +621,11 @@ namespace FM27CAPA
         static string _uiRaw;
         // the latest exact date of this save: FM's date doesn't go back within a save, so it is a floor for estimates
         static DateTime? _lastExact;
+
+        /// _lastExact, unless the ages FM showed since put today before it (an older save of the same game reloaded
+        /// without a new FM session): then there is no floor.
+        static DateTime? Floor => _lastExact.HasValue && _obs.Count > 0 && _obs.Min(o => o.hi) < _lastExact.Value ? null : _lastExact;
+
         // day/month order of FM's dates: learned from an unambiguous top-bar date or FM's weekday, kept in the config
         // (DateOrder) for the next start; _orderNow: learned in this launch (a kept one may be from another FM language)
         static bool? _dayFirst;
@@ -638,7 +643,7 @@ namespace FM27CAPA
 
         /// FM's exact date, else an estimate: the top-bar date read as well as it can be, else the later of the last exact
         /// date of this save and the earliest date the ages FM showed allow (both are lower bounds).
-        public static DateTime? Today => _uiDate ?? _guess ?? Later(_lastExact, _today);
+        public static DateTime? Today => _uiDate ?? _guess ?? Later(Floor, _today);
 
         static DateTime? Later(DateTime? a, DateTime? b) => !a.HasValue ? b : !b.HasValue ? a : a.Value >= b.Value ? a : b;
 
@@ -878,7 +883,7 @@ namespace FM27CAPA
                 else if (!wide)
                 {
                     // both readings are valid dates here (c holds two)
-                    var floor = _lastExact;
+                    var floor = Floor;
                     var s = (_obs.Count == 0 ? c : inW).Where(x => !floor.HasValue || x >= floor.Value).ToList();
                     DateTime? ordered = !_dayFirst.HasValue ? null : _dayFirst.Value ? new DateTime(y, b, a) : new DateTime(y, a, b);
                     if (ordered.HasValue && s.Contains(ordered.Value))
