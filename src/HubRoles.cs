@@ -172,7 +172,7 @@ namespace FM27CAPA
             try
             {
                 TeamTick(now, _detail);
-                if (_teamStep == 3 && !_calcDone) { _calcDone = true; ComputeRoles(); }
+                if (_teamStep == 3 && (!_calcDone || _calcFromFm != GameDate.FromFm)) { _calcDone = true; _calcFromFm = GameDate.FromFm; ComputeRoles(); }   // FromFm: another build waits for FM's date
                 if (_teamStep == 3 && !_roleSides[0].Asked) AskRoles();
                 foreach (var s in _roleSides)
                 {
@@ -367,7 +367,7 @@ namespace FM27CAPA
 
         // ------------------------------------------------------------ NFHub's own numbers (0.9.9, RoleModel)
 
-        static bool _calcDone, _roleModelOk;
+        static bool _calcDone, _roleModelOk, _calcFromFm;
         static int _roleModelGen = -1, _calcLogs, _chkLogs;
         static readonly Dictionary<(bool ip, int bit), string> _fmRoleNames = new();   // FM's own names, learned from its rows
 
@@ -484,7 +484,7 @@ namespace FM27CAPA
         static int _ownRef, _ownFitRef;              // no club: the accepted reference (0: none) / the best fit so far
         static int _ownLo, _ownHi;                   // no club: the run of references that fit best
         static bool _ownPinned;                      // no club: that run is narrow (FM's numbers pin the reference down)
-        static int _ownExact, _ownNear, _ownPlayers, _ownLogs;
+        static int _ownExact, _ownNear, _ownPlayers, _ownLogs, _buildLogs;
         /// Bumps whenever what NFHub may show changes (FM profile's role panel redraws: HubProfile).
         internal static int OwnVersion;
         const int OwnRows = 30, OwnPlayers = 3, OwnMaxSamples = 400;
@@ -619,8 +619,8 @@ namespace FM27CAPA
                 uint img = MemReader.PluginImage();
                 if (img == 0) return;
                 string v = img.ToString(CultureInfo.InvariantCulture), cur = Plugin.RoleModelAcceptedBuild.Value ?? "";
-                if (ok && cur != v) { Plugin.RoleModelAcceptedBuild.Value = v; Log.W($"NFHub role model: build {v} remembered as agreeing with FM (config RoleModelAcceptedBuild)"); }
-                else if (failed && cur == v) { Plugin.RoleModelAcceptedBuild.Value = ""; Log.W($"NFHub role model: build {v} forgotten - its numbers no longer agree with FM's"); }
+                if (ok && cur != v) { Plugin.RoleModelAcceptedBuild.Value = v; if (_buildLogs++ < 10) Log.W($"NFHub role model: build {v} remembered as agreeing with FM (config RoleModelAcceptedBuild)"); }
+                else if (failed && cur == v) { Plugin.RoleModelAcceptedBuild.Value = ""; if (_buildLogs++ < 10) Log.W($"NFHub role model: build {v} forgotten - its numbers no longer agree with FM's"); }
             }
             catch (Exception e) { Log.ErrOnce("NFHub role model build", e); }
         }

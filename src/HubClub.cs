@@ -53,6 +53,7 @@ namespace FM27CAPA
         {
             _myClub = _myTeamId = -1;
             _myClubWhy = null;
+            _noJob = false;
             _holder = null;
             _clubRetries = 0;
             _clubRetryAt = 0f;
@@ -77,6 +78,7 @@ namespace FM27CAPA
         }
 
         static bool _paintedNationJob;   // what PaintModes last drew (NATION or CLUB)
+        static bool _noJob;              // known: the manager has no club or nation NFHub knows (CLUB lists nobody)
 
         /// The mode button, the tree and the filter sections follow CLUB / NATION (main thread, from Tick).
         static void RepaintJob()
@@ -125,11 +127,13 @@ namespace FM27CAPA
                         Log.W("NFHub club: the manager has no team now");
                     }
                     why = "You don't manage a team right now";
+                    _noJob = true;
                 }
                 else
                 {
                     if (id != _myTeamId)
                     {
+                        _noJob = false;   // a new team: its job is found again
                         _myTeamId = id;
                         var c = MemReader.Clubs?.FirstOrDefault(x => x.FirstTeamId == id);
                         int before = _myClub;
@@ -155,7 +159,7 @@ namespace FM27CAPA
                     if (_clubRetryAt <= 0f) _clubRetryAt = now + 3f;
                     else if (now >= _clubRetryAt) { _clubRetryAt = 0f; _clubRetries++; ForgetTeam(); }
                 }
-                else if (_myClub < 0 && _myNation < 0) why = "NFHub couldn't find the club you manage (no job?)";
+                else if (_myClub < 0 && _myNation < 0) { why = "NFHub couldn't find the club you manage (no job?)"; if (_myTeamId < 0) _noJob = true; }   // a known team may still have a nation coming
             }
             if (why != _myClubWhy) { _myClubWhy = why; UpdateStatus(); }
         }
@@ -224,7 +228,8 @@ namespace FM27CAPA
             // done for good: FM said it is no nation, a nation was found, or every answer came and none matched; an
             // incomplete answer (FM slow after a load) is asked again on the next open (Open resets step 9)
             _natStep = notNat || n != null || allIn ? 3 : 9;
-            if (n == null) return;
+            if (n == null) { if (_natStep == 3) _noJob = true; return; }   // no nation for good: an empty list
+            _noJob = false;
             _myNation = n.Id;
             string t = Clean(_natTeamName ?? "");
             _myNationTeam = t.Length > 0 ? t : n.Name;
