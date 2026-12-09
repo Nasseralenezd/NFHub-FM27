@@ -394,12 +394,33 @@ namespace FM27CAPA
 
         // ------------------------------------------------------------ the big filter screen
 
-        static void ToggleFilterPanel() { if (_panelOpen) CloseFilterPanel(); else OpenFilterPanel(); }
+        static void ToggleFilterPanel() { if (_panelOpen) DoneFilterPanel(); else OpenFilterPanel(); }
+
+        static bool _panelOverPage;    // 0.10.20 check: the screen was opened over a player / staff page (it stays open under it)
+        static string _panelSig;       // the mode, MEN / WOMEN / ALL and filters when it opened (PanelSig)
+
+        static string PanelSig() => ModeOf + "|" + Gender + "|" + FilterSig(F);
+
+        /// The user closes the filter screen (Done, FILTERS, Esc). Opened over a page: nothing changed - the page again;
+        /// something changed - the new list (the page goes, as a FILTERS click always closed it before 0.10.20). Every
+        /// other close (a tab switch, NFHub's Close, FM's NFHUB button) is CloseFilterPanel: the page stays.
+        static void DoneFilterPanel()
+        {
+            bool back = _panelOverPage && DetailOpen && PanelSig() == _panelSig;
+            CloseFilterPanel();
+            if (!DetailOpen) return;
+            if (back) { Log.W("NFHub filters closed, nothing changed: back to the page"); return; }
+            CloseDetail();
+            UpdateStatus();
+            Log.W("NFHub filters closed with a change: the new list (the page closed)");
+        }
 
         static void OpenFilterPanel()
         {
             if (_filterPanel is null) return;
-            CloseDetail();
+            // 0.10.20 check: the page stays, under the screen (a tab with a page kept losing it to FILTERS). Already open
+            // (the "+N more" chip): the state it opened with stays the one Done compares with
+            if (!_panelOpen) { _panelOverPage = DetailOpen; _panelSig = PanelSig(); }
             RefreshTree();
             _panelOpen = true;
             Th.SheetPaint(_body, false);   // Skin: the screen is desk with its own sheets; the tabs above it on the desk too
@@ -409,7 +430,7 @@ namespace FM27CAPA
             ApplyFilterSearch();
             UpdateStatus();
             try { _filterSearch?.Focus(); } catch { }
-            Log.W("NFHub filters opened");
+            Log.W("NFHub filters opened" + (_panelOverPage ? $" (over the page of {_detail?.Name ?? _sdetail?.Name})" : ""));
         }
 
         static void CloseFilterPanel()
@@ -476,7 +497,7 @@ namespace FM27CAPA
             Ui.Margin(_panelCount, 0f, 0f, 14f, 0f);
             right.Add(_panelCount);
             right.Add(Btn("Reset all", ClearAllFilters, -1f, 13f));
-            var done = Btn("Done", CloseFilterPanel, 90f, 14f);
+            var done = Btn("Done", DoneFilterPanel, 90f, 14f);
             Ui.Box(done, Th.Hex("#F5C542", 0.25f), 4f, Th.Hex("#F5C542", 0.85f), 1f);
             done.style.color = new StyleColor(Gold);
             Th.PrimaryButton(done);

@@ -31,6 +31,7 @@ namespace FM27CAPA
             public int Gender = -1;                              // -1: the config's (HubGender)
             public string Find = "";                             // the filter screen's FIND text
             public bool Panel;                                   // the filter screen was open
+            public string PanelOpenSig;                          // _panelSig when it opened: Done compares with it after a switch too
             // the place (RememberPlace's _closed*), at the page size it was saved with
             public int PlaceMode = -1, PlacePage, PlaceIdx = -1, PlaceSize;
             public float PlaceScroll;
@@ -42,6 +43,7 @@ namespace FM27CAPA
             public bool DetailStaff;
             public string DetailName;
             public string Title = "Players", ListTitle = "Players";   // its name in the row (saved with it: it reads the live filters)
+            public int Used;                                     // when it was last left (_tabUse): FM's NFHUB button prefers the latest
 
             /// Another save: its people are the old save's (the filters stay, as they always have).
             public void ForgetPeople()
@@ -57,6 +59,7 @@ namespace FM27CAPA
         static int _tabAt;          // the shown tab
         static bool _tabPageHeld;   // the shown tab's saved page isn't on screen yet (an open from FM's NFHUB button picks the tab first)
         static int _tabLogs;
+        static int _tabUse;         // counts tab leaves (ViewTab.Used)
 
         static readonly VisualElement[] _tabCell = new VisualElement[MaxTabs];
         static readonly Button[] _tabName = new Button[MaxTabs], _tabX = new Button[MaxTabs];
@@ -281,16 +284,24 @@ namespace FM27CAPA
             LoadTab(_tabs[k], why);
         }
 
-        /// A fresh tab (default filters and sorts, MEN / WOMEN / ALL as set last) in front. False: all 8 are in use.
+        /// A fresh tab (default filters and sorts, MEN: NewTabGender) in front. False: all 8 are in use.
         static bool NewTab(int mode, string why)
         {
             if (_tabs.Count >= MaxTabs) return false;
             SaveShownTab();
-            var t = new ViewTab { Mode = mode, Gender = ParseGender(Plugin.HubGender?.Value) };
+            var t = new ViewTab { Mode = mode, Gender = NewTabGender() };
             _tabs.Add(t);
             _tabAt = _tabs.Count - 1;
             LoadTab(t, $"{why} (tab {_tabAt + 1} of {_tabs.Count})");
             return true;
+        }
+
+        /// A new tab's MEN / WOMEN / ALL: MEN, a plain list (the user: a new tab didn't copy the last click made in another
+        /// tab); WOMEN in a save whose players are all women. The first tab of a game start still takes the config's.
+        static int NewTabGender()
+        {
+            var all = MemReader.All;
+            return all != null && all.Any() && !all.Any(p => !p.Female) ? 2 : 1;
         }
 
         /// The shown tab, as it is now, into its snapshot. From a switch and from Close (before its CloseDetail).
@@ -314,6 +325,7 @@ namespace FM27CAPA
                 t.Gender = Gender;
                 t.Find = _filterSearch?.value ?? "";
                 t.Panel = _panelOpen;
+                t.PanelOpenSig = _panelOpen ? _panelSig : null;
                 if (DetailOpen || !_tabPageHeld)
                 {
                     var p = _detail;
@@ -338,6 +350,7 @@ namespace FM27CAPA
                 t.MarkStaff = _markStaff;
                 t.ListTitle = ListTitle();
                 t.Title = PageTitle() ?? t.ListTitle;
+                t.Used = ++_tabUse;
                 _tabPageHeld = false;
             }
             catch (Exception e) { Log.ErrOnce("NFHub save tab", e); }
@@ -381,12 +394,20 @@ namespace FM27CAPA
             RefreshTree();
             RefreshAll();   // name box, steppers, modes, presets, column widths, MEN / WOMEN / ALL, sort headers, tabs
             ApplyFilterSearch();
-            TabLog($"{why}: '{t.Title}' ({(t.Mode == 1 ? "staff" : t.Mode == 2 ? "club" : "players")}, page {t.PlacePage + 1}" +
+            // the list's name (RefreshAll just worked it out; the button takes the person's name once ShowTabPage opens his
+            // page) and the page the list opens on (PlaceFromTab: converted when ROWS changed while the tab was hidden)
+            TabLog($"{why}: list '{t.ListTitle}' ({(t.Mode == 1 ? "staff" : t.Mode == 2 ? "club" : "players")}, page {_closedPage + 1}" +
                    (t.DetailIdx >= 0 ? $", page of {t.DetailName} open" : "") + ")");
             _logQuery = "view tab " + (_tabAt + 1);
             Requery();   // page 0, then PlaceOnOpen: the tab's page and scroll, or the marked person's row
             ShowTabPage(t);
-            if (t.Panel && !DetailOpen) OpenFilterPanel();
+            if (t.Panel)   // 0.10.20 check: over the tab's page too (FILTERS no longer closes it)
+            {
+                OpenFilterPanel();
+                // the filters as they were when the user opened it, not now: a change made before the switch still
+                // closes the page on Done
+                if (t.PanelOpenSig != null) _panelSig = t.PanelOpenSig;
+            }
             UpdateStatus();   // the stepper's "12 / 240", the tab names
         }
 
@@ -461,33 +482,43 @@ namespace FM27CAPA
             _tabsPaintedCount = -1;
         }
 
-        /// FM's NFHUB button (HubJump, NFHub just opened): a tab already on this person comes to the front (true: done).
-        /// Otherwise he gets a new tab, unless the shown tab has nothing to lose (no page, no filter) or all 8 are in use:
-        /// then the shown tab takes him, as before tabs.
+        /// FM's NFHUB button (HubJump, NFHub just opened): a tab already on this person comes to the front (true: done) -
+        /// the shown tab if it is one of them, else the one left last (not simply the leftmost). Otherwise he gets a new
+        /// tab, unless the shown tab has nothing to lose (a PLAYERS list for a player, a STAFF list for a staff member, with
+        /// no page and no filter: never a CLUB / NATION list, which would turn into another mode) or all 8 are in use: then
+        /// the shown tab takes him, as before tabs.
         static bool JumpTab(int idx, bool staff)
         {
             var shown = ShownTab;
             if (idx >= 0)
             {
-                for (int k = 0; k < _tabs.Count; k++)
+                int k = -1;
+                bool onShown = DetailOpen ? (staff ? _sdetail?.Index == idx : _detail?.Index == idx)
+                                          : _tabPageHeld && shown.DetailIdx == idx && shown.DetailStaff == staff;
+                if (onShown) k = _tabAt;
+                else
+                    for (int i = 0; i < _tabs.Count; i++)
+                        if (i != _tabAt && _tabs[i].DetailIdx == idx && _tabs[i].DetailStaff == staff && (k < 0 || _tabs[i].Used > _tabs[k].Used)) k = i;
+                if (k >= 0)
                 {
-                    bool on;
-                    if (k != _tabAt) on = _tabs[k].DetailIdx == idx && _tabs[k].DetailStaff == staff;
-                    else if (DetailOpen) on = staff ? _sdetail?.Index == idx : _detail?.Index == idx;
-                    else on = _tabPageHeld && shown.DetailIdx == idx && shown.DetailStaff == staff;
-                    if (!on) continue;
                     if (k == _tabAt)
                     {
                         if (!DetailOpen) { _tabPageHeld = false; ShowTabPage(shown); }
                         TabLog($"FM's NFHUB button: tab {k + 1} shows him already");
                     }
-                    else SwitchTab(k, $"FM's NFHUB button: tab {k + 1} of {_tabs.Count} shows him already");
+                    else
+                    {
+                        // the button means his page: not the filter screen it may have left open over it (HubJump closes
+                        // the shown tab's the same way)
+                        _tabs[k].Panel = false;
+                        SwitchTab(k, $"FM's NFHUB button: tab {k + 1} of {_tabs.Count} shows him already");
+                    }
                     PaintTabs();
                     return DetailOpen;   // (not found again: shown on this tab by the caller)
                 }
             }
             bool held = _tabPageHeld && shown.DetailIdx >= 0;
-            bool plain = !DetailOpen && !held && ActiveFilters().Count == 0;
+            bool plain = !DetailOpen && !held && ActiveFilters().Count == 0 && ModeOf == (staff ? 1 : 0);
             if (!plain && NewTab(staff ? 1 : 0, "FM's NFHUB button")) return false;
             if (held) { _tabPageHeld = false; shown.DetailIdx = -1; }   // all 8 in use: the shown tab's saved page goes
             return false;

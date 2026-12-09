@@ -923,7 +923,8 @@ namespace FM27CAPA
                 }
                 var before = _today;
                 _today = _obs.Max(o => o.lo);
-                if (before == null) Log.W($"in-game date estimated: {_today:yyyy-MM-dd} or later");
+                // only while it is the date in use: next to FM's exact top-bar date the line read like a second date (0.10.20 check)
+                if (before == null && !_uiDate.HasValue) Log.W($"in-game date estimated: {_today:yyyy-MM-dd} or later");
             }
             catch { }
         }

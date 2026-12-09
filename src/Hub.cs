@@ -396,7 +396,7 @@ namespace FM27CAPA
                 if (escPressed)
                 {
                     if (CancelNumBoxEdit()) { }   // 0.10.18: Esc in a number box drops the edit
-                    else if (FilterPanelOpen) CloseFilterPanel();   // Esc closes the filter screen first
+                    else if (FilterPanelOpen) DoneFilterPanel();   // Esc closes the filter screen first (over a page: back to it)
                     else if (DetailOpen) CloseDetail();       // then the player detail (back to the results)
                     else { Close("Esc"); return; }
                 }

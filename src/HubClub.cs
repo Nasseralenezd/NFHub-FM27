@@ -94,10 +94,16 @@ namespace FM27CAPA
         {
             // the CLUB / NATION look follows the job also when it changed outside Tick (another save: ResetSession)
             if (NationJob != _paintedNationJob) RepaintJob();
-            if (!_clubMode)
+            // 0.10.20 check: the job is also looked for outside CLUB, until it is known (once per save; again on an open after
+            // FM didn't answer), so a national-team manager's button reads NATION before its first click. The list shown
+            // then isn't touched (_dirty / _logQuery only in CLUB): only the button, the tree and the status follow.
+            bool jobKnown = _myClub >= 0 || _myNation >= 0 || _noJob || _natStep == 9 || (_teamStep == 9 && _clubRetries >= 5);
+            if (!_clubMode && jobKnown)
             {
-                // left CLUB before FM answered (no detail asking): let the lookup finish or time out, so its requests are released
-                if (_teamKeys.Count > 0 && _detail == null && _holder != null) TeamTick(now, _holder);
+                // left CLUB before FM answered (no detail asking): let the lookup finish or time out, so its requests are released;
+                // answered: released now, also under a player page (the job lookup of 0.10.20 check finishes there too)
+                if (_teamKeys.Count > 0 && (_teamStep == 3 || _teamStep == 9)) ReleaseTeamKeys();
+                else if (_teamKeys.Count > 0 && _detail == null && _holder != null) TeamTick(now, _holder);
                 if (_natKeys.Count > 0) StopNationAsk();
                 return;
             }
@@ -123,7 +129,7 @@ namespace FM27CAPA
                         _myClub = _myTeamId = -1;
                         ForgetNation();
                         if (hadNation) RepaintJob();
-                        _dirty = true;
+                        if (_clubMode) _dirty = true;   // (outside CLUB the list shown isn't his club's)
                         Log.W("NFHub club: the manager has no team now");
                     }
                     why = "You don't manage a team right now";
@@ -143,7 +149,7 @@ namespace FM27CAPA
                         bool hadNation = _myNation >= 0;
                         ForgetNation();   // another team: its nation is asked again
                         if (hadNation) RepaintJob();
-                        if (_myClub != before || hadNation) _dirty = true;   // page 1 of the new club
+                        if (_clubMode && (_myClub != before || hadNation)) _dirty = true;   // page 1 of the new club
                     }
                     // 0.10.19: every tick, not only when the team changes. A re-ask (reopen, the 3 s retry, a player
                     // detail) cleared `why` while it asked, and the same team id then left "Finding the club…" for good.
@@ -234,8 +240,7 @@ namespace FM27CAPA
             string t = Clean(_natTeamName ?? "");
             _myNationTeam = t.Length > 0 ? t : n.Name;
             _natKeptLogged = true;
-            _logQuery = "nation list";
-            _dirty = true;
+            if (_clubMode) { _logQuery = "nation list"; _dirty = true; }   // found outside CLUB (0.10.20 check): the button only
             RepaintJob();
         }
 
