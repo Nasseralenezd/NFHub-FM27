@@ -62,6 +62,7 @@ namespace FM27CAPA
         public long FirstTeam;    // its first team's object and id (RoleModel: what role numbers are measured against)
         public int FirstTeamId = -1;
         public bool Female;       // most of its players are women (a women's club: Barcelona Femení is a club of its own)
+        public int Parent = -1;   // ClubInfo.Id of the club this one is the reserve / B team of (Castilla: Real Madrid), -1 none
     }
 
     /// A league (0.9.6, verified 2 Dec 2026 on the test save, read-only): a team object (P-0x158 of a player, or
@@ -220,6 +221,60 @@ namespace FM27CAPA
             }
             pc.Clubs[c] = club;
             return club;
+        }
+
+        /// Reserve / B teams (0.10.17, verified 9 Dec 2026 on the test save, read-only): a club object holds at +0x30 a
+        /// begin/end vector of its reserve clubs' first teams (Real Madrid: Castilla, Real Madrid C; Villarreal:
+        /// Villarreal B, C; Stuttgart: Stuttgart II; Seattle: Tacoma; Man City: none; at most 2 seen). FM keeps such a
+        /// side as a club of its own, so a player there has it as his club and the parent as his contract club - its
+        /// own player, not a loan. 2,932 of the 9,114 players away from their contract club play for its reserve club;
+        /// players loaned to ANOTHER club's B team (Bochum -> Stuttgart II, Man City -> Girona B) aren't in that list.
+        /// Sets ClubInfo.Parent on the clubById objects; returns the log note. Background thread.
+        static string ReadReserveTeams(PlaceCaches pc, Dictionary<int, ClubInfo> clubById, long clubVt, List<PlayerInfo> players)
+        {
+            const int MaxReserves = 8;
+            int clubs = 0, odd = 0;
+            var ex = new List<string>();
+            var vb = new byte[16];
+            var items = new byte[8 * MaxReserves];
+            foreach (var (cp, parent) in pc.Clubs.ToList())   // (a copy: ClubAt below adds clubs nobody plays for)
+            {
+                if (parent == null || parent.Vt != clubVt || !Read(cp + 0x30, vb, vb.Length)) continue;
+                long b = BitConverter.ToInt64(vb, 0), e = BitConverter.ToInt64(vb, 8);
+                if (b == 0 && e == 0) continue;   // no reserve clubs
+                if (b < 0x10000000 || (b & 7) != 0 || e <= b || (e - b) % 8 != 0 || (e - b) / 8 > MaxReserves) { if (e != b) odd++; continue; }
+                int n = (int)((e - b) / 8);
+                if (!Read(b, items, n * 8)) continue;
+                for (int k = 0; k < n; k++)
+                {
+                    long team = BitConverter.ToInt64(items, k * 8);
+                    if (team < 0x10000000 || (team & 7) != 0) { odd++; continue; }
+                    var rc = ClubAt(ReadI64(team + 0x30), pc);
+                    if (rc == null || rc.Vt != clubVt || rc.Id == parent.Id) { odd++; continue; }
+                    if (!clubById.TryGetValue(rc.Id, out var known) || known.Parent >= 0) continue;   // nobody plays there / already set
+                    known.Parent = parent.Id;
+                    clubs++;
+                    if (ex.Count < 6) ex.Add($"{known.Short} <- {parent.Short}");
+                }
+            }
+            int Root(int id)
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    if (id < 0 || !clubById.TryGetValue(id, out var c) || c.Parent < 0) break;
+                    id = c.Parent;
+                }
+                return id;
+            }
+            int away = 0, reserve = 0;
+            foreach (var p in players)
+            {
+                if (p.Club < 0 || p.ContractClub < 0 || p.Club == p.ContractClub) continue;
+                away++;
+                if (Root(p.Club) == Root(p.ContractClub)) reserve++;
+            }
+            return $"mem: reserve teams - {clubs} clubs are another club's reserve / B team ({string.Join(", ", ex)}{(clubs > ex.Count ? "..." : "")})" +
+                   $"{(odd > 0 ? $", {odd} odd list entries skipped" : "")}; of {away} players away from their contract club {away - reserve} are on loan, {reserve} play for its reserve team";
         }
 
         /// The league object at l (cached per pointer), or null when it doesn't look like one.
@@ -443,6 +498,19 @@ namespace FM27CAPA
         {
             var s = CurrentSnap();
             return id >= 0 && s?.ClubById != null && s.ClubById.TryGetValue(id, out var c) ? c : null;
+        }
+
+        /// The club a reserve / B team belongs to (Castilla -> Real Madrid; ClubInfo.Parent), else the club itself.
+        public static int ClubRoot(int id)
+        {
+            var s = CurrentSnap();
+            if (s?.ClubById == null) return id;
+            for (int i = 0; i < 4; i++)
+            {
+                if (id < 0 || !s.ClubById.TryGetValue(id, out var c) || c.Parent < 0) break;
+                id = c.Parent;
+            }
+            return id;
         }
 
         static void DropIndex()
@@ -716,6 +784,7 @@ namespace FM27CAPA
                         c.Players++;
                     }
                     foreach (var (pl, c) in contractClub) if (c.Vt == clubVt) pl.ContractClub = clubById.TryGetValue(c.Id, out var kc) ? kc.Id : c.Id;
+                    string reserveNote = ReadReserveTeams(places, clubById, clubVt, list);
                     foreach (var g in list.Where(x => x.Club >= 0).GroupBy(x => x.Club))
                     {
                         var gc = clubById[g.Key];
@@ -770,6 +839,7 @@ namespace FM27CAPA
                         Leagues = leagueList, LeagueById = leagueById, LatestSeasonStart = latestStart,
                     };
                     if (scale.Length > 0) Q("mem: staff job ratings - 20 = " + scale);
+                    Q(reserveNote);
                     Q($"mem: gender (person +0x19 bit 0x10): {list.Count(x => x.Female):N0} women and {list.Count(x => !x.Female):N0} men players, " +
                       $"{staff.Count(x => x.Female):N0} women and {staff.Count(x => !x.Female):N0} men staff; {clubList.Count(c => c.Female):N0} women's clubs, {leagueList.Count(l => l.Female):N0} women's leagues");
                     Q($"mem: index built - {list.Count} players ({list.Count(x => x.EndYear > 0)} contract end dates, {list.Count(x => x.EndYear < 0)} without one; " +

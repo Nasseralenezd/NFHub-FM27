@@ -250,6 +250,21 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   listed, M listed for loan"; "mem: index built" counts both too). The player detail shows FM's own TRANSFER
   STATUS (TransferStatusDetails.TransferStatusDescription.Text; the Napoli squad answered "Not set" for all 33
   on 5 Dec 2026) and logs "NFHub transfer-list check: N of M agree".
+- **Out on loan** (0.10.17, players and CLUB): toggles under the listing buttons, **Out on loan** / **Hide
+  players out on loan** (chips "Out on loan" / "No players out on loan"). A loanee's CLUB cell reads "Fiorentina
+  (loan from Real Madrid)" and the player detail shows "on loan from Real Madrid" under the club; both only while
+  FM's live club is still the memory one. On loan = the club he plays for (P-0x158 team's club) isn't the
+  contract's club (P+0xA8 → +0x10 team's club) **and** neither is the other's reserve / B team. FM keeps many
+  reserve sides as clubs of their own (Castilla, Real Madrid C, Barça Atlètic, Stuttgart II, Philadelphia II,
+  Tacoma, Club NXT): a club object's vector at +0x30 (begin/end) lists its reserve clubs' first teams (Real
+  Madrid: Castilla, Real Madrid C; Man City: none; at most 2 in the test save), read once per index into
+  ClubInfo.Parent; both clubs are compared by their root (MemReader.ClubRoot). Test save, 9 Dec 2026: 9,114
+  players away from their contract club, 2,932 of them at its own reserve club, about 6,180 real loans. Real
+  loans to another club's B team stay loans (Bochum → Stuttgart II, Man City → Girona B), and Willem II is a
+  club, not a reserve side: no name rules. In CLUB, Out on loan = the club's own players playing for another club family.
+  capa.log "mem: reserve teams - N clubs are another club's reserve / B team …; of N players away from their
+  contract club N are on loan, N play for its reserve team"; the player detail asks FM's IsLoanIn and logs
+  "NFHub loan check: N of M agree with FM" (the first 5 answers raw).
 - **Personality** (0.9.22, players and CLUB): FILTERS → Basics → PERSONALITY, label chips in three groups
   (Driven · professional: Model Citizen, Model Professional, Professional, Perfectionist, Resolute, Driven,
   Determined, Iron Willed, Resilient; Leaders: Born Leader, Charismatic Leader, Leader; Others: the Fairly …
@@ -282,7 +297,8 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     in the base currency, +0x10 = the contract club's team object.
   - For a loanee it is the parent club's contract (Marmoush: Man City until Jun 2029 while on loan
     at Tottenham, which the CLUB column shows): the date that decides when he can leave for free.
-    9,114 players in the test save are on loan.
+    9,114 players in the test save play away from their contract club: 2,932 at its own reserve club
+    (Castilla, Stuttgart II: not loans, see Out on loan), about 6,180 on loan.
   - Matches FM's `FullContract.EndDateDescription` for Haaland, Foden, Messi, Yamal, Nico Paz,
     Ahanor and Ronaldinho. capa.log "NFHub contract check: N of M agree" compares every detail opened
     (FM's date in the user's own format; "N/A" = no end date).

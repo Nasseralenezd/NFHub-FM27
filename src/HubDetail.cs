@@ -289,6 +289,7 @@ namespace FM27CAPA
             });
             Req("Name", s => CheckName(p, s));
             Req("IsPersonFemale", s => NoteGenderCheck(p.Name, p.Index, p.Female, s));   // the memory bit vs FM (0.10.8)
+            Req("IsLoanIn", s => NoteLoanCheck(p, s));   // FM's own loan state vs memory (0.10.17: reserve teams aren't loans)
             var vk = Game.RequestRaw(tv, "TransferValueRange", v => { if (Live()) _dValue.text = ValueText(v); });
             if (vk.m_key != 0) _detailKeys.Add(vk);
             // FM's own routing key for person screens: only Player (0) gets the player screen
@@ -418,6 +419,38 @@ namespace FM27CAPA
             catch (Exception e) { Log.ErrOnce("NFHub listing check", e); }
         }
 
+        static readonly HashSet<int> _loanChecked = new();
+        static int _loanChecks, _loanAgree, _loanLogs, _loanRawLogs;
+
+        /// FM's own IsLoanIn for the open player against OnLoan from memory (0.10.17: a player at his club's own
+        /// reserve team is not on loan): logged once per player, with a tally; the first answers raw, to see what FM
+        /// means by it. Inside FM's callback: logging only, no exceptions.
+        static void NoteLoanCheck(PlayerInfo p, string raw)
+        {
+            try
+            {
+                string t = (raw ?? "").Trim();
+                bool mem = OnLoan(p);
+                if (_loanRawLogs < 5) { _loanRawLogs++; Log.W($"NFHub loan check: {p.Name} FM IsLoanIn '{t}', memory {(mem ? "on loan" : "not on loan")}"); }
+                bool yes = t.Equals("True", StringComparison.OrdinalIgnoreCase) || t == "1";
+                bool no = t.Equals("False", StringComparison.OrdinalIgnoreCase) || t == "0";
+                if ((!yes && !no) || !_loanChecked.Add(p.Index)) return;
+                _loanChecks++;
+                if (mem == yes) _loanAgree++;
+                else if (_loanLogs++ < 30)
+                {
+                    var c = MemReader.ClubById(p.Club);
+                    var cc = MemReader.ClubById(p.ContractClub);
+                    bool reserve = c != null && c.Parent >= 0;
+                    Log.W($"NFHub loan check: {p.Name}: FM IsLoanIn '{t}', memory {(mem ? "on loan" : "not on loan")} " +
+                          $"(plays for {c?.Short ?? "no club"}{(reserve ? ", a reserve team" : "")}; contract with {cc?.Short ?? "no club"})");
+                }
+                if (_loanChecks <= 3 || _loanChecks % 10 == 0)
+                    Log.W($"NFHub loan check: {_loanAgree} of {_loanChecks} agree with FM (last: {p.Name} '{t}')");
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub loan check", e); }
+        }
+
         /// Plain text for a fact, or "" when FM's answer isn't something to show (an object name, "-", "N/A"...).
         /// Height and squad number come as FM numbers (DynamicNumber), e.g. "196".
         static string FactText(string path, string raw)
@@ -516,6 +549,8 @@ namespace FM27CAPA
         {
             _contractChecked.Clear();
             _contractChecks = _contractAgree = _contractLogs = 0;
+            _loanChecked.Clear();
+            _loanChecks = _loanAgree = _loanLogs = 0;
             for (int k = 0; k < 2; k++) { _listChecked[k].Clear(); _listChecks[k] = _listAgree[k] = _listLogs[k] = 0; }
             _listLabelChecked.Clear();
             _listLabelChecks = _listLabelAgree = _listLabelLogs = 0;

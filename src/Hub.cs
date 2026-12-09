@@ -58,9 +58,11 @@ namespace FM27CAPA
         static int ContractKey(System.DateTime d) => d.Year * 400 + d.DayOfYear;
         static System.DateTime? ContractEnd(PlayerInfo p) => p.EndYear > 0 ? new System.DateTime(p.EndYear, 1, 1).AddDays(p.EndDay - 1) : (System.DateTime?)null;
 
-        /// Out on loan (0.10.17): he plays for one club while another holds his contract (memory: Club / ContractClub;
-        /// a B team is its parent club in both, so B-team players are not loans).
-        static bool OnLoan(PlayerInfo p) => p.Club >= 0 && p.ContractClub >= 0 && p.Club != p.ContractClub;
+        /// Out on loan (0.10.17): he plays for one club while another holds his contract (memory: Club / ContractClub).
+        /// A reserve / B team FM keeps as a club of its own (Castilla, Stuttgart II, Tacoma) counts as its parent club:
+        /// a Real Madrid player at Castilla is Real Madrid's own, not a loan (ClubInfo.Parent, MemReader.ClubRoot).
+        static bool OnLoan(PlayerInfo p) =>
+            p.Club >= 0 && p.ContractClub >= 0 && p.Club != p.ContractClub && MemReader.ClubRoot(p.Club) != MemReader.ClubRoot(p.ContractClub);
 
         /// The club that loaned him out, as FM names it in lists ("Man City"); null when he isn't on loan.
         static string LoanFrom(PlayerInfo p)
@@ -527,7 +529,7 @@ namespace FM27CAPA
                     if (F.TransferListed && (p.Listed & PlayerInfo.ListedTransfer) == 0) continue;
                     if (F.Loans != 0)   // 0.10.17; CLUB: only the club's own players out on loan (not those it borrowed)
                     {
-                        bool outLoan = onlyClub >= 0 ? p.ContractClub == onlyClub && p.Club >= 0 && p.Club != onlyClub : OnLoan(p);
+                        bool outLoan = OnLoan(p) && (onlyClub < 0 || p.ContractClub == onlyClub);
                         if (F.Loans == 1 ? !outLoan : outLoan) continue;
                     }
                     if (contractBy > 0 && ContractKey(p) > contractBy) continue;
