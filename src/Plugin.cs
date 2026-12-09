@@ -112,7 +112,7 @@ namespace FM27CAPA
             RoleModelAcceptedBuild = Config.Bind("Diagnostics", "RoleModelAcceptedBuild", "",
                 "Written by NFHub: the FM build (game_plugin.dll size) on which NFHub's own role numbers agreed with FM's, so they show from the start next time. Cleared by NFHub when they stop agreeing. Leave empty to check again.");
             DateOrder = Config.Bind("Diagnostics", "DateOrder", "",
-                "Written by NFHub: how FM writes its top-bar date - DayFirst (24/9/2026) or MonthFirst (9/24/2026), learned from a day after the 12th or from FM's weekday. Lets NFHub read dates like 5/10/2026 at once after the next start. Leave empty to learn again.");
+                "Written by NFHub: how FM writes its top-bar date - DayFirst (24/9/2026) or MonthFirst (9/24/2026), learned from a day after the 12th or from FM's weekday. After the next start NFHub reads dates like 5/10/2026 with it as an estimate (shown with ≈) until FM confirms the order again. Leave empty to learn again.");
 
             try { AddComponent<Runner>(); }
             catch (Exception e) { FM27CAPA.Log.Err("AddComponent", e); }

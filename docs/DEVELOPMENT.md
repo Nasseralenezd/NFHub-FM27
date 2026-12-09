@@ -189,6 +189,13 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   growth up to 28, contract dates and staff job re-asks (`GameDate.Today`). The date is FM's own top-bar date when
   NFHub can read it, shown as it is ("in-game date 22 Aug 2026", since 0.10.5); until then an estimate from players'
   ages and dates of birth, shown with ≈ (~ in Skin). 0.10.4 and before showed ≈ for both.
+  - Day or month first (0.10.19): '9/24/2026' (month first) and '24/9/2026' (day first) are both FM; on days 1-12 of a
+    month ('5/10/2026') the order can't be read off the date. NFHub learns it from a day after the 12th or from FM's
+    weekday next to the date (#WeekDay 'SAT', English only: the one reading on that weekday), and keeps it in the config
+    (Diagnostics.DateOrder). Within a launch a learned order reads such dates exactly. After the next start the kept
+    order gives only an estimate (≈) until FM confirms it again, because FM's language or date format may have changed;
+    players' ages that rule its reading out win. Before this, such a date gave no date at all, and the AGE column showed
+    birth years ("b.1998") until FM had shown a few players. capa.log "in-game date".
 - **The big filter screen** (FILTERS) opens over the list, which keeps updating behind it. Its
   **FIND** box narrows the whole screen as you type: "pace" finds the attribute, "fra" finds
   France, "dc" the centre-back chip, "wonder" the preset. Esc or Done closes it. It has four columns:

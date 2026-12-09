@@ -613,6 +613,9 @@ namespace FM27CAPA
     {
         static readonly List<(DateTime lo, DateTime hi)> _obs = new();
         static DateTime? _today, _uiDate;
+        // an ambiguous top-bar date read with the order kept from an earlier start: an estimate (≈, FromFm false) until
+        // FM confirms the order in this launch - FM's language or date format may have changed since
+        static DateTime? _guess;
         // day/month order of FM's dates: learned from an unambiguous top-bar date or FM's weekday, kept in the config
         // (DateOrder) for the next start; _orderNow: learned in this launch (a kept one may be from another FM language)
         static bool? _dayFirst;
@@ -628,9 +631,10 @@ namespace FM27CAPA
         static readonly string[] MonthNames = { "JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC" };
         static readonly string[] DayNames = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };   // DayOfWeek order
 
-        public static DateTime? Today => _uiDate ?? _today;
+        public static DateTime? Today => _uiDate ?? _guess ?? _today;
 
-        /// Today is FM's own top-bar date (exact). False: the age-based estimate, or not known yet.
+        /// Today is FM's own top-bar date (exact). False: an estimate (ages, or a date read with a kept order), or not
+        /// known yet.
         public static bool FromFm => _uiDate.HasValue;
 
         /// Another save was loaded: its date and players are different.
@@ -639,6 +643,7 @@ namespace FM27CAPA
             _obs.Clear();
             _today = null;
             _uiDate = null;
+            _guess = null;
             _missPolls = 0;
             _ambLogged = _missLogged = false;
         }
@@ -662,21 +667,32 @@ namespace FM27CAPA
                 var own = wide ? null : Ui.Q(scope, "Month", null);
                 var list = UQueryExtensions.Query(scope).ToList();
                 if (!(own is null)) list.Insert(0, own);
-                string seen = null;
+                string seen = null, guessRaw = null;
+                DateTime? guess = null;
                 for (int i = 0; i < list.Count; i++)
                 {
                     string text = TextOf(list[i]);
                     if (string.IsNullOrEmpty(text)) continue;
-                    var d = Parse(text, wide, weekDay, i == 0 && !(own is null), out string raw);
+                    var d = Parse(text, wide, weekDay, i == 0 && !(own is null), out string raw, out bool kept);
                     if (raw == null) continue;
                     seen ??= raw;
                     if (d == null) continue;
+                    // read only with the order kept from an earlier start: an estimate; an exact date further on wins
+                    if (kept) { if (guess == null) { guess = d; guessRaw = raw; } continue; }
                     if (_uiDate != d) Log.W($"in-game date from FM's top bar: {d:yyyy-MM-dd} ('{raw}'{(string.IsNullOrEmpty(weekDay) ? "" : $", {weekDay}")})");
                     _uiDate = d;
+                    _guess = null;
                     _missPolls = 0;
                     return;
                 }
-                if (wide || _uiDate.HasValue) return;
+                if (wide) return;
+                if (_guess != guess)
+                {
+                    if (guess != null && _diagLogs++ < 6)
+                        Log.W($"in-game date ≈ {guess:yyyy-MM-dd} from FM's top bar ('{guessRaw}'{(string.IsNullOrEmpty(weekDay) ? "" : $", {weekDay}")}) read with the day/month order kept from an earlier start - an estimate until FM confirms the order");
+                    _guess = guess;
+                }
+                if (_uiDate.HasValue || guess != null) return;
                 // what FM shows when no date could be read (once per save): tells a new date format or language apart
                 if (seen != null)
                 {
@@ -700,15 +716,17 @@ namespace FM27CAPA
         }
 
         /// One text: a date in it (raw: the date text found, null when there is none; the date null when it can't be
-        /// decided). Month names only in FM's own date element (other top-bar texts may name a month).
-        static DateTime? Parse(string text, bool wide, string weekDay, bool ownElement, out string raw)
+        /// decided; kept: read only with the order kept from an earlier start, an estimate). Month names only in FM's own
+        /// date element (other top-bar texts may name a month).
+        static DateTime? Parse(string text, bool wide, string weekDay, bool ownElement, out string raw, out bool kept)
         {
             raw = null;
+            kept = false;
             var m = DateRx.Match(text);
             if (m.Success)
             {
                 raw = m.Value;
-                return Choose(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value), wide, weekDay);
+                return Choose(int.Parse(m.Groups[1].Value), int.Parse(m.Groups[2].Value), int.Parse(m.Groups[3].Value), wide, weekDay, out kept);
             }
             m = YmdRx.Match(text);
             if (m.Success)
@@ -799,11 +817,13 @@ namespace FM27CAPA
         }
 
         /// "a/b/y": decide day/month order. Unambiguous dates teach the order; ambiguous ones use FM's English weekday,
-        /// then the order learned in this launch, then one kept from an earlier start (only if it agrees with the ages
-        /// FM showed), then the age-based window; otherwise no date (Today falls back to the estimate).
-        /// Text found by the wide fallback scan is only trusted inside the age-based window.
-        static DateTime? Choose(int a, int b, int y, bool wide, string weekDay = null)
+        /// then the order learned in this launch, then the age-based window when it holds one of the two readings; else
+        /// the order kept from an earlier start gives an estimate (kept: true, shown with ≈ - FM's language may have
+        /// changed) unless the ages FM showed rule its reading out; otherwise no date (Today falls back to the estimate
+        /// from ages). Text found by the wide fallback scan is only trusted inside the age-based window.
+        static DateTime? Choose(int a, int b, int y, bool wide, string weekDay, out bool kept)
         {
+            kept = false;
             if (!wide)
             {
                 if (a > 12 && b <= 12) Learn(true, $"'{a}/{b}/{y}'");
@@ -821,12 +841,18 @@ namespace FM27CAPA
             {
                 if (!wide) Learn(pick.Value.Day == a, $"'{a}/{b}/{y}' is a {DayNames[(int)pick.Value.DayOfWeek]}");
             }
-            else if (_dayFirst.HasValue && (_orderNow || _obs.Count == 0 || InWindow(_dayFirst.Value ? new DateTime(y, b, a) : new DateTime(y, a, b))))
+            else if (_dayFirst.HasValue && _orderNow)
                 pick = _dayFirst.Value ? new DateTime(y, b, a) : new DateTime(y, a, b);
             else
             {
                 var inW = c.Where(InWindow).ToList();
                 if (inW.Count == 1) pick = inW[0];
+                else if (_dayFirst.HasValue && !wide)
+                {
+                    // both readings are valid dates here (c holds two)
+                    var ordered = _dayFirst.Value ? new DateTime(y, b, a) : new DateTime(y, a, b);
+                    if (inW.Count == 0 ? _obs.Count == 0 : inW.Contains(ordered)) { pick = ordered; kept = true; }
+                }
             }
             if (pick != null && wide && !InWindow(pick.Value)) return null;
             return pick;
