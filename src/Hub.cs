@@ -1263,7 +1263,6 @@ namespace FM27CAPA
         // 0.10.18: a held − / + keeps stepping (Unity's repeating Clickable: one step on press, then
         // every HoldEveryMs after HoldDelayMs while the pointer stays on the button)
         const long HoldDelayMs = 400, HoldEveryMs = 80;
-        const float HoldGapS = 0.15f;       // a held button steps closer together than this (after the delay)
         const float QuerySettleS = 0.25f;   // the search runs once the number has stopped for this long
         static bool _holdLogged;
         static readonly List<(Button b, Il2CppSystem.Action a)> _repeatBtns = new();
@@ -1307,25 +1306,23 @@ namespace FM27CAPA
             var val = Th.Text(get().ToString(), 13f, Txt, true);
             val.style.width = new StyleLength(34f);
             val.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
-            float lastAt = -1f;
-            int run = -1;   // steps since a held button's first repeat, -1 when not held
+            Button minus = null, plus = null;
+            int held = 0;   // steps in a row from a held button's repeater
             void Change(int dir)
             {
                 // runs from Unity's panel scheduler while held: nothing may throw out of here
                 try
                 {
                     float now = Time.realtimeSinceStartup;
-                    // a held button: its first repeat comes HoldDelayMs after the press, the next ones close behind.
-                    // Fast clicking by hand has the short gaps but not that pause, so it never counts.
-                    float gap = lastAt >= 0f ? now - lastAt : 99f, delay = HoldDelayMs / 1000f;
-                    if (gap < HoldGapS) { if (run >= 0) run++; }
-                    else run = gap > delay - 0.1f && gap < delay + 0.3f ? 0 : -1;
-                    lastAt = now;
-                    if (run == 3 && !_holdLogged)
+                    if (FromRepeater(dir < 0 ? minus : plus))
                     {
-                        _holdLogged = true;
-                        Log.W($"NFHub stepper: hold repeat works (4 steps {HoldEveryMs} ms apart after {HoldDelayMs} ms)");
+                        if (++held == 3 && !_holdLogged)
+                        {
+                            _holdLogged = true;
+                            Log.W($"NFHub stepper: hold repeat works (3 repeats after the press, every {HoldEveryMs} ms after {HoldDelayMs} ms)");
+                        }
                     }
+                    else held = 0;
                     int v = get();
                     int n = Math.Max(min, Math.Min(maxOf(), StepTo(v, dir, step)));
                     if (n == v) return;   // held at the end: no search to run
@@ -1337,24 +1334,45 @@ namespace FM27CAPA
                 }
                 catch (Exception e) { Log.ErrOnce("NFHub stepper", e); }
             }
-            row.Add(Btn("−", () => Change(-1), 26f, repeat: true));
+            minus = Btn("−", () => Change(-1), 26f, repeat: true);
+            plus = Btn("+", () => Change(1), 26f, repeat: true);
+            row.Add(minus);
             row.Add(val);
-            row.Add(Btn("+", () => Change(1), 26f, repeat: true));
+            row.Add(plus);
             _refreshers.Add(() => val.text = get().ToString());
             return row;
         }
 
+        /// True when this step comes from the button's repeater (held down), not from a press or a key.
+        /// Unity's Clickable steps on the press before it starts or resumes its repeater, and pauses the
+        /// repeater on release, so the repeater only runs between those: exact at any frame rate.
+        static bool FromRepeater(Button b)
+        {
+            try { return b?.clickable?.m_Repeater?.isActive == true; }
+            catch { return false; }   // only the log line depends on it
+        }
+
         /// A hold cut short by NFHub leaving the screen (Esc, FM navigating) never gets its release: Unity's
         /// Clickable stays pressed with its repeater armed, and back on screen it would step on mouse-over alone.
-        /// Every reopen pauses the old repeater and gives the button a fresh Clickable (the tree is off FM's panel then).
+        /// Every reopen (the tree is off FM's panel then) pauses such a repeater and gives the button a fresh
+        /// Clickable. Only when the pause took: the old Clickable without its button would throw in Unity's
+        /// scheduler every frame if its repeater still ran, which is far worse than stepping on mouse-over.
         static void ResetRepeatButtons()
         {
             foreach (var (b, a) in _repeatBtns)
             {
                 try
                 {
-                    b.clickable?.m_Repeater?.Pause();
+                    var rep = b.clickable?.m_Repeater;
+                    if (rep is null || !rep.isActive) continue;   // released normally: nothing armed
+                    rep.Pause();
+                    if (rep.isActive)
+                    {
+                        Log.W($"NFHub stepper: a held '{b.text}' was cut short and its repeat did not stop; kept as it is");
+                        continue;
+                    }
                     b.clickable = new Clickable(a, HoldDelayMs, HoldEveryMs);
+                    Log.W($"NFHub stepper: a held '{b.text}' was cut short by NFHub closing; its button starts fresh");
                 }
                 catch (Exception e) { Log.ErrOnce("NFHub stepper reset", e); }
             }
