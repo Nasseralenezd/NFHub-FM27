@@ -196,6 +196,11 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     order gives only an estimate (≈) until FM confirms it again, because FM's language or date format may have changed;
     players' ages that rule its reading out win. Before this, such a date gave no date at all, and the AGE column showed
     birth years ("b.1998") until FM had shown a few players. capa.log "in-game date".
+  - An exact date only lasts while FM's top bar shows the same text. When FM moves on to a date that can't be read
+    exactly (5/5 was exact, then 5/6 with no order learned yet), it becomes an estimate (≈). FM's date never goes back
+    within a save, so the last exact date is a floor: a reading before it is out, the one nearest after it is the
+    estimate when no kept order decides, and Today never falls below it (nor below the ages' lower bound). A save load
+    (`ResetSession`) clears it.
 - **The big filter screen** (FILTERS) opens over the list, which keeps updating behind it. Its
   **FIND** box narrows the whole screen as you type: "pace" finds the attribute, "fra" finds
   France, "dc" the centre-back chip, "wonder" the preset. Esc or Done closes it. It has four columns:
