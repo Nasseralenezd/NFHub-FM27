@@ -656,6 +656,20 @@ namespace FM27CAPA
             return row;
         }
 
+        /// 0.10.22: a small outlined stamp (the newgen N) on NFHub's screens: dim bold letters in a hairline box, like the
+        /// TRUE CA / PA tag. Letters only (the skin's fonts lack many symbols). Built hidden: the caller shows it.
+        public static Label Stamp(string text, float size)
+        {
+            var l = Text(text, size, Hex("#8B949E"), true);
+            Ui.Box(l, Color.clear, 2f, Hex("#FFFFFF", 0.25f), 1f);
+            Ui.Pad(l, 4f, 0f);
+            l.style.flexShrink = new StyleFloat(0f);
+            l.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
+            l.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            l.pickingMode = PickingMode.Ignore;
+            return l;
+        }
+
         /// The 3px value bar under a CA / PA number: its share of 200 over 40px, in the number's colour (0.10.1; was blue).
         public static void ValueBar(VisualElement bar, int v)
         {
@@ -722,6 +736,12 @@ namespace FM27CAPA
                   + "   ·   bar: out of 200   ·   blue mark: the player opened last", 11f, Ink3);
             Ui.Margin(note, 16f, 0f, 0f, 0f);
             row.Add(note);
+            // 0.10.22: the newgen stamp, as the list shows it
+            var ng = Stamp("N", 10f);
+            ng.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+            Ui.Margin(ng, 16f, 0f, 5f, 0f);
+            row.Add(ng);
+            row.Add(Text("newgen: made by FM in this save", 11f, Ink3));
             return row;
         }
 

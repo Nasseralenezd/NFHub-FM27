@@ -15,6 +15,8 @@ namespace FM27CAPA
         public int DobDay, DobYear; // day-of-year (1-based) and year of birth
         /// FM's own caches (0.9.9): best role fit in and out of possession (P-0x15, P-0x14) and the natural role's bit (P-0xF).
         public byte BestIp, BestOop, NaturalRole;
+        /// 0.10.22: FM made him during the save, a newgen (person +0x18 bit 0x08, MemReader.OffNewgen).
+        public bool Newgen;
     }
 
     /// Reads true CA / PA / attributes straight from the game's player records.
@@ -144,6 +146,7 @@ namespace FM27CAPA
                 CA = ca, PA = pa, PerceivedPA = r[OffPerceived],
                 BestIp = r[Pre - 0x15], BestOop = r[Pre - 0x14], NaturalRole = r[Pre - 0xF],
                 DobDay = BitConverter.ToInt16(r, OffDob), DobYear = BitConverter.ToInt16(r, OffDob + 2),
+                Newgen = (r[Pre + OffNewgen] & NewgenBit) != 0,   // 0.10.22
                 Attrs = new byte[AttrCount], Positions = new byte[15],
             };
             Array.Copy(r, OffAttrs, rec.Attrs, 0, AttrCount);

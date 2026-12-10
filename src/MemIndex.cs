@@ -46,6 +46,8 @@ namespace FM27CAPA
         /// 0 at person +0x10 when the list was read: FM made him in this FM session (0.10.14). After the save is loaded
         /// again FM has written his id there too (9 Dec 2026), so this is NOT a lasting newgen mark (0.10.22 check).
         public bool MadeThisSession;
+        /// A newgen: a player FM made itself during the save (PlayerRecord.Newgen, person +0x18 bit 0x08; 0.10.22).
+        public bool Newgen => Rec != null && Rec.Newgen;
     }
 
     /// A club from game memory (verified 2 Dec 2026 on Man City's 39-man squad list, 0 false matches
@@ -109,6 +111,14 @@ namespace FM27CAPA
         /// the only bit that splits both groups. The player and staff details compare it with FM's IsPersonFemale.
         internal const int OffFemale = 0x19;
         internal const byte FemaleBit = 0x10;
+        /// Newgen (0.10.22, found 11 Dec 2026 read-only on the user's Jun 2027 save): bit 0x08 of the byte at person
+        /// +0x18 is set for the players FM made itself. FM's "Regenerated" said True for all 180 youth intake players
+        /// asked and False for all 40 older players, and the bit split them with no exception. Over all 94,003 players
+        /// it was set for 21,927, every one with a unique id of 2,002,082,783 or more (FM's own id counter), and clear
+        /// for all 72,075 database players, the 6,761 born in 2009 or later among them. It stays set after the save is
+        /// loaded again, unlike the 0 at +0x10 (PlayerInfo.MadeThisSession).
+        internal const int OffNewgen = 0x18;
+        internal const byte NewgenBit = 0x08;
 
         /// The player's contract (0.9.5, verified 2 Dec 2026 on all 99,339 players of the test save, read-only):
         /// P+0xA8 points to it and it points back to the person at +0x08 (85,346 contracts = exactly the players
@@ -846,11 +856,15 @@ namespace FM27CAPA
                     if (scale.Length > 0) Q("mem: staff job ratings - 20 = " + scale);
                     try
                     {
-                        // 0.10.22 check: people FM made in this FM session (0 at +0x10 until the save is loaded again)
+                        // 0.10.22: newgens (person +0x18 bit 0x08), and the people FM made in this FM session (0 at +0x10
+                        // until the save is loaded again): do the ones made in this session carry the newgen bit at once?
+                        var ng = list.Where(x => x.Newgen).ToList();
                         var made = list.Where(x => x.MadeThisSession).ToList();
-                        Q($"mem: made by FM in this session (0 at person +0x10): {made.Count:N0} players" +
-                          (made.Count > 0 ? $" (unique ids {made.Min(x => (uint)x.Uid):N0}..{made.Max(x => (uint)x.Uid):N0}, born {made.Min(x => x.Rec.DobYear)}-{made.Max(x => x.Rec.DobYear)})" : "") +
-                          $", {staffMade:N0} staff" + (list.Count > 0 ? $"; all players' unique ids {list.Min(x => (uint)x.Uid):N0}..{list.Max(x => (uint)x.Uid):N0}" : ""));
+                        uint ngLow = ng.Count > 0 ? ng.Min(x => (uint)x.Uid) : uint.MaxValue;
+                        Q($"mem: newgens (person +0x18 bit 0x08): {ng.Count:N0} players" +
+                          (ng.Count > 0 ? $" (unique ids {ng.Min(x => (uint)x.Uid):N0}..{ng.Max(x => (uint)x.Uid):N0}, born {ng.Min(x => x.Rec.DobYear)}-{ng.Max(x => x.Rec.DobYear)})" : "") +
+                          $"; database players with a unique id at or above the lowest newgen's: {list.Count(x => !x.Newgen && (uint)x.Uid >= ngLow):N0}" +
+                          $"; made in this FM session (0 at +0x10): {made.Count:N0} players, {made.Count(x => x.Newgen):N0} of them with the newgen bit, {staffMade:N0} staff");
                     }
                     catch (Exception e) { Q("mem: newgen count failed " + e.Message); }   // a log line only: never the index
                     Q(reserveNote);

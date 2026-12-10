@@ -178,6 +178,7 @@ namespace FM27CAPA
                 var s = _staffResults[k];
                 var r = s.Rec;
                 row.Name.text = string.IsNullOrEmpty(s.Name) ? "#" + s.Index : s.Name;
+                row.Ng.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);   // 0.10.22: rows are shared with PLAYERS
                 var age = GameDate.AgeOf(r);
                 row.Age.text = age.HasValue ? age.Value.ToString() : (r.DobYear > 1900 ? "b." + r.DobYear : "");
                 row.Pos.text = "";   // job, from FM

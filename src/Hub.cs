@@ -28,6 +28,7 @@ namespace FM27CAPA
             public bool LoanListed;                         // players: only those their club has listed for loan
             public bool TransferListed;                     // players: only those their club has transfer listed (0.9.22)
             public int Loans;                               // players: 0 any, 1 only players out on loan, 2 no loan players (0.10.17)
+            public bool Newgens;                            // players: only newgens, the players FM made in the save (PlayerInfo.Newgen; 0.10.22)
             public readonly HashSet<string> PersLabels = new();   // players: personality labels (NFHub's from memory); empty = any
             // players
             public readonly bool[] Pos = new bool[15];
@@ -51,6 +52,7 @@ namespace FM27CAPA
             public VisualElement Box;
             public Label Name, Age, Pos, Club, Nation, CA, PA, FmPa, Growth, Contract, Value;
             public VisualElement CaBar, PaBar;   // Skin: the 3px value bars under CA / PA (null in Classic)
+            public Label Ng;                     // the N stamp after a newgen's name (0.10.22; hidden for staff)
         }
 
         /// Contract end as a sortable number (year * 400 + day of year); int.MaxValue = none (free agent, or no end date).
@@ -548,6 +550,7 @@ namespace FM27CAPA
                     if (onlyClub >= 0 && p.Club != onlyClub && p.ContractClub != onlyClub) continue;   // at the club, or its own player out on loan
                     if (onlyNation >= 0 && p.Nation != onlyNation) continue;   // NATION: his first nationality
                     if (!OneClub && !GenderOk(p.Female)) continue;   // MEN / WOMEN / ALL (0.10.8)
+                    if (F.Newgens && !p.Newgen) continue;   // 0.10.22: Newgens only (CLUB too: the club's own intake)
                     var r = p.Rec;
                     if (r.CA < F.CaMin || r.CA > F.CaMax || r.PA < F.PaMin || r.PA > F.PaMax) continue;
                     var age = needAge ? GameDate.AgeOf(r) : null;
@@ -587,8 +590,8 @@ namespace FM27CAPA
                     if (persLabels != null)
                     {
                         if (!p.PersInto(persBuf)) continue;
-                        // database players' rules (newgen-only labels are left out: memory doesn't say who is a newgen yet)
-                        string lbl = Personality.Label(persBuf, MemReader.Display(r.Attrs[detIdx]), MemReader.Display(r.Attrs[leadIdx]), age, false);
+                        // 0.10.22: newgens (PlayerInfo.Newgen) get FM's newgen-only labels too
+                        string lbl = Personality.Label(persBuf, MemReader.Display(r.Attrs[detIdx]), MemReader.Display(r.Attrs[leadIdx]), age, p.Newgen);
                         if (lbl == null || !persLabels.Contains(lbl)) continue;
                     }
                     if (q.Length > 0 && (p.Search == null || p.Search.IndexOf(q, StringComparison.Ordinal) < 0)) continue;
@@ -788,6 +791,7 @@ namespace FM27CAPA
                 var p = _results[k];
                 var r = p.Rec;
                 row.Name.text = string.IsNullOrEmpty(p.Name) ? "#" + p.Index : p.Name;
+                row.Ng.style.display = new StyleEnum<DisplayStyle>(p.Newgen ? DisplayStyle.Flex : DisplayStyle.None);   // 0.10.22, set on and off
                 var age = GameDate.AgeOf(r);
                 row.Age.text = age.HasValue ? age.Value.ToString() : (r.DobYear > 1900 ? "b." + r.DobYear : "");
                 row.Pos.text = PosString(r);
@@ -1083,8 +1087,9 @@ namespace FM27CAPA
         static readonly HashSet<int> _listLabelChecked = new();
         static int _listLabelChecks, _listLabelAgree, _listLabelLogs;
 
-        /// FM's personality label for a listed player against NFHub's (Personality.Label on PlayerInfo.Pers, database
-        /// players' rules, as the PERSONALITY filter uses them): mismatches logged with the values, plus a tally.
+        /// FM's personality label for a listed player against NFHub's (Personality.Label on PlayerInfo.Pers, with the
+        /// newgen-only labels for newgens since 0.10.22, as the PERSONALITY filter uses them): mismatches logged with the
+        /// values, plus a tally.
         /// Inside FM's callback: logging only, no exceptions.
         static void NoteListLabel(PlayerInfo p, string raw)
         {
@@ -1097,11 +1102,11 @@ namespace FM27CAPA
                 var r = p.Rec;
                 int det = MemReader.Display(r.Attrs[MemReader.AttrIndex["Determination"]]), lead = MemReader.Display(r.Attrs[MemReader.AttrIndex["Leadership"]]);
                 var age = GameDate.AgeOf(r);
-                string mine = Personality.Label(v, det, lead, age, false);
+                string mine = Personality.Label(v, det, lead, age, p.Newgen);   // 0.10.22: newgen from memory
                 _listLabelChecks++;
                 if (Personality.SameLabel(fm, mine)) _listLabelAgree++;
                 else if (_listLabelLogs++ < 40)
-                    Log.W($"NFHub label check (list): {p.Name}: FM '{fm}', NFHub '{mine}' ({Personality.Describe(v, det, lead)}, age {(age.HasValue ? age.Value.ToString() : "?")})");
+                    Log.W($"NFHub label check (list): {p.Name}: FM '{fm}', NFHub '{mine}' ({Personality.Describe(v, det, lead)}, age {(age.HasValue ? age.Value.ToString() : "?")}, newgen {p.Newgen})");
                 if (_listLabelChecks <= 3 || _listLabelChecks % 20 == 0)
                     Log.W($"NFHub label check (list): {_listLabelAgree} of {_listLabelChecks} FM labels agree with NFHub's");
             }
@@ -1946,7 +1951,23 @@ namespace FM27CAPA
             }
             // in Cols order
             var row = new RowUi { Box = box };
-            row.Name = Cell("NAME", 14f, true);
+            // 0.10.22: NAME = the name, then an N stamp for a newgen; a long name shortens (…) before the stamp
+            var nameBox = new VisualElement { pickingMode = PickingMode.Ignore };
+            Ui.Row(nameBox);
+            nameBox.style.width = new StyleLength(ColWidth("NAME"));
+            nameBox.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            var nm = Th.Text("", 14f, Txt, true);
+            nm.style.flexShrink = new StyleFloat(1f);
+            nm.style.minWidth = new StyleLength(0f);
+            nm.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            nm.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
+            nm.style.textOverflow = new StyleEnum<TextOverflow>(TextOverflow.Ellipsis);
+            nameBox.Add(nm);
+            row.Ng = Th.Stamp("N", 10f);
+            Ui.Margin(row.Ng, 6f, 0f, 10f, 0f);
+            nameBox.Add(row.Ng);
+            box.Add(nameBox);
+            row.Name = nm;
             row.Age = Cell("AGE");
             row.Pos = Cell("POSITION");
             row.Club = Cell("CLUB");

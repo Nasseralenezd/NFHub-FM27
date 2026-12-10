@@ -316,10 +316,15 @@ namespace FM27CAPA
             Req("Regenerated", s =>
             {
                 bool ng = string.Equals((s ?? "").Trim(), "True", StringComparison.OrdinalIgnoreCase) || (s ?? "").Trim() == "1";
-                // 0.10.22 check: every newgen FM names is logged too (none seen yet), with what memory knows of him
-                if (_regenLogs++ < 5 || (ng && _regenTrueLogs++ < 30))
-                    Log.W($"NFHub detail: {p.Name} Regenerated '{(s ?? "").Trim()}' (unique id {(uint)p.Uid:N0}, born {p.Rec?.DobYear}, 0 at +0x10 when read: {p.MadeThisSession})");
+                // 0.10.22: FM's answer against memory's newgen bit (PlayerInfo.Newgen): a tally, and every disagreement
+                _pageNgChecks++;
+                if (ng == p.Newgen) _pageNgAgree++;
+                else if (_regenTrueLogs++ < 30)
+                    Log.W($"NFHub newgen check (page): {p.Name}: FM Regenerated '{(s ?? "").Trim()}', memory {(p.Newgen ? "newgen" : "not newgen")} (unique id {(uint)p.Uid:N0}, born {p.Rec?.DobYear})");
+                if (_regenLogs++ < 3 || _pageNgChecks % 10 == 0)
+                    Log.W($"NFHub newgen check (page): {_pageNgAgree} of {_pageNgChecks} pages agree with FM's \"Regenerated\" (last: {p.Name} '{(s ?? "").Trim()}')");
                 if (ng != _dNewgen) { _dNewgen = ng; UpdatePersonalityLabels(); }
+                try { PaintNewgenTag(); } catch { }   // the page follows FM when it answers
             });
             // facts (cells of the header grid): person properties that need no screen context
             foreach (var f in _dFacts)
@@ -569,7 +574,16 @@ namespace FM27CAPA
 
         static byte[] _dPers;                        // the 8 personality attributes from memory, or null
         static string _dPersLabel, _dMediaLabel;     // NFHub's labels from them (null: not worked out)
-        static bool _dNewgen;                        // FM's "Regenerated" for this player (newgen-only labels apply)
+        static bool _dNewgen;                        // newgen: memory's bit, then FM's "Regenerated" (newgen-only labels apply)
+        static Label _dNg;                           // the NEWGEN stamp after the name (0.10.22)
+        static int _pageNgChecks, _pageNgAgree;      // pages where FM's "Regenerated" agreed with memory's newgen bit
+
+        /// The NEWGEN stamp shows what the page knows now (memory first, FM's answer when it comes).
+        static void PaintNewgenTag()
+        {
+            if (_dNg is null) return;
+            _dNg.style.display = new StyleEnum<DisplayStyle>(_dNewgen ? DisplayStyle.Flex : DisplayStyle.None);
+        }
         static bool _dPersFm, _dMediaFm;             // the cell shows FM's own label (not NFHub's)
         static string _dPersFmText, _dMediaFmText;   // FM's own labels for the open player (null: FM doesn't know them)
         static readonly HashSet<string> _labelChecked = new();
@@ -657,6 +671,7 @@ namespace FM27CAPA
             _listMediaChecked.Clear();
             _listMediaChecks = _listMediaAgree = _listMediaLogs = _listMediaSamples = 0;
             _dPersFmText = _dMediaFmText = null;
+            _pageNgChecks = _pageNgAgree = _regenLogs = _regenTrueLogs = 0;   // 0.10.22: the page's newgen tally
         }
 
         static int PersDet(PlayerInfo p) => MemReader.Display(p.Rec.Attrs[MemReader.AttrIndex["Determination"]]);
@@ -713,7 +728,8 @@ namespace FM27CAPA
                 _detailGen++;
                 _dClub.text = MemClubName(p.Club);   // FM's answer may have been someone else's
                 _dValue.text = "–";
-                _dNewgen = false;   // FM's "Regenerated" may have been the other person's too
+                _dNewgen = p.Newgen;   // FM's "Regenerated" may have been the other person's too: back to memory (0.10.22)
+                PaintNewgenTag();
                 _dPersFmText = _dMediaFmText = null;
                 _loanP = null;   // the loan answers too (0.10.17)
                 HideFacts();   // they were the other person's too
@@ -749,7 +765,8 @@ namespace FM27CAPA
             SetPhoto(_dPhoto, _dInitials, _dPhotoNote, p.Uid, p.Name);
             // personality attributes from memory (person +0x70); the labels are worked out in RenderDetailBody (they need the age)
             _dPers = Personality.Read(p.Ptr, p.Uid);
-            _dNewgen = false;   // until FM answers "Regenerated"
+            _dNewgen = p.Newgen;   // 0.10.22: memory's newgen bit until FM answers "Regenerated"
+            PaintNewgenTag();
             _dPersFm = _dMediaFm = false;
             RenderDetailBody();
         }
@@ -982,7 +999,15 @@ namespace FM27CAPA
             _dName = Th.Text("", 30f, Txt, true);
             _dName.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
             nameBtn.Add(_dName);
-            mid.Add(nameBtn);
+            // 0.10.22: the name, then a NEWGEN stamp for a player FM made in the save; a long name still wraps
+            var nameRow = new VisualElement();
+            Ui.Row(nameRow, center: false);
+            nameBtn.style.flexShrink = new StyleFloat(1f);
+            nameRow.Add(nameBtn);
+            _dNg = Th.Stamp("NEWGEN", 12f);
+            Ui.Margin(_dNg, 12f, 10f, 0f, 0f);
+            nameRow.Add(_dNg);
+            mid.Add(nameRow);
             _dNameHint = Th.Text("", 11f, Dim);
             Ui.Margin(_dNameHint, 0f, 2f, 0f, 0f);
             mid.Add(_dNameHint);

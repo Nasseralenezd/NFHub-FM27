@@ -341,6 +341,7 @@ namespace FM27CAPA
                 if (f.LoanListed) l.Add(("Listed for loan", () => F.LoanListed = false));
                 if (f.Loans == 1) l.Add(("Out on loan", () => F.Loans = 0));   // 0.10.17
                 if (f.Loans == 2) l.Add(("No players out on loan", () => F.Loans = 0));
+                if (f.Newgens) l.Add(("Newgens", () => F.Newgens = false));   // 0.10.22
                 if (f.PersLabels.Count > 0)
                     l.Add(("Personality: " + (f.PersLabels.Count <= 3 ? string.Join(", ", PersOrder(f.PersLabels)) : $"{f.PersLabels.Count} labels"), () => F.PersLabels.Clear()));
                 if (f.ContractMonths > 0)
@@ -631,6 +632,23 @@ namespace FM27CAPA
             underWrap.Add(under);
             _playerOnly.Add(underWrap);
             c.Add(underWrap);
+            // 0.10.22: newgens only (the players FM made in the save: PlayerInfo.Newgen)
+            var ngBox = new VisualElement();
+            Ui.Column(ngBox);
+            Ui.Margin(ngBox, 0f, 6f, 0f, 0f);
+            Button newgens = null;
+            newgens = Btn("Newgens only", () => { F.Newgens = !F.Newgens; FiltersChanged("newgens"); }, -1f, 12f);
+            newgens.style.alignSelf = new StyleEnum<Align>(Align.FlexStart);
+            _refreshers.Add(() => PaintChip(newgens, F.Newgens));
+            ngBox.Add(newgens);
+            var ngNote = Th.Text("players FM made itself in this save (youth intakes), not from the database; marked N in the list", 11f, Dim);
+            ngNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
+            ngBox.Add(ngNote);
+            Searchable(ngBox, "newgen newgens regen regens youth intake academy generated made by fm not database");
+            var ngWrap = new VisualElement();
+            ngWrap.Add(ngBox);
+            _playerOnly.Add(ngWrap);
+            c.Add(ngWrap);
 
             // club and contract (players; moved here in 0.9.6 - nation, league and club picks are in the tree)
             var cc = new VisualElement();
@@ -706,6 +724,8 @@ namespace FM27CAPA
         static readonly (string label, Action apply)[] PlayerPresets =
         {
             ("Wonderkids", () => { F.AgeMax = 21; F.PaMin = 160; SetSort(SortKey.PA, true); }),
+            // 0.10.22: the best young players FM made in the save, by true PA (no PA floor: early in a save there are few)
+            ("Young newgens", () => { F.Newgens = true; F.AgeMax = 21; SetSort(SortKey.PA, true); }),
             ("Hidden gems", () => { F.AgeMax = 23; F.CaMax = 130; F.PaMin = 150; SetSort(SortKey.Growth, true); }),
             ("Best now", () => { F.CaMin = 165; SetSort(SortKey.CA, true); }),
             ("FM underrates", () => { F.UnderMin = 15; F.PaMin = 130; SetSort(SortKey.PA, true); }),
@@ -730,7 +750,7 @@ namespace FM27CAPA
         };
 
         /// Skin: the presets shown on the main screen too (the rest stay in FILTERS).
-        static readonly string[] TopPresets = { "Wonderkids", "Best now", "Contract ending", "Transfer listed", "Pro youngsters", "Reliable",
+        static readonly string[] TopPresets = { "Wonderkids", "Young newgens", "Best now", "Contract ending", "Transfer listed", "Pro youngsters", "Reliable",
                                                 "Best managers", "Top coaches", "Top scouts", "Young talents" };
 
         /// A preset's attribute slot (players): key with its minimum (its maximum for "lower is better" ones).
@@ -738,14 +758,17 @@ namespace FM27CAPA
 
         // ---- personality (0.9.22)
 
-        /// The labels a database player can get (Personality.Label with newgen = false), in three groups. The
-        /// newgen-only ones (Slack, Casual, Temperamental...) need FM's "Regenerated", which memory doesn't give yet.
+        /// The labels NFHub works out (Personality.Label), in groups. The last group only newgens get (PlayerInfo.Newgen,
+        /// 0.10.22); it stays last: Pro youngsters reads PersGroups[0].
         static readonly (string group, string[] labels)[] PersGroups =
         {
             ("Driven · professional", new[] { "Model Citizen", "Model Professional", "Professional", "Perfectionist", "Resolute", "Driven", "Determined", "Iron Willed", "Resilient" }),
             ("Leaders", new[] { "Born Leader", "Charismatic Leader", "Leader" }),
             ("Others", new[] { "Fairly Professional", "Fairly Determined", "Fairly Ambitious", "Fairly Loyal", "Fairly Sporting", "Spirited", "Light-Hearted", "Jovial",
                                "Very Ambitious", "Ambitious", "Very Loyal", "Loyal", "Honest", "Sporting", "Balanced" }),
+            // 0.10.22: FM gives these only to newgens (Personality.Label with newgen = true), in its rule order
+            ("Newgens only", new[] { "Temperamental", "Slack", "Casual", "Mercenary", "Fickle", "Unambitious", "Unsporting", "Realist",
+                                     "Easily Discouraged", "Low Determination", "Spineless", "Low Self-Belief" }),
         };
 
         /// Picked labels in the panel's order (for the chip text).
@@ -784,7 +807,7 @@ namespace FM27CAPA
                 _roleHeads.Add((head, keys));   // the group's caption shows while FIND matches one of its labels
                 box.Add(row);
             }
-            var ng = Th.Text("Newgen-only labels (Slack, Casual, Temperamental...) aren't offered yet: memory doesn't tell newgens apart.", 11f, Dim);
+            var ng = Th.Text("Newgens only: FM gives these labels only to players it made in the save (marked N), so picking one lists newgens.", 11f, Dim);
             ng.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
             box.Add(Searchable(ng, "personality newgen regen slack casual temperamental"));
             return box;
@@ -838,7 +861,7 @@ namespace FM27CAPA
             s.Append(f.Name).Append('|').Append(f.AgeMin).Append(',').Append(f.AgeMax).Append(',').Append(f.CaMin).Append(',').Append(f.CaMax)
              .Append(',').Append(f.PaMin).Append(',').Append(f.PaMax).Append(',').Append(f.GrowthMin).Append(',').Append(f.FreeAgents)
              .Append(',').Append(f.PosMin).Append(',').Append(f.Foot).Append(',').Append(f.UnderMin).Append(',').Append(f.ContractMonths)
-             .Append(',').Append(f.Role).Append(',').Append(f.JobMatch).Append(',').Append(f.LoanListed).Append(',').Append(f.TransferListed).Append(',').Append(f.Loans).Append('|');
+             .Append(',').Append(f.Role).Append(',').Append(f.JobMatch).Append(',').Append(f.LoanListed).Append(',').Append(f.TransferListed).Append(',').Append(f.Loans).Append(',').Append(f.Newgens).Append('|');
             foreach (var x in f.PersLabels.OrderBy(x => x, StringComparer.Ordinal)) s.Append(x).Append(',');
             s.Append('|');
             foreach (var x in f.Nations.OrderBy(x => x)) s.Append(x).Append(',');

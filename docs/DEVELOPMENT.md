@@ -278,6 +278,26 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   women's club when most of its players are women (Barcelona's women's team is a club of its own in FM), a league
   when most of its clubs are. The list read logs "mem: gender ...: N women and M men players, ..."; every player /
   staff detail compares the bit with FM's `IsPersonFemale` ("NFHub gender check: k of n agree with FM").
+- **Newgens (0.10.22**; the user picked "Newgens + the 2 fixes"). A newgen is a player FM made itself during the
+  save. The mark is bit 0x08 of the byte at person +0x18 (`MemReader.OffNewgen`, `PlayerRecord.Newgen`,
+  `PlayerInfo.Newgen`), found 11 Dec 2026 read-only on the user's Jun 2027 save:
+  - FM's `Regenerated` said True for all 180 youth intake players asked and False for all 40 older players; the
+    bit split them with no exception (a test build compared 1 KB of each player's person object).
+  - Over all 94,003 players it was set for 21,927, every one with a unique id of 2,002,082,783 or more, and clear
+    for all 72,075 database players, the 6,761 born 2009 or later among them.
+  - It stays after a reload. The 0 at +0x10 (0.10.14) does not: FM writes the id there once the save is loaded
+    again (`PlayerInfo.MadeThisSession`, kept for the check only).
+  - Open: the 5,093 flagged players FM made when the game started (person +0x95 = 1; the intake ones have 2).
+    The check below asks FM about them; if FM says False, the rule becomes bit and +0x95 = 2.
+  - Shown as an N stamp after the name in the list (Skin legend explains it), NEWGEN on the player page (FM's
+    answer wins there once it comes), the **Newgens only** switch (FILTERS, AGE · ABILITY; chip "Newgens"), the
+    **Young newgens** preset (newgen, age ≤ 21, best PA first; also on the Skin main screen) and the newgen-only
+    personality labels (FILTERS → PERSONALITY, group "Newgens only").
+  - Check (`HubNewgen.cs`): once per save, while NFHub is open, FM is asked "Regenerated" about about 250
+    players by group (game-start, intake, high-id database players, the youngest database players, older ones,
+    people made in this session) the HubValues way. capa.log: "NFHub newgen check (run 1): N of M agree with FM's
+    "Regenerated"", a line per group and every disagreement by name; only then
+    diag/newgen_check_*.tsv with the person bytes. The player page logs "NFHub newgen check (page): k of n".
 - Sort by clicking NAME, AGE, CA, PA, FM PA, +/- (PA−CA) or CONTRACT (first click: soonest first;
   free agents and contracts without an end date always last).
 - **POSITION, CLUB, NATION, VALUE sort too (0.10.7**; the user: "i cant sort those fix"). Ties go by CA, best first.
@@ -402,10 +422,9 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   1–20), Determination and Leadership from the record and the age (needs the in-game date; the age-23 rules
   count everyone as adult until it is known). The values are the ones at save load (the detail reads them
   fresh). Newgen-only labels (Slack, Casual, Temperamental, Mercenary, Fickle, Unambitious, Unsporting,
-  Realist, Easily Discouraged, Low Determination, Spineless, Low Self-Belief) are left out: FM's
-  "Regenerated" isn't found in memory, and the unique id doesn't tell (Napoli's database players and U18s
-  have ids of 2,000,000,000+ with Regenerated = false, 5 Dec 2026), so every player is labelled with
-  the database players' rules. Check: list rows ask FM for its own "Personality" (first 400 players
+  Realist, Easily Discouraged, Low Determination, Spineless, Low Self-Belief) apply to newgens since 0.10.22
+  (`PlayerInfo.Newgen`, see Newgens; before that every player got the database players' rules, as the unique
+  id alone doesn't tell). Check: list rows ask FM for its own "Personality" (first 400 players
   where FM knows it, e.g. your own squad in the CLUB tab) and capa.log "NFHub label check (list): N of M
   agree" plus each mismatch with the values. Preset **Pro youngsters**: age ≤ 23, PA 140+, any label of the
   Driven · professional group, best PA first.
@@ -592,8 +611,8 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     - Rules (`Personality.cs`): the community rule set traced back to the SI forum guide and its
       spreadsheet, checked against FM19–FM23 data (fmscout, steamah, kerlon, FMSLife, sortitoutsi,
       efem). First match wins, Balanced is the fallback.
-      - Labels only newgens get (Temperamental, Slack, Mercenary...) are skipped unless FM's
-        `Regenerated` says newgen.
+      - Labels only newgens get (Temperamental, Slack, Mercenary...) are skipped for database players: the
+        list and filters use memory's newgen bit (0.10.22), the player page FM's `Regenerated` once it answers.
       - Model Professional and the leader labels need age 23+.
       - "Devoted" (favourite club) shows as Very Loyal.
       - Media handling has a primary style (Outspoken, Evasive, Level-headed, Media-friendly) plus

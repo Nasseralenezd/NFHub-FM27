@@ -7,14 +7,15 @@ using SI.Bindable;
 
 namespace FM27CAPA
 {
-    /// 0.10.22 newgen check: research for a test build, not a feature. People FM makes during a game have 0 at person
-    /// +0x10 only until the save is loaded again (9 Dec 2026), so that can't mark newgens for NFHub's N tag. Here FM
-    /// itself is asked ("Regenerated", the property its portraits bind) about a sample of players, once per save and
-    /// per month list with new people in it, and what it answered goes next to each player's person bytes into
-    /// diag/newgen_check_*.tsv, so a lasting mark (a bit, a byte, a unique-id range) can be found offline.
+    /// 0.10.22 newgen check: NFHub's N tag comes from memory (person +0x18 bit 0x08, PlayerInfo.Newgen, found with an
+    /// earlier version of this check on 11 Dec 2026). Here FM itself is asked ("Regenerated", the property its
+    /// portraits bind) about a sample of players, once per save and again when a month list has new people made in
+    /// this session, and its answers are compared with the bit: a tally per group and every disagreement by name. Only
+    /// when they disagree, the sample goes with each player's person bytes into diag/newgen_check_*.tsv.
     ///
-    /// The sample: players with 0 at +0x10 (surely FM-made), the highest unique ids, the youngest players, and older
-    /// players as a control. Read-only like everything else: FM is asked the HubValues way - the callbacks only record,
+    /// The sample: flagged players FM made when the game started (person +0x95 = 1) and in youth intakes (+0x95 = 2),
+    /// database players with a unique id among the newgens' or born late, older players as a control, and people made
+    /// in this session (0 at +0x10: does the bit come at once?). Read-only like everything else: FM is asked the HubValues way - the callbacks only record,
     /// the requests are released from the tick, a slow answer is asked once more, and nothing is asked while a VALUE
     /// sort or the board check is asking (FM's reference cache holds 2,000). Runs only while NFHub is open; closing it
     /// pauses the run, the next open goes on.
@@ -25,6 +26,8 @@ namespace FM27CAPA
             public PlayerInfo P;
             public string Group, Expect;
             public bool Made;                  // 0 at +0x10 when the list was read
+            public bool Mem;                   // memory's newgen bit (PlayerInfo.Newgen) when sampled
+            public int Kind = -1;              // person +0x95 when sampled (1 / 2 seen for newgens), -1 unread
             public int Session, Tries;
             public float At, NotBefore;
             public string Regen, FmName;       // FM's answers (null: none yet); written by FM's callbacks only
@@ -35,7 +38,9 @@ namespace FM27CAPA
             public int Uid2Now;                // +0x10 when sampled
         }
 
-        const int NgMade = 80, NgTopUid = 90, NgYoung = 90, NgControl = 40, NgInFlight = 40, NgRunsPerSave = 3, NgTries = 2;
+        const int NgStart = 60, NgIntake = 30, NgOtherKind = 20, NgHighId = 20, NgYoung = 60, NgControl = 20, NgMade = 40;
+        const int NgInFlight = 40, NgRunsPerSave = 3, NgTries = 2, NgKindReads = 600;
+        static readonly string[] NgGroups = { "game-start", "intake", "other-newgen", "high-id", "db-young", "control", "made-now" };
         const float NgTimeout = 4f, NgRetryAfter = 2f;
         const int NgDumpBefore = 0x200, NgDumpLen = 0x400, NgDumpBeforeShort = 0x140, NgDumpLenShort = 0x340;
 
@@ -160,24 +165,47 @@ namespace FM27CAPA
                 return Enumerable.Range(0, max).Select(i => l[(int)(i * step)]);
             }
 
-            var madeList = all.Where(p => p != null && p.MadeThisSession).OrderBy(p => p.Index).ToList();
-            int nMade = Take(Spread(madeList, NgMade), NgMade, "made");
-            int nTop = Take(all.Where(p => p?.Rec != null).OrderByDescending(p => (uint)p.Uid), NgTopUid, "top-uid");
-            int nYoung = Take(all.Where(p => p?.Rec != null).OrderByDescending(p => p.Rec.DobYear).ThenByDescending(p => p.Rec.DobDay).ThenBy(p => p.Index), NgYoung, "young");
-            var older = all.Where(p => p?.Rec != null && (GameDate.AgeOf(p.Rec) ?? 0) >= 24).OrderBy(p => p.Index).ToList();
-            int nCtl = Take(Spread(older, NgControl), NgControl, "control");
+            var madeList = all.Where(p => p?.Rec != null && p.MadeThisSession).OrderBy(p => p.Index).ToList();
+            var counts = new Dictionary<string, int>();
+            counts["made-now"] = Take(Spread(madeList, NgMade), NgMade, "made-now");
+            int newgens = 0;
+            if (_ngRuns == 1)
+            {
+                // flagged players: by person +0x95, read for a spread of them only (a byte each)
+                var ngList = all.Where(p => p?.Rec != null && p.Newgen).OrderBy(p => p.Index).ToList();
+                newgens = ngList.Count;
+                var byKind = new Dictionary<string, List<PlayerInfo>> { ["game-start"] = new(), ["intake"] = new(), ["other-newgen"] = new() };
+                var kb = new byte[1];
+                foreach (var p in Spread(ngList, NgKindReads))
+                {
+                    if (p.Ptr == 0 || !MemReader.ReadMem(p.Ptr + 0x95, kb, 1)) continue;
+                    byKind[kb[0] == 1 ? "game-start" : kb[0] == 2 ? "intake" : "other-newgen"].Add(p);
+                }
+                counts["game-start"] = Take(Spread(byKind["game-start"], NgStart), NgStart, "game-start");
+                counts["intake"] = Take(Spread(byKind["intake"], NgIntake), NgIntake, "intake");
+                counts["other-newgen"] = Take(Spread(byKind["other-newgen"], NgOtherKind), NgOtherKind, "other-newgen");
+                // database players (no bit) with a unique id at or above the lowest newgen's (Azevedo, 2,002,040,995)
+                uint low = ngList.Count > 0 ? ngList.Min(p => (uint)p.Uid) : uint.MaxValue;
+                counts["high-id"] = Take(all.Where(p => p?.Rec != null && !p.Newgen && (uint)p.Uid >= low).OrderBy(p => (uint)p.Uid), NgHighId, "high-id");
+                counts["db-young"] = Take(all.Where(p => p?.Rec != null && !p.Newgen).OrderByDescending(p => p.Rec.DobYear).ThenByDescending(p => p.Rec.DobDay).ThenBy(p => p.Index), NgYoung, "db-young");
+                var older = all.Where(p => p?.Rec != null && !p.Newgen && (GameDate.AgeOf(p.Rec) ?? 0) >= 24).OrderBy(p => p.Index).ToList();
+                counts["control"] = Take(Spread(older, NgControl), NgControl, "control");
+            }
+            if (sample.Count == 0) return;
+            foreach (var a in sample) if (a.Kind < 0 && a.Bytes != null && -a.BytesFrom + 0x95 < a.Bytes.Length) a.Kind = a.Bytes[-a.BytesFrom + 0x95];
 
             _ngQueue.Clear();
             _ngQueue.AddRange(sample);
             _ngDone.Clear();
             _ngRunStart = now;
-            Log.W($"NFHub newgen check (run {_ngRuns}): asking FM \"Regenerated\" about {sample.Count} players - {nMade} with 0 at +0x10 " +
-                  $"(of {made:N0}), {nTop} with the highest unique ids, {nYoung} youngest, {nCtl} aged 24+ (control); in-game date {today:d MMM yyyy}, list {all.Length:N0} players");
+            Log.W($"NFHub newgen check (run {_ngRuns}): asking FM \"Regenerated\" about {sample.Count} players - " +
+                  string.Join(", ", NgGroups.Where(counts.ContainsKey).Select(g => $"{counts[g]} {g}")) +
+                  $"; {(_ngRuns == 1 ? $"{newgens:N0} newgens in memory, " : "")}{made:N0} made in this session; in-game date {today:d MMM yyyy}, list {all.Length:N0} players");
         }
 
         static NewgenAsk NewNewgenAsk(PlayerInfo p, string group)
         {
-            var a = new NewgenAsk { P = p, Group = group, Made = p.MadeThisSession, Expect = ExpectedName(p), Session = _ngSession, Uid2Now = -1 };
+            var a = new NewgenAsk { P = p, Group = group, Made = p.MadeThisSession, Mem = p.Newgen, Expect = ExpectedName(p), Session = _ngSession, Uid2Now = -1 };
             try
             {
                 var b = new byte[NgDumpLen];
@@ -231,31 +259,24 @@ namespace FM27CAPA
             bool? Fm(NewgenAsk a) => a.Regen == null ? null : FmBool(a.Regen.Trim());
 
             var judged = list.Where(a => NameOk(a) && Fm(a).HasValue).ToList();
-            var yes = judged.Where(a => Fm(a) == true).ToList();
-            var no = judged.Where(a => Fm(a) == false).ToList();
-            foreach (var g in new[] { "made", "top-uid", "young", "control" })
+            foreach (var g in NgGroups)
             {
                 var gl = list.Where(a => a.Group == g).ToList();
                 if (gl.Count == 0) continue;
-                int t = gl.Count(a => NameOk(a) && Fm(a) == true), f = gl.Count(a => NameOk(a) && Fm(a) == false);
+                var gj = gl.Where(a => NameOk(a) && Fm(a).HasValue).ToList();
+                int t = gj.Count(a => Fm(a) == true), mem = gj.Count(a => a.Mem), agree = gj.Count(a => Fm(a) == a.Mem);
                 int noAns = gl.Count(a => a.Regen == null || !Fm(a).HasValue), mism = gl.Count(a => a.FmName != null && !NameOk(a));
-                Log.W($"NFHub newgen check (run {_ngRuns}) {g}: FM newgen {t} of {gl.Count}, not {f}, {noAns} no answer, {mism} name mismatches");
+                Log.W($"NFHub newgen check (run {_ngRuns}) {g}: FM newgen {t} of {gj.Count}, memory newgen {mem}, {agree} agree; {noAns} no answer, {mism} name mismatches");
             }
-            if (yes.Count > 0 && no.Count > 0)
-            {
-                uint yMin = yes.Min(a => (uint)a.P.Uid), yMax = yes.Max(a => (uint)a.P.Uid), nMin = no.Min(a => (uint)a.P.Uid), nMax = no.Max(a => (uint)a.P.Uid);
-                int noAbove = no.Count(a => (uint)a.P.Uid >= yMin), yesBelow = yes.Count(a => (uint)a.P.Uid <= nMax);
-                Log.W($"NFHub newgen check: unique ids - FM newgens {yMin:N0}..{yMax:N0}, not newgens {nMin:N0}..{nMax:N0}; " +
-                      $"{noAbove} not-newgens at or above the lowest newgen id, {yesBelow} newgens at or below the highest not-newgen id");
-            }
-            int madeYes = judged.Count(a => a.Made && Fm(a) == true), madeNo = judged.Count(a => a.Made && Fm(a) == false);
-            int unmadeYes = judged.Count(a => !a.Made && Fm(a) == true);
-            Log.W($"NFHub newgen check (run {_ngRuns}): {asked} asked in {now - _ngRunStart:0.0} s, {judged.Count} judged - FM newgen {yes.Count}, not {no.Count}; " +
-                  $"0 at +0x10: FM newgen {madeYes} / not {madeNo}; FM newgens with their id at +0x10: {unmadeYes}");
-            foreach (var a in list.Where(a => a.Made && NameOk(a) && Fm(a) == false).Take(10))
-                Log.W($"NFHub newgen check: 0 at +0x10 but FM says not newgen: {a.P.Name} (unique id {(uint)a.P.Uid:N0}, born {a.P.Rec.DobYear})");
+            var wrong = judged.Where(a => Fm(a) != a.Mem).ToList();
+            int madeYes = judged.Count(a => a.Made && Fm(a) == true), madeBit = judged.Count(a => a.Made && a.Mem);
+            Log.W($"NFHub newgen check (run {_ngRuns}): {judged.Count - wrong.Count} of {judged.Count} agree with FM's \"Regenerated\" ({asked} asked in {now - _ngRunStart:0.0} s; " +
+                  $"FM newgen {judged.Count(a => Fm(a) == true)}, memory newgen {judged.Count(a => a.Mem)}; made in this session: FM newgen {madeYes}, with the bit {madeBit})");
+            foreach (var a in wrong.Take(15))
+                Log.W($"NFHub newgen check: {a.P.Name}: FM Regenerated '{(a.Regen ?? "").Trim()}', memory {(a.Mem ? "newgen" : "not newgen")} " +
+                      $"({a.Group}, unique id {(uint)a.P.Uid:N0}, born {a.P.Rec.DobYear}, person +0x95 = {a.Kind}{(a.Made ? ", made in this session" : "")})");
 
-            WriteNewgenTsv(list, NameOk, Fm);
+            if (wrong.Count > 0) WriteNewgenTsv(list, NameOk, Fm);   // the bytes only matter when memory and FM disagree
         }
 
         static void WriteNewgenTsv(List<NewgenAsk> list, Func<NewgenAsk, bool> nameOk, Func<NewgenAsk, bool?> fm)
@@ -267,7 +288,7 @@ namespace FM27CAPA
                 using (var sw = new StreamWriter(file, false, new UTF8Encoding(false)))
                 {
                     sw.WriteLine($"# NFHub 0.10.22 newgen check, run {_ngRuns}, in-game date {GameDate.Today:yyyy-MM-dd}; bytes = person object from P{(list.FirstOrDefault(a => a.Bytes != null)?.BytesFrom ?? -NgDumpBefore):+0;-0} (hex, see bytes_from)");
-                    sw.WriteLine("group\tindex\tuid\tuid2_at_read\tuid2_now\tname\tborn_year\tborn_day\tage\tca\tpa\tclub\tfemale\tfm_regenerated\tfm_regenerated_null\tfm_name\tname_ok\tfm_newgen\tbytes_from\tbytes");
+                    sw.WriteLine("group\tindex\tuid\tuid2_at_read\tuid2_now\tname\tborn_year\tborn_day\tage\tca\tpa\tclub\tfemale\tmem_newgen\tkind_95\tfm_regenerated\tfm_regenerated_null\tfm_name\tname_ok\tfm_newgen\tbytes_from\tbytes");
                     var hex = new StringBuilder(NgDumpLen * 2);
                     foreach (var a in list)
                     {
@@ -277,7 +298,7 @@ namespace FM27CAPA
                         bool? f = fm(a);
                         sw.WriteLine(string.Join("\t",
                             a.Group, p.Index, (uint)p.Uid, a.Made ? 0 : (uint)p.Uid, a.Uid2Now, Tsv(p.Name), p.Rec.DobYear, p.Rec.DobDay,
-                            GameDate.AgeOf(p.Rec)?.ToString() ?? "", p.Rec.CA, p.Rec.PA, p.Club, p.Female ? 1 : 0,
+                            GameDate.AgeOf(p.Rec)?.ToString() ?? "", p.Rec.CA, p.Rec.PA, p.Club, p.Female ? 1 : 0, a.Mem ? 1 : 0, a.Kind,
                             Tsv(a.Regen), a.RegenNull ? 1 : 0, Tsv(Clean(a.FmName)), nameOk(a) ? 1 : 0, f.HasValue ? (f.Value ? "1" : "0") : "",
                             a.Bytes != null ? a.BytesFrom.ToString() : "", hex.ToString()));
                     }
