@@ -1333,7 +1333,7 @@ namespace FM27CAPA
         static Button Btn(string text, Action onClick, float width = -1f, float fontSize = 13f, bool repeat = false)
         {
             var b = new Button { text = text };
-            Action run = () => { FlushNumBox(); onClick(); };   // 0.10.18: a number being typed counts first
+            Action run = () => { _probeBtnRan = true; FlushNumBox(); onClick(); };   // 0.10.18: a number being typed counts first (0.10.21: the click probe notes it ran)
             Il2CppSystem.Action a = run;
             _keep.Add(a);
             if (repeat)
