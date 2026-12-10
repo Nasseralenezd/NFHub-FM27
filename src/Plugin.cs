@@ -13,7 +13,7 @@ namespace FM27CAPA
     public class Plugin : BasePlugin
     {
         public const string GUID = "local.fm27.capa";
-        public const string VERSION = "0.10.19";
+        public const string VERSION = "0.10.20";
 
         public static ConfigEntry<bool> CheckForUpdates, ShowProfileBadge, ShowInTables, UseAbilityColumns, SortByTrueValues, ShowHub, OpenProfileFromHub, HideBoardInStaffSearch, HubRoleRatings, RoleNumbersInProfile, PositionNumbersInProfile, LogChannels;
         public static ConfigEntry<string> FacepackFolder, HubLook, CaPaColours, SkinPalette, HubGender, RoleModelAcceptedBuild, DateOrder;

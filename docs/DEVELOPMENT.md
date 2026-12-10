@@ -184,6 +184,10 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     pick other than the managed one gives 0). Dual nationals with another first nationality aren't listed (the
     second nationality isn't read). Club saves never ask. capa.log "NFHub nation:". The status is worked out on
     every tick, so a re-ask (reopen, a player detail) no longer leaves "Finding the club you manage…" for good.
+  - Since 0.10.20 the manager's job (club or nation) is looked up as soon as NFHub opens, in any mode, until it is known
+    (once per save), so the button reads NATION before its first click. Outside CLUB it only repaints the button, the
+    tree and the status (the list shown isn't re-queried) and tries once per open; a CLUB click keeps its own 5 retries
+    (`_clubRetries`, `_noJob` "no job" verdict after them). The lookup's FM requests are released once it is answered.
   - The profile's NFHUB button leaves CLUB / NATION for a player who isn't in that list (and for a name search).
 - **Tabs (0.10.20**, `src/HubTabs.cs`; the user: "+" opens a new tab, a click switches, "×" closes). A row between the
   top sheet and the list, right above the column titles and above a player / staff page (it can't sit in the results
@@ -191,8 +195,9 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   mode, the filters of all three modes, the sorts, MEN / WOMEN / ALL, the filter screen's FIND text and whether it was
   open, its place in the list and the page open in it. The name is automatic: the person on the open page, else the
   preset it still is, else the mode and its filters ("Players: Age up to 21, PA 160+"), else the mode; cut at 26
-  characters. A new tab starts as a plain PLAYERS list (`new Filters()`, staff `AgeMax = 90`, PA / CA / CA sorts,
-  `HubGender`).
+  characters. A new tab starts as a plain PLAYERS list (`new Filters()`, staff `AgeMax = 90`, PA / CA / CA sorts) on
+  MEN (WOMEN in a save whose players are all women; a tab made before the list is read waits as `NewTabWaits` and is
+  decided once it is). The first tab of a game start takes `HubGender`.
   - **How.** The live statics are always the shown tab; the others are snapshots holding no FM requests (people by
     Index, Uid compared only when both are non-zero: FM-made youth read 0). A switch saves the shown tab, closes its page
     and requests (rows, board, VALUE asks; answers stay cached for every tab), puts the other's state straight into
@@ -202,9 +207,11 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     (`MemReader.ByIndex` / `StaffByIndex`, and the pitch dot picked in it). A page no longer found leaves the tab on its list.
   - **NFHub closed and opened:** Close saves the shown tab the same way, so the next open comes back on its page (before
     0.10.20 every open showed the results). Another save: every tab forgets its page, place and marked row (filters stay).
-  - **FM's NFHUB button** (player / staff profile): a tab already on that person comes to the front; else the person
-    gets a new tab, so the shown list stays. The shown tab takes him when it has nothing to lose (no page open, no
-    filter) or when all 8 are in use.
+  - **FM's NFHUB button** (player / staff profile): a tab already on that person (Index, Uid as a check) comes to the
+    front: the shown tab if it is one, else the one left last (`ViewTab.Used`), never on a filter screen left open there.
+    Else the person gets a new tab, so the shown list stays. The shown tab takes him when it has nothing to lose (no page
+    open, no filter, and the matching mode: PLAYERS for a player, STAFF for staff; never a CLUB / NATION list) or when
+    all 8 are in use.
   - Not kept: the scroll inside a player / staff page (one scroll view each, shared), tabs across FM restarts. A VALUE
     sort still goes back to page 1 when FM's last values come in (as before tabs).
   - capa.log "NFHub view tab:" (switch, new, close), and "NFHub view tab N: M matches" for the tab's query.
@@ -226,7 +233,11 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     (`ResetSession`) clears it.
 - **The big filter screen** (FILTERS) opens over the list, which keeps updating behind it. Its
   **FIND** box narrows the whole screen as you type: "pace" finds the attribute, "fra" finds
-  France, "dc" the centre-back chip, "wonder" the preset. Esc or Done closes it. It has four columns:
+  France, "dc" the centre-back chip, "wonder" the preset. Esc or Done closes it. Since 0.10.20 it opens over a player /
+  staff page too, instead of closing it (`DoneFilterPanel`): closed by the user (Done, FILTERS, Esc) with the mode, MEN /
+  WOMEN / ALL and filters as they were when it opened (`PanelSig`, kept per tab, the name box read after taking its focus
+  off), the page is back; anything changed, the new list shows. A tab switch, NFHub's Close and FM's NFHUB button only
+  hide it (`CloseFilterPanel`). It has four columns:
   - **Basics:** age, CA and PA ranges; growth (PA−CA) minimum (players 28+ count as 0); preferred
     foot (left, right, or either = both feet 15+, as the player detail says); **FM underrates** (true
     PA minus the PA FM's scouts believe, at least N; players under 28 only); presets (Wonderkids =
@@ -260,7 +271,7 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     personality values couldn't be read fails a personality slot.
 - **MEN / WOMEN / ALL (0.10.8**; the user: "search only male or female not both in same"). Tabs after PLAYERS /
   STAFF / CLUB, one choice for the player and staff searches (per tab since 0.10.20), Men by default, kept in config
-  `HubGender` (the last one picked; a new tab starts with it). Hidden in
+  `HubGender` (the last one picked; a new tab starts on Men since 0.10.20). Hidden in
   CLUB (one club: all of one kind). The gender is bit 0x10 of the byte at person +0x19 (`MemReader.OffFemale`),
   found 8 Dec 2026 read-only on a live game: set for 9 of 9 women players and 5 of 5 women staff, clear for 10 men
   players and 3 men staff, the only bit splitting both. The filters' league / club tree follows it: a club is a

@@ -45,6 +45,8 @@ The mod only **reads** the game. It never writes to memory and never changes you
 
 - **Filters:** age, CA, PA, growth, preferred foot, positions on a pitch, up to 6 attribute minimums (all 54,
   hidden ones included), personality labels, contract ending, free agents, transfer listed, listed for loan.
+- **Tabs:** up to 8, each with its own list, filters, sort and open player or staff page. **+ New tab** opens one,
+  a click switches, × closes. FM's NFHUB button opens the person in his own tab, so your list stays.
 - **Nationality › League › Club** in one tree: pick a nation, a league or a single club.
 - **MEN / WOMEN / ALL:** search men only, women only, or both. The league and club tree follows your choice.
 - **Presets** in one click: Wonderkids, Hidden gems, Best now, FM underrates, Two-footed, Contract ending, Transfer
