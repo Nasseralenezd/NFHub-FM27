@@ -355,7 +355,23 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   the runner sees in frame E can reach UI Toolkit only in frame E+1's dispatch, after the runner of E+1),
   when that frame's keys have reached the box - reading it in the same frame lost a digit typed with it,
   since the runner's Update runs before UI Toolkit's key dispatch; **Esc** - NFHub drops the
-  edit (`CancelNumBoxEdit`; `NumBoxTick` runs before the Esc branch, so it acts on this frame's focus);
+  edit (`CancelNumBoxEdit`; `NumBoxTick` runs before the Esc branch, so it acts on this frame's focus).
+  Not always in that order (0.10.21): in game, 10 Dec, Unity's TextField took Esc BEFORE the runner saw the
+  key, two of two tries - it put the old text back and ended the edit, `NumBoxTick` let go of the box, and
+  Tick's Esc found no box, so it closed the filter screen too (over a page: the page as well, the filters
+  having changed). `NumBoxTick(enter, esc)` now notes the frame an edit ends without NFHub
+  (`_numEndedFrame`: Unity ended it, or the focus went off the box) and drops an edit that ends in the frame
+  Esc is seen; `EscEndedNumBoxEdit` gives Esc to the box when that end was 0-2 frames ago. The log says which
+  side saw the key first: "NFHub number box: Esc dropped the edit (NFHub saw the key first)" or
+  "(FM's text box saw the key first, N frame(s) before NFHub)" - the game run of the fix logged the second
+  one three of three times, at 0 frames. Why (Unity 6000.3 source, KeyboardTextEditor): Esc on KeyDown, while
+  the inner text element has the focus, calls RestoreValueAndText (the text saved at focus-in, before NFHub
+  empties the box) and MoveFocusToCompositeRoot (focus to the TextField: NumBoxTick's onBox branch). FM.UI uses
+  the uGUI EventSystem path (InputSystemUIInputModule, PanelEventHandler.Update pops the key events during
+  ScriptRunBehaviourUpdate), so UI Toolkit's key dispatch sits beside the runner's Update with no fixed order -
+  the "runner first" above is not guaranteed; the Enter backup is only a fallback. Testing note: a key tap shorter than a frame
+  (a test tool's ~10 ms tap) is missed by the runner's once-a-frame poll while Unity still gets it - hold the
+  key ~0.1 s as a real press does;
   **leaving the box** (a click or Tab elsewhere, the filter screen closing); **any NFHub button**
   (`Btn` runs `FlushNumBox` before its action, so + after typing 15 gives 16 and a preset or Reset all
   isn't undone by a late commit); **Close** and **SetMode** flush too (no edit carried to the next open
