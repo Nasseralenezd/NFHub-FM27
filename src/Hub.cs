@@ -392,10 +392,11 @@ namespace FM27CAPA
             }
             try
             {
-                NumBoxTick(enterPressed);   // 0.10.18: the steppers' number boxes, before Esc (it cancels an edit in a box)
+                NumBoxTick(enterPressed, escPressed);   // 0.10.18: the steppers' number boxes, before Esc (it cancels an edit in a box)
                 if (escPressed)
                 {
                     if (CancelNumBoxEdit()) { }   // 0.10.18: Esc in a number box drops the edit
+                    else if (EscEndedNumBoxEdit()) { }   // 0.10.21: ...also when Unity's box took the key first
                     else if (FilterPanelOpen) DoneFilterPanel();   // Esc closes the filter screen first (over a page: back to it)
                     else if (DetailOpen) CloseDetail();       // then the player detail (back to the results)
                     else { Close("Esc"); return; }
@@ -1428,6 +1429,8 @@ namespace FM27CAPA
         static readonly List<NumBox> _numBoxes = new();
         static NumBox _numFocused;   // the box being typed in (kept by NumBoxTick)
         static bool _typedLogged;
+        static int _numEndedFrame = -100;   // 0.10.21: the frame a box's edit last ended without NFHub's Esc (Unity ended it, or the focus went off it)
+        static int _escLogs;                // 0.10.21: which side saw Esc in a box first, logged a few times per session
 
         static TextField NewNumBox(int value)
         {
@@ -1495,7 +1498,11 @@ namespace FM27CAPA
         /// E+1's dispatch, after the runner of E+1), leaving the box (another box, the filter screen closing),
         /// or any NFHub button (FlushNumBox, before its action).
         /// A whole number is used (clamped); empty or anything else leaves the number as it was.
-        static void NumBoxTick(bool enterPressed)
+        /// 0.10.21: escPressed is this frame's Esc. Unity's TextField can take Esc BEFORE the runner sees the key (in game,
+        /// 10 Dec, two of two tries): it puts the old text back and ends the edit, so this lets go of the box before Tick
+        /// looks at Esc. The frame is noted (_numEndedFrame) for EscEndedNumBoxEdit, and an edit ending in the frame
+        /// Esc is seen is dropped outright, whatever text Unity left in the box.
+        static void NumBoxTick(bool enterPressed, bool escPressed)
         {
             int enterWait = _enterWait;
             _enterWait = 0;
@@ -1505,7 +1512,12 @@ namespace FM27CAPA
             {
                 var left = _numFocused;
                 _numFocused = f;
-                if (left != null) CommitNumBox(left, true);   // left by a click or Tab: the frame's keys are all in
+                if (left != null)
+                {
+                    _numEndedFrame = Time.frameCount;   // Unity's Esc may have taken the focus off it
+                    if (escPressed) DropNumBoxEdit(left);
+                    else CommitNumBox(left, true);   // left by a click or Tab: the frame's keys are all in
+                }
                 if (f != null)
                 {
                     f.Editing = false;
@@ -1528,7 +1540,9 @@ namespace FM27CAPA
             }
             if (!f.Editing) return;   // on the field itself before any typing was seen: not an ended edit
             // Unity ended the edit (Enter keeps what was typed, Esc put the old number back): use it, let go
-            CommitNumBox(f);
+            _numEndedFrame = Time.frameCount;
+            if (escPressed) DropNumBoxEdit(f);   // 0.10.21: Unity took this frame's Esc first
+            else CommitNumBox(f);
             LeaveNumBox(f);
         }
 
@@ -1586,10 +1600,30 @@ namespace FM27CAPA
         {
             var nb = _numFocused;
             if (nb == null) return false;
+            DropNumBoxEdit(nb);
+            LeaveNumBox(nb);
+            if (_escLogs++ < 4) Log.W("NFHub number box: Esc dropped the edit (NFHub saw the key first)");
+            return true;
+        }
+
+        /// The typed text is thrown away: the number in use goes back into the box.
+        static void DropNumBoxEdit(NumBox nb)
+        {
             try { nb.Box.value = nb.Get().ToString(); }
             catch (Exception e) { Log.ErrOnce("NFHub number box", e); }
             nb.Guarded = false;
-            LeaveNumBox(nb);
+        }
+
+        /// 0.10.21: Esc that a box's edit already took. When Unity's TextField sees Esc first, NumBoxTick has let go of
+        /// the box before Tick looks at the key, CancelNumBoxEdit finds no box, and that Esc closed the filter screen
+        /// too (with a page under it, the page as well: in game 10 Dec). An edit that ended without NFHub in this
+        /// frame or the two before owns this Esc; nobody ends an edit and then presses Esc that fast.
+        static bool EscEndedNumBoxEdit()
+        {
+            int ago = Time.frameCount - _numEndedFrame;
+            if (ago < 0 || ago > 2) return false;
+            _numEndedFrame = -100;
+            if (_escLogs++ < 4) Log.W($"NFHub number box: Esc dropped the edit (FM's text box saw the key first, {ago} frame(s) before NFHub); the filter screen stays");
             return true;
         }
 
