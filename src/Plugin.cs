@@ -180,7 +180,6 @@ namespace FM27CAPA
                 bool enter = Down(VK_RETURN);   // 0.10.18: backup for ending a number typed into an NFHub box
                 bool focused = (esc && !_esc) || (enter && !_enter) ? GameFocused() : false;
                 Hub.Tick(esc && !_esc && focused, enter && !_enter && focused);
-                try { Hub.ClickProbeTick(); } catch (Exception e) { Log.ErrOnce("click probe", e); }   // 0.10.21 diagnostic
                 _enter = enter;
                 _esc = esc;
 
