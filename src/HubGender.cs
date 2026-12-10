@@ -64,7 +64,7 @@ namespace FM27CAPA
 
         static void SetGender(int g)
         {
-            if (g == Gender) return;
+            if (g == Gender && _gender != NewTabWaits) return;   // (a waiting new tab: the user's MEN click decides it)
             _gender = g;
             try { Plugin.HubGender.Value = GenderName(g); } catch (Exception e) { Log.ErrOnce("NFHub gender setting", e); }
             Log.W($"NFHub gender: {GenderName(g)}" + (MemReader.Clubs == null ? "" : $" (list read from memory: {GenderCounts()})"));

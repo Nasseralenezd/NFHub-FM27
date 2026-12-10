@@ -158,7 +158,7 @@ namespace FM27CAPA
                     if (_myClub < 0) why = NationWhy(now);
                 }
             }
-            else if (_teamStep == 9)
+            else if (_teamStep == 9 && _clubMode)   // (outside CLUB: one try per open, this frame's timeout included)
             {
                 // no answer in time (FM can be slow right after a load): ask again a few times, 3 s apart; an earlier
                 // club stays shown meanwhile

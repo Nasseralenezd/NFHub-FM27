@@ -325,7 +325,7 @@ namespace FM27CAPA
                 t.PlayerF = _playerF;   // read now: presets and Clear all replace the objects
                 t.StaffF = _staffF;
                 t.ClubF = _clubF;
-                t.Gender = Gender;
+                t.Gender = _gender == NewTabWaits ? NewTabWaits : Gender;   // still waiting for the list: decided on its return
                 t.Find = _filterSearch?.value ?? "";
                 t.Panel = _panelOpen;
                 t.PanelOpenSig = _panelOpen ? _panelSig : null;
@@ -384,7 +384,7 @@ namespace FM27CAPA
             (_sort, _desc) = _modeSorts[t.Mode];
             if (_sort == SortKey.Role && (!_staffMode || F.Role == Staff.Role.Any)) (_sort, _desc) = (_staffMode ? SortKey.CA : SortKey.PA, true);
             if (!SortableNow(_sort)) (_sort, _desc) = (SortKey.CA, true);   // as SetMode
-            _gender = t.Gender;
+            _gender = t.Gender == NewTabWaits && MemReader.All != null ? NewTabGender() : t.Gender;   // (the list came meanwhile)
             if (!(_filterSearch is null)) _filterSearch.value = t.Find ?? "";
             _filterSearchSeen = t.Find ?? "";
             _markIdx = t.MarkIdx;
