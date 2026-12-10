@@ -43,6 +43,9 @@ namespace FM27CAPA
         public int TeamLeague = -1;
         /// A woman (person +0x19 bit 0x10, MemReader.OffFemale; 0.10.8).
         public bool Female;
+        /// 0 at person +0x10 when the list was read: FM made him in this FM session (0.10.14). After the save is loaded
+        /// again FM has written his id there too (9 Dec 2026), so this is NOT a lasting newgen mark (0.10.22 check).
+        public bool MadeThisSession;
     }
 
     /// A club from game memory (verified 2 Dec 2026 on Man City's 39-man squad list, 0 false matches
@@ -693,7 +696,7 @@ namespace FM27CAPA
                     var contractClub = new Dictionary<PlayerInfo, ClubInfo>();   // the club holding the contract (a loanee: the parent club)
                     var contractBuf = new byte[ContractLen];
                     var ownLeagueOf = new Dictionary<PlayerInfo, LeagueInfo>();   // players of B sides in a senior league of their own
-                    int dups = 0;
+                    int dups = 0, staffMade = 0;   // staffMade: staff with 0 at +0x10 (0.10.22 check)
                     // non-player objects that look like staff records, per type: the staff type is the
                     // one with the most of them (other person kinds - officials, journalists - don't pass)
                     var staffByType = new Dictionary<long, List<(int idx, int uid, long p, StaffRecord r)>>();
@@ -720,6 +723,7 @@ namespace FM27CAPA
                                 if (sr == null || otype == 0) continue;
                                 if (!staffByType.TryGetValue(otype, out var sl)) staffByType[otype] = sl = new List<(int, int, long, StaffRecord)>();
                                 sl.Add((idx, uid, p, sr));
+                                if (BitConverter.ToInt32(rec, OffUid2) == 0) staffMade++;
                                 continue;
                             }
                             if (byIndex.ContainsKey(idx)) { dups++; continue; }   // the same player listed twice: keep the first
@@ -735,6 +739,7 @@ namespace FM27CAPA
                                 Search = FoldText(name + " " + formal + " " + (full ?? "")),
                                 Pers = PackPersonality(rec, Pre + Personality.Offset),   // copied: rec is reused for the next person
                                 Female = (rec[Pre + OffFemale] & FemaleBit) != 0,
+                                MadeThisSession = BitConverter.ToInt32(rec, OffUid2) == 0,   // 0.10.22 check
                             };
                             var nat = NationAt(BitConverter.ToInt64(rec, OffNation), nations);
                             if (nat != null) { info.Nation = nat.Id; nat.Players++; }
@@ -839,6 +844,15 @@ namespace FM27CAPA
                         Leagues = leagueList, LeagueById = leagueById, LatestSeasonStart = latestStart,
                     };
                     if (scale.Length > 0) Q("mem: staff job ratings - 20 = " + scale);
+                    try
+                    {
+                        // 0.10.22 check: people FM made in this FM session (0 at +0x10 until the save is loaded again)
+                        var made = list.Where(x => x.MadeThisSession).ToList();
+                        Q($"mem: made by FM in this session (0 at person +0x10): {made.Count:N0} players" +
+                          (made.Count > 0 ? $" (unique ids {made.Min(x => (uint)x.Uid):N0}..{made.Max(x => (uint)x.Uid):N0}, born {made.Min(x => x.Rec.DobYear)}-{made.Max(x => x.Rec.DobYear)})" : "") +
+                          $", {staffMade:N0} staff" + (list.Count > 0 ? $"; all players' unique ids {list.Min(x => (uint)x.Uid):N0}..{list.Max(x => (uint)x.Uid):N0}" : ""));
+                    }
+                    catch (Exception e) { Q("mem: newgen count failed " + e.Message); }   // a log line only: never the index
                     Q(reserveNote);
                     Q($"mem: gender (person +0x19 bit 0x10): {list.Count(x => x.Female):N0} women and {list.Count(x => !x.Female):N0} men players, " +
                       $"{staff.Count(x => x.Female):N0} women and {staff.Count(x => !x.Female):N0} men staff; {clubList.Count(c => c.Female):N0} women's clubs, {leagueList.Count(l => l.Female):N0} women's leagues");

@@ -316,7 +316,9 @@ namespace FM27CAPA
             Req("Regenerated", s =>
             {
                 bool ng = string.Equals((s ?? "").Trim(), "True", StringComparison.OrdinalIgnoreCase) || (s ?? "").Trim() == "1";
-                if (_regenLogs++ < 5) Log.W($"NFHub detail: {p.Name} Regenerated '{(s ?? "").Trim()}'");
+                // 0.10.22 check: every newgen FM names is logged too (none seen yet), with what memory knows of him
+                if (_regenLogs++ < 5 || (ng && _regenTrueLogs++ < 30))
+                    Log.W($"NFHub detail: {p.Name} Regenerated '{(s ?? "").Trim()}' (unique id {(uint)p.Uid:N0}, born {p.Rec?.DobYear}, 0 at +0x10 when read: {p.MadeThisSession})");
                 if (ng != _dNewgen) { _dNewgen = ng; UpdatePersonalityLabels(); }
             });
             // facts (cells of the header grid): person properties that need no screen context
@@ -571,7 +573,7 @@ namespace FM27CAPA
         static bool _dPersFm, _dMediaFm;             // the cell shows FM's own label (not NFHub's)
         static string _dPersFmText, _dMediaFmText;   // FM's own labels for the open player (null: FM doesn't know them)
         static readonly HashSet<string> _labelChecked = new();
-        static int _labelChecks, _labelAgree, _labelLogs, _regenLogs, _mediaSampleLogs;
+        static int _labelChecks, _labelAgree, _labelLogs, _regenLogs, _regenTrueLogs, _mediaSampleLogs;
         static readonly int[] _labelChecksBy = new int[2], _labelAgreeBy = new int[2];   // 0 personality, 1 media handling (0.10.19)
 
         /// When a player detail is left: compare FM's labels with NFHub's (by then FM's "Regenerated", the age and the

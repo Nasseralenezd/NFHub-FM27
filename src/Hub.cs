@@ -165,6 +165,7 @@ namespace FM27CAPA
             ReleaseRowKeys();
             ReleaseBoardAsks();   // the board check's requests in flight (its answers so far stay cached)
             ReleaseValueAsks();   // the VALUE sort's too (asked again on the next open)
+            ReleaseNewgenAsks();   // 0.10.22 check: the rest is asked on the next open
             if (_selfTestAt > 0) { _selfTested = false; _selfTestAt = -1; }   // cancelled unanswered: run it again on the next page
             ForgetTeam();   // asked again on the next open (the manager may have moved)
             StopNationAsk();   // 0.10.19: a nation lookup in flight is asked again on the next open
@@ -190,7 +191,9 @@ namespace FM27CAPA
             ForgetPlace(); _markIdx = -1; _markMode = -1; _detailK = -1;   // the place and the mark were the old save's people (0.10.17)
             ForgetTabPeople();   // 0.10.20: in every tab (their filters stay, as they always have)
             _clubChecked.Clear(); _clubChecks = _clubMismatches = _clubMismatchLogs = 0;   // the club check again for the new save
+            ResetNewgenCheck();   // 0.10.22 check: asked again for the new save
             _selfTested = false;
+            _selfTestOk = false;
             _selfTestAt = -1;
             _selfTestTimeouts = 0;
             ReleaseSelfTest();
@@ -383,7 +386,7 @@ namespace FM27CAPA
             {
                 // FM dropped our tree without a Close (e.g. its root was rebuilt): release what the
                 // open hub still holds. After a normal Close all of these are already empty.
-                if (_rowKeys.Count > 0 || DetailOpen || _selfTestKey.m_key != 0 || _boardAsks.Count > 0 || _valueAsks.Count > 0 || _natKeys.Count > 0)
+                if (_rowKeys.Count > 0 || DetailOpen || _selfTestKey.m_key != 0 || _boardAsks.Count > 0 || _valueAsks.Count > 0 || _natKeys.Count > 0 || _ngAsks.Count > 0)
                 {
                     try { Close("NFHub detached by FM"); }
                     catch (Exception e) { Log.ErrOnce("Hub detach", e); }
@@ -405,6 +408,7 @@ namespace FM27CAPA
                 FilterPanelTick();   // the filter screen's search box narrows it as the user types
                 BoardTick(now);   // staff mode: who on the next pages sits on a board (they drop out of the list)
                 ValueTick(now);   // VALUE sort: FM's values for the whole list, then the list sorted by them
+                NewgenTick(now);   // 0.10.22 check: FM's "Regenerated" for a sample, for diag/newgen_check_*.tsv
                 UpdateNoteTick();   // 0.10.9: the update check's word in the top bar
                 ClubTick(now);    // CLUB mode: which club the manager runs
                 if (DetailTick(now)) return;   // closed after opening a profile
@@ -1129,6 +1133,7 @@ namespace FM27CAPA
                 string got = Fold(Clean(s));
                 bool ok = expectLast.Length > 0 && got.Length > 0 && (got.Contains(expectLast) || Fold(search ?? "").Contains(got));
                 Log.W($"reference self-test: memory '{name}' vs game '{Clean(s)}' -> {(ok ? "OK" : "MISMATCH")}");
+                if (ok) _selfTestOk = true;   // 0.10.22: the newgen check asks FM only after this
                 if (!ok)
                 {
                     _fetchGen++;   // every pending row callback is now stale and can't refill the cells
@@ -1146,6 +1151,7 @@ namespace FM27CAPA
         }
 
         static float _selfTestAt = -1;
+        static bool _selfTestOk;   // 0.10.22: this save's self-test answered with the right name
         static Bindings.Key _selfTestKey;
         static int _extrasAsked, _extrasAnswered, _talliedPages, _selfTestTimeouts;
 
