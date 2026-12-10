@@ -656,11 +656,12 @@ namespace FM27CAPA
             return row;
         }
 
-        /// 0.10.22: a small outlined stamp (the newgen N) on NFHub's screens: dim bold letters in a hairline box, like the
+        /// 0.10.22: a small outlined stamp (the newgen N) on NFHub's screens: sky blue bold letters in a hairline box, like the
         /// TRUE CA / PA tag. Letters only (the skin's fonts lack many symbols). Built hidden: the caller shows it.
         public static Label Stamp(string text, float size)
         {
-            var l = Text(text, size, Hex("#8B949E"), true);
+            // sky blue letters (the user's pick, 11 Dec 2026): Skin's Accent (#5AB5F2 on dark paper, a darker blue on light), Classic #79C0FF
+            var l = Text(text, size, Hex("#79C0FF"), true);
             Ui.Box(l, Color.clear, 2f, Hex("#FFFFFF", 0.25f), 1f);
             Ui.Pad(l, 4f, 0f);
             l.style.flexShrink = new StyleFloat(0f);
