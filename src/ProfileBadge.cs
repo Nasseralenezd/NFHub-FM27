@@ -14,7 +14,8 @@ namespace FM27CAPA
     static class ProfileBadge
     {
         static VisualElement _badge, _host, _panel, _paTile;
-        static Label _caNum, _paNum;
+        static Label _caNum, _paNum, _ng;   // _ng: the NEWGEN stamp after the CA number (0.10.22)
+        static int _ngLogs;
         static PersonData _pd;
         static int _shown = -1;
         static float _next;
@@ -124,6 +125,15 @@ namespace FM27CAPA
 
             if (Plugin.ShowHub.Value) _badge.Add(HubButton(OnHubClick, ref _hubAction));   // 0.9.19: in the free space left of CA
             var caTile = Tile("CURRENT ABILITY", out _caNum, false);
+            // 0.10.22: NEWGEN after the CA number for a player FM made in the save (the user, 11 Dec 2026: "in his FM
+            // profile dosent say anything"; FM never shows it). The number and the stamp share a line inside the tile.
+            _ng = NewgenStamp();
+            var caLine = new VisualElement { pickingMode = PickingMode.Ignore };
+            Ui.Row(caLine);
+            _caNum.RemoveFromHierarchy();
+            caLine.Add(_caNum);
+            caLine.Add(_ng);
+            caTile.Add(caLine);
             _paTile = Tile("POTENTIAL ABILITY  ›", out _paNum, true);
             Ui.Margin(_paTile, 10f, 0f, 0f, 0f);
             _badge.Add(caTile);
@@ -158,6 +168,23 @@ namespace FM27CAPA
             t.Add(cap);
             t.Add(num);
             return t;
+        }
+
+        /// The NEWGEN stamp of FM's profile: sky blue letters in a hairline box, as NFHub's (Th.Stamp), in FM's colours
+        /// (Th.Fm: the same on dark paper, FM's blue and ink on light paper). Built hidden; Render shows and paints it.
+        static Label NewgenStamp()
+        {
+            var l = Ui.Text("NEWGEN", 10f, Th.Fm("#79C0FF"), true);
+            l.AddToClassList("pf-etikett");   // the skin's caption font, as the tile captions; size and colour stay inline
+            l.style.fontSize = new StyleLength(10f);
+            Ui.Box(l, Color.clear, 2f, Th.Fm("#FFFFFF", 0.25f), 1f);
+            Ui.Pad(l, 4f, 0f);
+            Ui.Margin(l, 8f, 0f, 0f, 0f);
+            l.style.flexShrink = new StyleFloat(0f);
+            l.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
+            l.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            l.pickingMode = PickingMode.Ignore;
+            return l;
         }
 
         static Il2CppSystem.Action _paAction, _hubAction;
@@ -213,6 +240,20 @@ namespace FM27CAPA
             if (_pd == null || _caNum is null) return;
             SetNum(_caNum, _pd.CA);
             SetNum(_paNum, _pd.PA);
+            PaintNewgen();
+        }
+
+        /// 0.10.22: NEWGEN shows when memory has his record and its newgen bit (PlayerRecord.Newgen); the colours are
+        /// set on every paint, as FM's paper (light / dark) may be decided only after the badge was built.
+        static void PaintNewgen()
+        {
+            if (_ng is null) return;
+            bool on = _pd != null && _pd.CA >= 0 && _pd.Rec != null && _pd.Rec.Newgen;
+            _ng.style.display = new StyleEnum<DisplayStyle>(on ? DisplayStyle.Flex : DisplayStyle.None);
+            if (!on) return;
+            _ng.style.color = new StyleColor(Th.Fm("#79C0FF"));
+            Ui.Box(_ng, Color.clear, 2f, Th.Fm("#FFFFFF", 0.25f), 1f);
+            if (_ngLogs++ < 5) Log.W($"profile: NEWGEN shown for {_pd.Label} (CA {_pd.CA})");
         }
 
         static void SetNum(Label l, int v)

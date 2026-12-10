@@ -287,10 +287,13 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     for all 72,075 database players, the 6,761 born 2009 or later among them.
   - It stays after a reload. The 0 at +0x10 (0.10.14) does not: FM writes the id there once the save is loaded
     again (`PlayerInfo.MadeThisSession`, kept for the check only).
-  - Open: the 5,093 flagged players FM made when the game started (person +0x95 = 1; the intake ones have 2).
-    The check below asks FM about them; if FM says False, the rule becomes bit and +0x95 = 2.
+  - The 5,093 flagged players FM made when the game started (person +0x95 = 1; the intake ones have 2) are
+    newgens too: FM said True for 60 of 60 asked (11 Dec 2026, 170 of 170 agreeing in all), so the bit alone is
+    the rule.
   - Shown as an N stamp after the name in the list (Skin legend explains it), NEWGEN on the player page (FM's
-    answer wins there once it comes), the **Newgens only** switch (FILTERS, AGE · ABILITY; chip "Newgens"), the
+    answer wins there once it comes), NEWGEN after the CA number on FM's own player profile (the badge; the user:
+    "in his FM profile dosent say anything" - FM never shows it), all in sky blue (the user's pick; Skin's Accent,
+    Th.Fm's blue on light paper), the **Newgens only** switch (FILTERS, AGE · ABILITY; chip "Newgens"), the
     **Young newgens** preset (newgen, age ≤ 21, best PA first; also on the Skin main screen) and the newgen-only
     personality labels (FILTERS → PERSONALITY, group "Newgens only").
   - Check (`HubNewgen.cs`): once per save, while NFHub is open, FM is asked "Regenerated" about about 250
