@@ -406,6 +406,15 @@ namespace FM27CAPA
         /// other close (a tab switch, NFHub's Close, FM's NFHUB button) is CloseFilterPanel: the page stays.
         static void DoneFilterPanel()
         {
+            // the top bar's name box: Esc typed in it puts back the text it had when it got the focus (this frame or the
+            // next, after Tick's poll copied the typed text). Focus off it first, then its text now: the decision is made on
+            // the text that stays, not on one Unity is about to throw away
+            if (!(_name is null))
+            {
+                if (HasFocus(_name)) { try { _name.Blur(); } catch (Exception e) { Log.ErrOnce("NFHub name box blur", e); } }
+                var v = _name.value ?? "";
+                if (v != F.Name) { F.Name = v; _dirty = true; }
+            }
             bool back = _panelOverPage && DetailOpen && PanelSig() == _panelSig;
             CloseFilterPanel();
             if (!DetailOpen) return;

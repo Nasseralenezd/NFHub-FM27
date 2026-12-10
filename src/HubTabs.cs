@@ -301,8 +301,11 @@ namespace FM27CAPA
         static int NewTabGender()
         {
             var all = MemReader.All;
-            return all != null && all.Any() && !all.Any(p => !p.Female) ? 2 : 1;
+            if (all == null) return NewTabWaits;   // no list yet (just after a load): MEN, decided again in Hub.Tick once it is read
+            return all.Length > 0 && !all.Any(p => !p.Female) ? 2 : 1;
         }
+
+        const int NewTabWaits = -2;   // _gender of a new tab made before the player list was read (Gender: MEN until then)
 
         /// The shown tab, as it is now, into its snapshot. From a switch and from Close (before its CloseDetail).
         static void SaveShownTab()
@@ -394,12 +397,13 @@ namespace FM27CAPA
             RefreshTree();
             RefreshAll();   // name box, steppers, modes, presets, column widths, MEN / WOMEN / ALL, sort headers, tabs
             ApplyFilterSearch();
-            // the list's name (RefreshAll just worked it out; the button takes the person's name once ShowTabPage opens his
-            // page) and the page the list opens on (PlaceFromTab: converted when ROWS changed while the tab was hidden)
-            TabLog($"{why}: list '{t.ListTitle}' ({(t.Mode == 1 ? "staff" : t.Mode == 2 ? "club" : "players")}, page {_closedPage + 1}" +
-                   (t.DetailIdx >= 0 ? $", page of {t.DetailName} open" : "") + ")");
             _logQuery = "view tab " + (_tabAt + 1);
             Requery();   // page 0, then PlaceOnOpen: the tab's page and scroll, or the marked person's row
+            // the list's name (RefreshAll worked it out; the button takes the person's name once ShowTabPage opens his page)
+            // and the page the list landed on (PlaceOnOpen ran: the marked person's row at today's ROWS). Before ShowTabPage,
+            // which clears the tab's saved page
+            TabLog($"{why}: list '{t.ListTitle}' ({(t.Mode == 1 ? "staff" : t.Mode == 2 ? "club" : "players")}, page {_page + 1}" +
+                   (t.DetailIdx >= 0 ? $", page of {t.DetailName} open" : "") + ")");
             ShowTabPage(t);
             if (t.Panel)   // 0.10.20 check: over the tab's page too (FILTERS no longer closes it)
             {
@@ -487,18 +491,20 @@ namespace FM27CAPA
         /// tab, unless the shown tab has nothing to lose (a PLAYERS list for a player, a STAFF list for a staff member, with
         /// no page and no filter: never a CLUB / NATION list, which would turn into another mode) or all 8 are in use: then
         /// the shown tab takes him, as before tabs.
-        static bool JumpTab(int idx, bool staff)
+        static bool JumpTab(int idx, int uid, bool staff)
         {
             var shown = ShownTab;
             if (idx >= 0)
             {
+                // by Index, with the Uid as a check (an index FM gave to someone new must not pick the old person's tab)
+                bool On(ViewTab t) => t.DetailIdx == idx && t.DetailStaff == staff && SamePerson(uid, t.DetailUid);
                 int k = -1;
                 bool onShown = DetailOpen ? (staff ? _sdetail?.Index == idx : _detail?.Index == idx)
-                                          : _tabPageHeld && shown.DetailIdx == idx && shown.DetailStaff == staff;
+                                          : _tabPageHeld && On(shown);
                 if (onShown) k = _tabAt;
                 else
                     for (int i = 0; i < _tabs.Count; i++)
-                        if (i != _tabAt && _tabs[i].DetailIdx == idx && _tabs[i].DetailStaff == staff && (k < 0 || _tabs[i].Used > _tabs[k].Used)) k = i;
+                        if (i != _tabAt && On(_tabs[i]) && (k < 0 || _tabs[i].Used > _tabs[k].Used)) k = i;
                 if (k >= 0)
                 {
                     if (k == _tabAt)

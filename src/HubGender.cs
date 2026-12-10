@@ -20,6 +20,7 @@ namespace FM27CAPA
         {
             get
             {
+                if (_gender == NewTabWaits) return 1;   // 0.10.20: a new tab before the list was read (Hub.Tick decides)
                 if (_gender < 0) _gender = ParseGender(Plugin.HubGender?.Value);
                 return _gender;
             }

@@ -417,6 +417,12 @@ namespace FM27CAPA
                         if (++_nameLogs <= 5) Log.W($"NFHub name box: '{v}'");
                     }
                 }
+                // 0.10.20: a new tab made before the list was read gets WOMEN now if every player is a woman (else MEN stays)
+                if (_gender == NewTabWaits && MemReader.All != null)
+                {
+                    _gender = NewTabGender();
+                    if (_gender != 1) { PaintGender(); RefreshTree(); _dirty = true; }
+                }
                 // data changes re-run the query but keep the page; filter changes go back to page 1
                 if (!ReferenceEquals(MemReader.All, _queriedAll)) _autoDirty = true;
                 if (_staffMode && !ReferenceEquals(MemReader.Staff, _queriedStaff)) _autoDirty = true;

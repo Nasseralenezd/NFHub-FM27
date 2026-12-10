@@ -94,11 +94,13 @@ namespace FM27CAPA
         {
             // the CLUB / NATION look follows the job also when it changed outside Tick (another save: ResetSession)
             if (NationJob != _paintedNationJob) RepaintJob();
-            // 0.10.20 check: the job is also looked for outside CLUB, until it is known (once per save; again on an open after
-            // FM didn't answer), so a national-team manager's button reads NATION before its first click. The list shown
-            // then isn't touched (_dirty / _logQuery only in CLUB): only the button, the tree and the status follow.
-            bool jobKnown = _myClub >= 0 || _myNation >= 0 || _noJob || _natStep == 9 || (_teamStep == 9 && _clubRetries >= 5);
-            if (!_clubMode && jobKnown)
+            // 0.10.20 check: the job is also looked for outside CLUB, until it is known (once per save), so a national-team
+            // manager's button reads NATION before its first click. The list shown then isn't touched (_dirty / _logQuery
+            // only in CLUB): only the button, the tree and the status follow. One try per open there: no answer in time
+            // (_teamStep / _natStep 9) waits for the next open (Open resets both), and a CLUB click still gets all 5 retries
+            // of its own (_clubRetries only moves in CLUB; _noJob is set outside it only by FM's own "no team" answers).
+            bool lookupOver = _myClub >= 0 || _myNation >= 0 || _noJob || _natStep == 9 || _teamStep == 9;
+            if (!_clubMode && lookupOver)
             {
                 // left CLUB before FM answered (no detail asking): let the lookup finish or time out, so its requests are released;
                 // answered: released now, also under a player page (the job lookup of 0.10.20 check finishes there too)
