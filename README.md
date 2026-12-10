@@ -108,7 +108,7 @@ The mod only **reads** the game. It never writes to memory and never changes you
 | Shortcut | Action |
 |---|---|
 | `Ctrl` + `F6` | Projected attributes on the open player profile |
-| `Esc` | Close NFHub or its filter screen |
+| `Esc` | Close NFHub or its filter screen (in a number box: cancel the number you typed) |
 | `Ctrl` + `F7` / `Ctrl` + `F8` | Write troubleshooting dumps to the log (only if asked) |
 
 > [!TIP]
