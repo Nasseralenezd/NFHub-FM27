@@ -160,7 +160,8 @@ namespace FM27CAPA
         public static ushort[] ReadForm(long p, int uid)
         {
             var b = new byte[32];
-            if (p == 0 || !Read(p + 0x0C, b, 8) || BitConverter.ToInt32(b, 0) != uid || BitConverter.ToInt32(b, 4) != uid) return null;
+            // 0.10.22: +0x10 may be 0 (people FM made during the save, 0.10.14); their numbers had no form before
+            if (p == 0 || uid <= 0 || !Read(p + 0x0C, b, 8) || BitConverter.ToInt32(b, 0) != uid || !SecondUidOk(uid, BitConverter.ToInt32(b, 4))) return null;
             long rec = ReadI64(p - 0x180);
             if (rec < 0x10000000 || !Read(rec + 0x88, b, 32)) return null;
             var w = new ushort[16];

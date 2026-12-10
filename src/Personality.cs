@@ -21,15 +21,16 @@ namespace FM27CAPA
         const int Amb = 1, Loy = 2, Pre = 3, Pro = 4, Spo = 5, Tem = 6, Con = 7;
 
         /// The 8 values from a person object (players and staff), or null when the object isn't this person any
-        /// more (its unique id at +0x0C and +0x10 must be uid: a stale index entry must not show someone else's)
-        /// or the values don't look like 1-20.
+        /// more (its unique id at +0x0C must be uid, and +0x10 uid or 0: a stale index entry must not show someone
+        /// else's) or the values don't look like 1-20.
         public static byte[] Read(long person, int uid)
         {
             if (person == 0 || uid <= 0) return null;
             var b = new byte[Offset + 8];
             try { if (!MemReader.ReadMem(person, b, b.Length)) return null; }
             catch { return null; }
-            if (BitConverter.ToInt32(b, 0x0C) != uid || BitConverter.ToInt32(b, 0x10) != uid) return null;
+            // 0.10.22: people FM made during the save have 0 at +0x10 (0.10.14); they got no values here before
+            if (BitConverter.ToInt32(b, 0x0C) != uid || !MemReader.SecondUidOk(uid, BitConverter.ToInt32(b, 0x10))) return null;
             var v = new byte[8];
             Array.Copy(b, Offset, v, 0, 8);
             foreach (var x in v) if (x < 1 || x > 20) return null;
