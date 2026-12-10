@@ -126,7 +126,7 @@ namespace FM27CAPA
         /// A new player detail: the roles of his best position.
         static void StartRoles(PlayerInfo p)
         {
-            _rolePos = BestPosition(p.Rec);
+            _rolePos = RoleStartPos(p);   // 0.10.23: the role search's position when he was opened from a role list
             if (_teamStep != 3) ForgetTeam();   // no answer (yet): ask again, with a fresh time limit
             RestartRoles();
         }
@@ -403,6 +403,7 @@ namespace FM27CAPA
                 s.CalcWithForm = withForm?[s.Ip ? 0 : 1];
                 s.Dirty = true;
             }
+            CheckListAgainstPage(rates);   // 0.10.23: the role search's number for him against this page's (log only)
             if (_calcLogs++ < 10)
             {
                 bool scores = _ownNoClub && _ownRef <= 0;   // no reference learned yet: the numbers mean nothing

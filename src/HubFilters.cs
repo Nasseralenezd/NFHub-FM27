@@ -264,6 +264,7 @@ namespace FM27CAPA
         {
             F = NewFilters();
             if (_staffMode && _sort == SortKey.Role) SetSort(SortKey.CA, true);
+            if (!_staffMode && _sort == SortKey.PlayerRole) SetSort(RoleOffSort, true);   // 0.10.23
             _logQuery = "filters cleared";
             FiltersChanged("clear all");
         }
@@ -342,6 +343,9 @@ namespace FM27CAPA
                 if (f.Loans == 1) l.Add(("Out on loan", () => F.Loans = 0));   // 0.10.17
                 if (f.Loans == 2) l.Add(("No players out on loan", () => F.Loans = 0));
                 if (f.Newgens) l.Add(("Newgens", () => F.Newgens = false));   // 0.10.22
+                if (f.RolePhase >= 0)   // 0.10.23
+                    l.Add(("Role: " + RoleLabel(f.RolePhase == 0, f.RoleBit) + (f.RolePhase == 1 ? " (out of possession)" : "") + (f.RoleMin > 0 ? $" {f.RoleMin}+" : "")
+                           + (RoleTablesOff ? " (off on this FM version)" : ""), ClearPlayerRole));
                 if (f.PersLabels.Count > 0)
                     l.Add(("Personality: " + (f.PersLabels.Count <= 3 ? string.Join(", ", PersOrder(f.PersLabels)) : $"{f.PersLabels.Count} labels"), () => F.PersLabels.Clear()));
                 if (f.ContractMonths > 0)
@@ -432,6 +436,7 @@ namespace FM27CAPA
             // (the "+N more" chip): the state it opened with stays the one Done compares with
             if (!_panelOpen) { _panelOverPage = DetailOpen; _panelSig = PanelSig(); }
             RefreshTree();
+            if (F.RolePhase >= 0) _rolePhaseShown = F.RolePhase;   // 0.10.23: the picker opens at the picked role's phase
             _panelOpen = true;
             Th.SheetPaint(_body, false);   // Skin: the screen is desk with its own sheets; the tabs above it on the desk too
             _filterPanel.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
@@ -469,6 +474,7 @@ namespace FM27CAPA
             foreach (var (e, keys) in _searchRows) Show(e, q.Length == 0 || keys.Contains(q));
             foreach (var (e, keys) in _catalogRows) Show(e, q.Length == 0 || keys.Contains(q));
             foreach (var (head, chipKeys) in _roleHeads) Show(head, q.Length == 0 || chipKeys.Any(k => k.Contains(q)));
+            ShowRolePhases();   // 0.10.23: the role picker's in / out of possession blocks (not in _searchRows)
             RefreshTree();   // nations, leagues and clubs that match FIND
         }
 
@@ -498,7 +504,7 @@ namespace FM27CAPA
             _filterSearch.style.color = new StyleColor(Txt);
             StyleInput(_filterSearch);
             left.Add(_filterSearch);
-            var hint = Th.Text("an attribute, a nation, a position, a preset…  (\"pace\", \"fra\", \"dc\", \"wonder\")", 12f, Dim);
+            var hint = Th.Text("an attribute, a nation, a position, a role, a preset…  (\"pace\", \"fra\", \"dc\", \"winger\", \"wonder\")", 12f, Dim);
             Ui.Margin(hint, 12f, 0f, 0f, 0f);
             left.Add(hint);
             var right = new VisualElement();
@@ -861,7 +867,8 @@ namespace FM27CAPA
             s.Append(f.Name).Append('|').Append(f.AgeMin).Append(',').Append(f.AgeMax).Append(',').Append(f.CaMin).Append(',').Append(f.CaMax)
              .Append(',').Append(f.PaMin).Append(',').Append(f.PaMax).Append(',').Append(f.GrowthMin).Append(',').Append(f.FreeAgents)
              .Append(',').Append(f.PosMin).Append(',').Append(f.Foot).Append(',').Append(f.UnderMin).Append(',').Append(f.ContractMonths)
-             .Append(',').Append(f.Role).Append(',').Append(f.JobMatch).Append(',').Append(f.LoanListed).Append(',').Append(f.TransferListed).Append(',').Append(f.Loans).Append(',').Append(f.Newgens).Append('|');
+             .Append(',').Append(f.Role).Append(',').Append(f.JobMatch).Append(',').Append(f.LoanListed).Append(',').Append(f.TransferListed).Append(',').Append(f.Loans).Append(',').Append(f.Newgens)
+             .Append(',').Append(f.RolePhase).Append(',').Append(f.RoleBit).Append(',').Append(f.RoleMin).Append('|');
             foreach (var x in f.PersLabels.OrderBy(x => x, StringComparer.Ordinal)) s.Append(x).Append(',');
             s.Append('|');
             foreach (var x in f.Nations.OrderBy(x => x)) s.Append(x).Append(',');
@@ -925,6 +932,7 @@ namespace FM27CAPA
             var clear = Btn("Clear positions", () => { for (int i = 0; i < 15; i++) F.Pos[i] = false; FiltersChanged("positions cleared"); }, -1f, 12f);
             Ui.Margin(clear, 0f, 8f, 0f, 0f);
             c.Add(clear);
+            BuildRoleSearch(c);   // 0.10.23: players by tactic role (HubRoleSearch)
             return c;
         }
 

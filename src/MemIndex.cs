@@ -48,6 +48,11 @@ namespace FM27CAPA
         public bool MadeThisSession;
         /// A newgen: a player FM made itself during the save (PlayerRecord.Newgen, person +0x18 bit 0x08; 0.10.22).
         public bool Newgen => Rec != null && Rec.Newgen;
+        /// 0.10.23, the role search (Hub, main thread only): his score in the picked role (RoleModel.ScoreBest without
+        /// form; -1: FM wouldn't rate him in it), where (a MemReader.PosNames index), and for which role and positions
+        /// (Hub.RoleKeyOf; 0 = never scored). A new list makes new PlayerInfo objects, so nothing outlives the data.
+        internal int RoleKey, RoleScore = -1;
+        internal sbyte RolePos = -1;
     }
 
     /// A club from game memory (verified 2 Dec 2026 on Man City's 39-man squad list, 0 false matches

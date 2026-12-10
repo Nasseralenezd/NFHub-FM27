@@ -168,7 +168,7 @@ namespace FM27CAPA
             if (!(_sdetailCol is null)) _sdetailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             _detailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
             TabRowPad();
-            _rolePos = BestPosition(p.Rec);
+            _rolePos = RoleStartPos(p);   // 0.10.23: at the list's role position (StartRoles too: the ring is drawn first)
             UpdateStepper();
             RenderDetail();
             FetchDetailExtras(p);

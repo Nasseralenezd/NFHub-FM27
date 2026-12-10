@@ -29,6 +29,9 @@ namespace FM27CAPA
             public bool TransferListed;                     // players: only those their club has transfer listed (0.9.22)
             public int Loans;                               // players: 0 any, 1 only players out on loan, 2 no loan players (0.10.17)
             public bool Newgens;                            // players: only newgens, the players FM made in the save (PlayerInfo.Newgen; 0.10.22)
+            /// 0.10.23, players: a tactic role as (RolePhase 0 in / 1 out of possession, -1 none; RoleBit = RoleData bit), never
+            /// its name: the list keeps the players FM would rate in it, best first. RoleMin = role ability at least (0 off).
+            public int RolePhase = -1, RoleBit, RoleMin;
             public readonly HashSet<string> PersLabels = new();   // players: personality labels (NFHub's from memory); empty = any
             // players
             public readonly bool[] Pos = new bool[15];
@@ -45,7 +48,7 @@ namespace FM27CAPA
             public bool JobMatch = true;           // with a Role: only people whose job is that job (or who want it, as free agents)
         }
 
-        enum SortKey { Name, Age, CA, PA, FmPa, Growth, Role, Contract, Pos, Club, Nation, Value }
+        enum SortKey { Name, Age, CA, PA, FmPa, Growth, Role, Contract, Pos, Club, Nation, Value, PlayerRole }   // Role: staff jobs; PlayerRole: the role search (0.10.23)
 
         class RowUi
         {
@@ -53,6 +56,8 @@ namespace FM27CAPA
             public Label Name, Age, Pos, Club, Nation, CA, PA, FmPa, Growth, Contract, Value;
             public VisualElement CaBar, PaBar;   // Skin: the 3px value bars under CA / PA (null in Classic)
             public Label Ng;                     // the N stamp after a newgen's name (0.10.22; hidden for staff)
+            public VisualElement RoleBox, RoleBar;   // 0.10.23: the ROLE cell (shown while a role is picked) and its Skin value bar
+            public Label RoleAb, RolePos, RoleNum;   // role ability, where, NFHub's 1-20 number
         }
 
         /// Contract end as a sortable number (year * 400 + day of year); int.MaxValue = none (free agent, or no end date).
@@ -408,6 +413,7 @@ namespace FM27CAPA
                 }
                 float now = Time.realtimeSinceStartup;
                 FilterPanelTick();   // the filter screen's search box narrows it as the user types
+                RoleCellsTick(now);   // 0.10.23: the ROLE column's ≈ numbers follow the team, FM's date and the check
                 BoardTick(now);   // staff mode: who on the next pages sits on a board (they drop out of the list)
                 ValueTick(now);   // VALUE sort: FM's values for the whole list, then the list sorted by them
                 NewgenTick(now);   // 0.10.22 check: FM's "Regenerated" for a sample, for diag/newgen_check_*.tsv
@@ -513,6 +519,7 @@ namespace FM27CAPA
             _queriedAll = all;
             _dateAtQuery = GameDate.Today;
             _listedAtQuery = MemReader.ListedStamp;
+            if (_sort == SortKey.PlayerRole && !RoleSearchOn(F)) SetSort(RoleOffSort, true);   // 0.10.23: before sorting: the role went (a chip, a preset, a tab)
             var res = new List<PlayerInfo>(4096);
             bool natList = NationList;   // 0.10.19: CLUB for a national-team manager = his nation's players
             int onlyClub = _clubMode && !natList ? _myClub : -2;   // CLUB: the manager's club; none until it is known (-1 would be the free agents)
@@ -545,6 +552,11 @@ namespace FM27CAPA
                 var clubs = !OneClub && F.Clubs.Count > 0 ? F.Clubs : null;     // CLUB: one club already (the tree offers nations only)
                 var leagues = !OneClub && F.Leagues.Count > 0 ? F.Leagues : null;   // a club's league = its first team's (MemIndex)
                 int lfIdx = MemReader.AttrIndex["LeftFoot"], rfIdx = MemReader.AttrIndex["RightFoot"];
+                // 0.10.23, the role search: each player's score in the role, worked out once per role and positions (kept on
+                // PlayerInfo) and only for players every other filter keeps - so typing a name costs one compare each
+                bool roleOn = RoleSearchOn(F), roleIp = F.RolePhase == 0;
+                int roleBit = F.RoleBit, roleMask = roleOn ? RoleMaskOf(F) : 0, roleKey = roleOn ? RoleKeyOf(F, roleMask) : 0, roleMin = F.RoleMin, scored = 0;
+                var roleSw = roleOn ? System.Diagnostics.Stopwatch.StartNew() : null;
                 foreach (var p in all)
                 {
                     if (onlyClub >= 0 && p.Club != onlyClub && p.ContractClub != onlyClub) continue;   // at the club, or its own player out on loan
@@ -595,10 +607,22 @@ namespace FM27CAPA
                         if (lbl == null || !persLabels.Contains(lbl)) continue;
                     }
                     if (q.Length > 0 && (p.Search == null || p.Search.IndexOf(q, StringComparison.Ordinal) < 0)) continue;
+                    if (roleOn)   // last: only the players every other filter keeps are scored
+                    {
+                        if (p.RoleKey != roleKey)
+                        {
+                            p.RoleScore = RoleModel.ScoreBest(_rp.Set(r), null, roleIp, roleBit, roleMask, out int rp);
+                            p.RolePos = (sbyte)rp;
+                            p.RoleKey = roleKey;
+                            scored++;
+                        }
+                        if (p.RoleScore < 0 || (roleMin > 0 && RoleModel.Ability(p.RoleScore) < roleMin)) continue;
+                    }
                     res.Add(p);
                     if (grow != null) grow[p] = room;
                 }
                 res.Sort(Comparer(grow));
+                if (roleOn) LogRoleQuery(roleKey, roleMask, res.Count, all.Length, scored, roleSw.Elapsed.TotalMilliseconds);
             }
             _results = res;
             ValueQueried(res);   // VALUE sort: which values FM still has to give (the list is sorted again once they are in)
@@ -671,6 +695,7 @@ namespace FM27CAPA
                 SortKey.Club => (a, b) => ClubRank(a.Club).CompareTo(ClubRank(b.Club)),
                 SortKey.Nation => (a, b) => NationRank(a.Nation).CompareTo(NationRank(b.Nation)),
                 SortKey.Value => (a, b) => ValueKey(a).CompareTo(ValueKey(b)),
+                SortKey.PlayerRole => (a, b) => a.RoleScore.CompareTo(b.RoleScore),   // 0.10.23: the score, not the rounded ability (fewer ties)
                 _ => (a, b) => a.Rec.PA.CompareTo(b.Rec.PA),
             };
             return (a, b) =>
@@ -699,6 +724,7 @@ namespace FM27CAPA
             SortKey.Club => ClubRank(p.Club) == int.MaxValue,
             SortKey.Nation => NationRank(p.Nation) == int.MaxValue,
             SortKey.Value => ValueKey(p) < 0,
+            SortKey.PlayerRole => p.RoleScore < 0,
             _ => false,
         };
 
@@ -760,7 +786,8 @@ namespace FM27CAPA
         /// Header clicks that sort the shown mode: staff have no position, transfer value, FM PA or contract here, and
         /// their job and club come from FM row by row (nothing to sort the whole list by).
         static bool SortableNow(SortKey key) =>
-            !_staffMode || !(key is SortKey.Pos or SortKey.Club or SortKey.Value or SortKey.FmPa or SortKey.Contract);
+            key == SortKey.PlayerRole ? !_staffMode && F.RolePhase >= 0   // 0.10.23: ROLE sorts while a role is picked
+            : !_staffMode || !(key is SortKey.Pos or SortKey.Club or SortKey.Value or SortKey.FmPa or SortKey.Contract);
 
         /// The first click on a header: A-Z for names, clubs, nations, positions (goalkeepers first), the soonest contract
         /// end first; highest first for the rest.
@@ -781,6 +808,7 @@ namespace FM27CAPA
             int pages = Math.Max(1, (_results.Count + PageSize - 1) / PageSize);
             _page = Math.Max(0, Math.Min(_page, pages - 1));
             int start = _page * PageSize;
+            bool roleCol = SyncRoleColumn();   // 0.10.23: the ROLE column while a role is picked
             // the name self-test (once): whichever row with a name to compare asks FM first - rows ask once on screen
             for (int i = 0; i < _rows.Count; i++)
             {
@@ -802,6 +830,7 @@ namespace FM27CAPA
                 Th.ValueBar(row.CaBar, r.CA);
                 Th.ValueBar(row.PaBar, r.PA);
                 PaintMark(row, !_markStaff && p.Index == _markIdx);
+                if (roleCol) PaintRoleCell(row, p);
                 // FM's own potential estimate (what its scouts and wonderkid lists go by), dim next to the true PA
                 row.FmPa.text = r.PerceivedPA > 0 ? r.PerceivedPA.ToString() : "–";
                 row.FmPa.style.color = new StyleColor(Dim);
@@ -826,6 +855,7 @@ namespace FM27CAPA
                 _rowFetch[i] = () => FetchExtras(rw, pl, gen, test);   // asked once the row is on screen
             }
             if (!(_pageLabel is null)) _pageLabel.text = $"{_page + 1} / {pages}";
+            if (roleCol) RolePagePainted();
             ScrollTopIfAsked();
             FetchVisibleRows();
         }
@@ -1778,6 +1808,7 @@ namespace FM27CAPA
             Show(_hdrFmPa, !_staffMode);
             Show(_hdrContract, !_staffMode);
             foreach (var r in _rows) { Show(r.FmPa, !_staffMode); Show(r.Contract, !_staffMode); }
+            SyncRoleColumn();   // 0.10.23: ROLE while a role is picked (players)
             PaintSortHeaders();   // the titles of the mode (JOB, BEST AT / ROLE RATING) and its sort
         }
 
@@ -1798,6 +1829,7 @@ namespace FM27CAPA
             bool staff = _staffMode;
             (_sort, _desc) = _modeSorts[mode];
             if (_sort == SortKey.Role && (!staff || F.Role == Staff.Role.Any)) (_sort, _desc) = (staff ? SortKey.CA : SortKey.PA, true);
+            if (_sort == SortKey.PlayerRole && (staff || F.RolePhase < 0)) (_sort, _desc) = (staff || _clubMode ? SortKey.CA : SortKey.PA, true);   // 0.10.23
             if (!SortableNow(_sort)) (_sort, _desc) = (SortKey.CA, true);   // staff: no position / club / value sort
             RefreshTree();   // most people of the mode now shown first; leagues and clubs only for players
             RefreshAll();
@@ -1829,6 +1861,7 @@ namespace FM27CAPA
         {
             ("NAME", 330f, SortKey.Name), ("AGE", 64f, SortKey.Age), ("POSITION", 190f, SortKey.Pos),
             ("CLUB", 260f, SortKey.Club), ("NATION", 180f, SortKey.Nation), ("CA", 70f, SortKey.CA), ("PA", 70f, SortKey.PA),
+            ("ROLE", 136f, SortKey.PlayerRole),   // 0.10.23: shown while a role is picked (SyncRoleColumn)
             ("FM PA", 76f, SortKey.FmPa), ("+/-", 60f, SortKey.Growth), ("CONTRACT", 104f, SortKey.Contract), ("VALUE", 230f, SortKey.Value),
         };
         static VisualElement _hdrFmPa, _hdrContract;   // players only (staff: no FM estimate; contracts not read)
@@ -1906,6 +1939,7 @@ namespace FM27CAPA
                 }
             }
             col.Add(hdr);
+            col.Add(BuildRoleNote());   // 0.10.23: what the ROLE column shows, while a role is picked
 
             // rows, in a scroll view (a page holds up to 200; the column's height is fixed by the screen)
             _rowsScroll = new ScrollView(ScrollViewMode.Vertical);
@@ -1976,6 +2010,7 @@ namespace FM27CAPA
             row.CA = Cell("CA", 14f, true);
             row.PA = Cell("PA", 14f, true);
             if (Th.Skin) { row.CaBar = SkinNumber(row.CA); row.PaBar = SkinNumber(row.PA); }
+            MakeRoleCell(row);   // 0.10.23: ROLE (hidden until a role is picked)
             row.FmPa = Cell("FM PA");
             row.Growth = Cell("+/-");
             row.Contract = Cell("CONTRACT");

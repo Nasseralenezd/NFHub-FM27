@@ -101,6 +101,59 @@ namespace FM27CAPA
             return s;
         }
 
+        /// 0.10.23, the role search's list: what ReadRoleSave reads for the manager's team, read once for a whole page
+        /// (not once per player): the Save without a reference, the club object, its value and its home-nation value
+        /// (ReferenceFor picks one per player). ReadRoleSave stays as it was - the player page's path, checked against
+        /// FM's own numbers - so the same reads live in both; the list compares itself with the page in game
+        /// ("NFHub role list check" in capa.log). Keep the two in step.
+        public sealed class RoleTeam { public RoleModel.Save Save; public long Club; public int Value, HomeValue; public string Short; }
+
+        public static RoleTeam ReadRoleTeam(int teamId, out string why)
+        {
+            why = null;
+            if (teamId < 0) { why = "the manager has no team"; return null; }
+            bool known = RoleBuildKnown;
+            var club = Clubs?.FirstOrDefault(c => c.FirstTeam != 0 && c.FirstTeamId == teamId);
+            if (club == null)
+            {
+                var n = new RoleModel.Save { Reference = 0, Level = 0, Known = known, NoClub = true, NoTeamForm = true };
+                if (!ReadFormBase(n, known, out string nform)) { why = nform; return null; }
+                n.Text = $"team {teamId} (no club's first team: a national team?), {nform}";
+                return new RoleTeam { Save = n };
+            }
+            var b = new byte[0x58];
+            if (!Read(club.FirstTeam, b, b.Length) || BitConverter.ToInt32(b, 8) != teamId || b[0x28] != 0)
+            {
+                why = "the team object moved";
+                return null;
+            }
+            long c0 = BitConverter.ToInt64(b, 0x30), league = BitConverter.ToInt64(b, 0x50);
+            var v = new byte[4];
+            if (!Read(ReadI64(c0 + 0x100) + 0xC4, v, 4)) { why = "no club value"; return null; }
+            int value = BitConverter.ToInt32(v, 0);
+            int home = Read(ReadI64(c0 + 0x108) + 0x1C8, v, 4) ? Math.Max(0, BitConverter.ToInt32(v, 0)) : 0;
+            int level = 0;
+            if (league != 0)
+            {
+                if (!Read(league + 0x188, v, 2)) { why = "no league level"; return null; }
+                level = Math.Max(1, BitConverter.ToInt16(v, 0) / 10);
+                if (level > 30) { why = $"league level {level}"; return null; }
+            }
+            var s = new RoleModel.Save { Reference = value >= 1000 && value <= 100000 ? RoleModel.Reference(value) : 0, Level = level, Known = known };
+            if (!ReadFormBase(s, known, out string form)) { why = form; return null; }
+            s.Text = $"{club.Short}: club value {value}{(home > 0 ? $" (home nation {home})" : "")}, league level {level}, {form}";
+            return new RoleTeam { Save = s, Club = c0, Value = value, HomeValue = home, Short = club.Short };
+        }
+
+        /// The reference one player of a club team is measured against (as ReadRoleSave): the club's home-nation value
+        /// for a player of its own nation when it has one, else the club value; -1 when that value is out of range.
+        public static int ReferenceFor(RoleTeam t, long person, out bool home)
+        {
+            home = t.Club != 0 && t.HomeValue > 0 && person != 0 && IsHome(person, t.Club);
+            int v = home ? t.HomeValue : t.Value;
+            return v >= 1000 && v <= 100000 ? RoleModel.Reference(v) : -1;
+        }
+
         /// Not a foreigner at the club: his first nation (P+0x68) or another one of his (the vector behind P+0x78:
         /// 16-byte entries with a nation pointer, kind 8 at +0xA, type 9 / 0x65 / 0x6D at +0xB, not 0x58 at +0xD) is the
         /// club's country (+0xD8) or the country it plays for (+0xE8; Wellington Phoenix: Australia / New Zealand).

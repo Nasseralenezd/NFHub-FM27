@@ -166,6 +166,7 @@ namespace FM27CAPA
             int pages = Math.Max(1, (_staffResults.Count + PageSize - 1) / PageSize);
             _page = Math.Max(0, Math.Min(_page, pages - 1));
             int start = _page * PageSize;
+            SyncRoleColumn();   // 0.10.23: no ROLE column for staff (the rows are shared with PLAYERS)
             _shownStaff.Clear();
             for (int k = start; k < Math.Min(start + PageSize, _staffResults.Count); k++) _shownStaff.Add(_staffResults[k].Index);
             // the name self-test (once): whichever row with a name to compare asks FM first - rows ask once on screen

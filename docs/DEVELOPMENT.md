@@ -596,6 +596,38 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
         play-style term after day 300 of a season. Most players are 11-13 at a top club: the number is relative to it.
         Two in-possession and ten out-of-possession role names are guesses until FM shows its own.
       - Research data and scripts: `research/roles/`.
+    - **Role search** (0.10.23, `src/HubRoleSearch.cs`): FILTERS has a ROLE part under POSITIONS. It lists FM's
+      tactic roles by pitch line, in possession (49 buttons) or out of possession (39), and FIND knows them by name,
+      line, position and older names ("inverted", "bpd", "f9"). Picking a role keeps the players FM would rate in it
+      (position rating 12+ after FM's adjustments, at any position the role is played at; with pitch picks that carry
+      the role, only those) and sorts them best first. The list gets a ROLE column with three parts:
+      - **Role ability**: the role score without form ÷ 220, on the CA scale (`RoleModel.ScoreBest`, `Ability`).
+      - **Position**: where he is best in the role.
+      - **≈17 in blue**: NFHub's estimate of FM's 1-20 number. Shown from the start (the user's choice), not only
+        once the page's check accepted the numbers.
+
+      How it works:
+      - The order uses the raw score without form, so the query reads no memory. The score is kept on PlayerInfo per
+        role and positions, and the order doesn't move after a match.
+      - A sort and filter run over all 94,000 players takes 2-5 ms on a PC (harness).
+      - "Role ability at least" (100+-160+) filters on the ability.
+      - The ≈ number is worked out as on the player page (form, age on FM's date, the club's reference for him;
+        `MemReader.ReadRoleTeam` + `ReferenceFor`, read once per page), for the rows on screen only.
+      - It follows the team, FM's date and the page's check every 0.5 s without a new query.
+      - It is hidden in these cases:
+        - for your own club's players (FM rates them itself, the young ones on its youth scale);
+        - for a national team until the page has learned its reference;
+        - when the page's check finds NFHub's numbers more than 1 off on over 10% of 30+ rows.
+      - Opening a player from a role list opens his page at the list's position.
+      - Harness (11 Dec 2026, 94,000 made-up players): `ScoreBest` equals `RoleModel.Rate`'s row for every player ×
+        position × role, with and without form, club and national team: 107 million checks, 0 mismatches.
+
+      capa.log lines:
+      - "NFHub role search: ... N of M players, K scored now, query X ms"
+      - "NFHub role list numbers: shown / hidden - why"
+      - "NFHub role list: n ≈ numbers worked out for this page ..."
+      - "NFHub role list check: <player> <pos> <role>: page a (score) / list b (score)", which compares the page's
+        number for an opened player with the list's
     - The stars are FM's: compared with your team, and as far as your scouts know the player.
       capa.log: "NFHub roles: ..." and "NFHub role row: ..." for the first few.
   - every attribute with its estimated value at PA (no arrows from 28), plus hidden attributes and the eight

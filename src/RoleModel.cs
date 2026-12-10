@@ -21,10 +21,15 @@ namespace FM27CAPA
             public int CA, BestIp, BestOop, Natural, Reputation = 0, Age = 27;   // Reputation: only with a judge below 20
             public ushort[] Form;           // FM's last 16 match ratings (null: not readable)
 
-            public Player(PlayerRecord r)
+            public Player(PlayerRecord r) => Set(r);
+
+            /// 0.10.23: the role search scores every player with one reused Player (no garbage per player).
+            public Player Set(PlayerRecord r)
             {
                 Pos = r.Positions; Attrs = r.Attrs; CA = r.CA;
                 BestIp = r.BestIp; BestOop = r.BestOop; Natural = r.NaturalRole;
+                Reputation = 0; Age = 27; Form = null;
+                return this;
             }
 
             public Player() { }
@@ -61,6 +66,61 @@ namespace FM27CAPA
         const int Determination = 51, Consistency = 44, NaturalFitness = 50, ImportantMatches = 47;
 
         static readonly RoleData.Role[] _ip = ByBit(RoleData.Ip), _oop = ByBit(RoleData.Oop);
+
+        /// 0.10.23: per role bit, the positions (bit i = MemReader.PosNames[i]) FM offers it at. After _ip / _oop: static
+        /// fields start in text order.
+        static readonly int[] _ipPos = PosMasks(true), _oopPos = PosMasks(false);
+
+        /// What the role search measures with: no form (year 0: Average gives 0), FM's judge 20.
+        static readonly Save NoForm = new Save();
+
+        static int[] PosMasks(bool ip)
+        {
+            var a = new int[64];
+            var roles = ip ? _ip : _oop;
+            for (int i = 0; i < 15; i++)
+            {
+                if (Mask[i] == 0) continue;
+                ulong at = ip ? RoleData.IpAt[i] : RoleData.OopAt[i];
+                for (int bit = 0; bit < 64; bit++)
+                    if ((at >> bit & 1) != 0 && roles[bit] != null) a[bit] |= 1 << i;
+            }
+            return a;
+        }
+
+        /// The positions (bit i = MemReader.PosNames[i]) FM offers a role at; 0 for an unknown role.
+        public static int PositionsOf(bool inPossession, int bit) => bit < 0 || bit > 63 ? 0 : (inPossession ? _ipPos : _oopPos)[bit];
+
+        /// 0.10.23, the role search: the player's best score in one role over the positions in posMask that FM offers
+        /// it at and rates him at (rating 12+ after FM's adjustments, as Rate). The same numbers as Rate's row for that
+        /// role at that position. s null: no form, judge 20 (the list's order). pos: where the best score is (the
+        /// first position on a tie); -1 and -1 when FM wouldn't rate him in the role anywhere in posMask.
+        public static int ScoreBest(Player p, Save s, bool inPossession, int bit, int posMask, out int pos)
+        {
+            pos = -1;
+            int m = PositionsOf(inPossession, bit) & posMask;
+            if (m == 0) return -1;
+            var sv = s ?? NoForm;
+            float avg = 0f, plain = 0f;
+            bool have = false;
+            int best = -1;
+            for (int i = 0; i < 15; i++)
+            {
+                if ((m >> i & 1) == 0 || Familiarity(i, p.Pos) < 12) continue;
+                if (!have)
+                {
+                    have = true;
+                    if (s != null) { avg = s.NoTeamForm ? 0f : Average(p.Form, s.Level, s.Year); plain = Average(p.Form, 0, s.Year); }
+                }
+                int sc = inPossession ? IpScore(p, sv, bit, i, avg) : OopScore(p, sv, bit, i, avg, plain);
+                if (sc > best) { best = sc; pos = i; }
+            }
+            return best;
+        }
+
+        /// A score on the CA scale (score / 220, rounded): "role ability". -1 for no score. Can be a few points above
+        /// CA (Personal's nudges; out of possession FM's raw fit when it stored no best fit).
+        public static int Ability(int score) => score < 0 ? -1 : Math.Min(200, Math.Max(1, (score + 110) / 220));
 
         static RoleData.Role[] ByBit(RoleData.Role[] roles)
         {
@@ -280,11 +340,14 @@ namespace FM27CAPA
         static int BestPosition(byte[] p)
         {
             if (p[0] > 19) return 0;
-            foreach (int min in new[] { 20, 15 })
-                foreach (int i in new[] { DL, DC, DR, DM, ML, MC, MR, AML, AMC, AMR, 12, WBL, WBR })
+            foreach (int min in NatMins)
+                foreach (int i in NatOrder)
                     if (p[i] >= min) return i;
             return -1;
         }
+
+        // 0.10.23: once, not two arrays per call (the role search scores tens of thousands of players)
+        static readonly int[] NatMins = { 20, 15 }, NatOrder = { DL, DC, DR, DM, ML, MC, MR, AML, AMC, AMR, 12, WBL, WBR };
 
         static int Line(int i)
         {

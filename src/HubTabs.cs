@@ -236,6 +236,7 @@ namespace FM27CAPA
                 {
                     if (label.StartsWith("Name: ", StringComparison.Ordinal)) { parts.Insert(0, "\"" + label.Substring(6) + "\""); continue; }
                     int cut = label.IndexOf(" (waits", StringComparison.Ordinal);
+                    if (cut < 0) cut = label.IndexOf(" (off on", StringComparison.Ordinal);   // 0.10.23: the role chip's "(off on this FM version)"
                     parts.Add(cut > 0 ? label.Substring(0, cut) : label);
                 }
                 return parts.Count == 0 ? mode : mode + ": " + string.Join(", ", parts);
@@ -383,6 +384,7 @@ namespace FM27CAPA
             Array.Copy(t.Sorts, _modeSorts, 3);
             (_sort, _desc) = _modeSorts[t.Mode];
             if (_sort == SortKey.Role && (!_staffMode || F.Role == Staff.Role.Any)) (_sort, _desc) = (_staffMode ? SortKey.CA : SortKey.PA, true);
+            if (_sort == SortKey.PlayerRole && (_staffMode || F.RolePhase < 0)) (_sort, _desc) = (_staffMode || _clubMode ? SortKey.CA : SortKey.PA, true);   // 0.10.23
             if (!SortableNow(_sort)) (_sort, _desc) = (SortKey.CA, true);   // as SetMode
             _gender = t.Gender == NewTabWaits && MemReader.All != null ? NewTabGender() : t.Gender;   // (the list came meanwhile)
             if (!(_filterSearch is null)) _filterSearch.value = t.Find ?? "";

@@ -1,0 +1,483 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEngine;
+using UnityEngine.UIElements;
+
+namespace FM27CAPA
+{
+    /// The role search (0.10.23): pick a tactic role (FILTERS, under POSITIONS) and the list keeps the players FM would
+    /// rate in it, best first, with a ROLE column.
+    ///
+    /// The order and the filter use NFHub's role score WITHOUT form (RoleModel.ScoreBest, s = null): it comes from the
+    /// player record alone, so the query reads no memory and the order doesn't jump with the team, the date or a match.
+    /// ROLE shows that score on the CA scale ("role ability", score / 220) and the position he is best at in the role.
+    /// The same numbers as the player page's (checked on 107 million rows against RoleModel.Rate, 11 Dec 2026).
+    ///
+    /// Next to it a blue "≈17": NFHub's 1-20 role number against the manager's club, worked out as on the player page
+    /// (with form, FM's date, the club's reference) for the rows on screen only. Shown as an estimate from the start (the
+    /// user's choice, 11 Dec 2026), not only once the page's check against FM's own numbers accepted them; hidden when
+    /// that check finds them more than 1 off too often, for the manager's own club players (FM rates them itself, the
+    /// young ones on its youth scale) and for a national team until the page has learned its reference.
+    static partial class Hub
+    {
+        static readonly RoleModel.Player _rp = new();            // one reused player for the query (no garbage per player)
+        static int _rolePhaseShown;                              // the picker shows in (0) or out of (1) possession roles
+        static readonly VisualElement[] _rolePhaseBlocks = new VisualElement[2];
+        static readonly List<string>[] _rolePhaseKeys = { new(), new() };   // FIND keys of each block's roles
+        static Label _roleNote, _roleOffNote;
+        static VisualElement _roleMinBox;
+        static int _roleQueryLogs, _lastLoggedRoleKey;
+        static readonly int[] RoleMins = { 0, 100, 120, 140, 160 };
+
+        /// The pitch lines of the picker, top to bottom: title and the positions (MemReader.PosNames) a role is listed under.
+        static readonly (string title, string[] pos)[] RoleLines =
+        {
+            ("STRIKER", new[] { "ST" }), ("ATTACKING MIDFIELD", new[] { "AMC" }), ("WINGER", new[] { "AML", "AMR" }),
+            ("CENTRAL MIDFIELD", new[] { "MC" }), ("WIDE MIDFIELD", new[] { "ML", "MR" }), ("DEFENSIVE MIDFIELD", new[] { "DM" }),
+            ("WING-BACK", new[] { "WBL", "WBR" }), ("FULL-BACK", new[] { "DL", "DR" }), ("CENTRE-BACK", new[] { "DC" }),
+            ("GOALKEEPER", new[] { "GK" }),
+        };
+
+        /// Other names FIND knows a role by (older FM names, short forms).
+        static readonly Dictionary<(bool ip, int bit), string> RoleAliases = new()
+        {
+            [(true, 49)] = "inverted winger iw", [(true, 27)] = "inverted winger inverted forward if", [(true, 44)] = "inverted wing back iwb",
+            [(true, 52)] = "inverted full back ifb", [(true, 40)] = "false 9 f9", [(true, 24)] = "ball playing defender bpd",
+            [(true, 18)] = "target man tm", [(true, 41)] = "shadow striker ss", [(true, 16)] = "b2b bbm", [(true, 15)] = "dlp regista",
+            [(true, 17)] = "ap", [(true, 10)] = "dlf", [(true, 32)] = "enganche trequartista", [(true, 35)] = "hb", [(true, 38)] = "awb",
+            [(false, 40)] = "inverted", [(false, 1)] = "sk",
+        };
+
+        // ------------------------------------------------------------ state
+
+        static bool RoleTablesOff => MemReader.All != null && !RoleModelOk();
+
+        /// A role is picked and the role tables match this FM (players only).
+        static bool RoleSearchOn(Filters f) => !_staffMode && f.RolePhase >= 0 && RoleModelOk();
+
+        /// The positions the role counts at: those of the pitch picks that carry the role, else all of the role's.
+        static int RoleMaskOf(Filters f)
+        {
+            int all = RoleModel.PositionsOf(f.RolePhase == 0, f.RoleBit), picked = 0;
+            for (int i = 0; i < 15; i++) if (f.Pos[i]) picked |= 1 << i;
+            return (all & picked) != 0 ? all & picked : all;
+        }
+
+        /// The role and positions a score was worked out for (never 0, so a fresh PlayerInfo never matches).
+        static int RoleKeyOf(Filters f, int mask) => ((f.RolePhase + 1) << 24) | ((f.RoleBit & 63) << 16) | mask;
+
+        static string RoleNameOf(bool ip, int bit) => (ip ? RoleData.Ip : RoleData.Oop).FirstOrDefault(r => r.Bit == bit)?.Name ?? "";
+
+        /// FM's own name for the role once FM has shown it on a player page, else RoleData's.
+        static string RoleLabel(bool ip, int bit)
+        {
+            if (_fmRoleNames.TryGetValue((ip, bit), out var n) && !string.IsNullOrEmpty(n)) return n;
+            var d = RoleNameOf(ip, bit);
+            return d.Length > 0 ? d : $"role {bit}";
+        }
+
+        static string PosList(int mask) => string.Join(" ", Enumerable.Range(0, 15).Where(i => (mask >> i & 1) != 0).Select(i => MemReader.PosNames[i]));
+
+        /// The sort a list goes back to when its role goes: CLUB lists sort by CA, the others by PA (the modes' own defaults).
+        static SortKey RoleOffSort => _clubMode ? SortKey.CA : SortKey.PA;
+
+        /// A role chip in FILTERS (a UI event): on, or off when it is the picked one.
+        static void PickPlayerRole(bool ip, int bit)
+        {
+            try
+            {
+                int ph = ip ? 0 : 1;
+                if (F.RolePhase == ph && F.RoleBit == bit) ClearPlayerRole();
+                else
+                {
+                    F.RolePhase = ph;
+                    F.RoleBit = bit;
+                    SetSort(SortKey.PlayerRole, true);
+                }
+                _logQuery = "player role";
+                FiltersChanged("player role");
+            }
+            catch (Exception e) { Log.Err("NFHub player role", e); }
+        }
+
+        /// The role off: no minimum, the mode's own sort again.
+        static void ClearPlayerRole()
+        {
+            F.RolePhase = -1;
+            F.RoleMin = 0;
+            if (_sort == SortKey.PlayerRole) SetSort(RoleOffSort, true);
+        }
+
+        /// Where the player page opens: at the position the list rated him at in the picked role (the ring and ROLES then
+        /// match the list), else his best position.
+        static int RoleStartPos(PlayerInfo p)
+        {
+            if (p == null) return -1;
+            if (!_staffMode && F.RolePhase >= 0 && p.RolePos >= 0 && p.RolePos < 15 && PosMask[p.RolePos] != 0
+                && p.RoleKey == RoleKeyOf(F, RoleMaskOf(F)) && RoleModelOk())
+                return p.RolePos;
+            return BestPosition(p.Rec);
+        }
+
+        static void LogRoleQuery(int key, int mask, int count, int all, int scored, double ms)
+        {
+            if (_roleQueryLogs >= 30 && key == _lastLoggedRoleKey) return;
+            _roleQueryLogs++;
+            _lastLoggedRoleKey = key;
+            bool ip = F.RolePhase == 0;
+            Log.W($"NFHub role search: {RoleLabel(ip, F.RoleBit)} ({(ip ? "in" : "out of")} possession, bit {F.RoleBit}) at {PosList(mask)}: " +
+                  $"{count:N0} of {all:N0} players, {scored:N0} scored now, query {ms:0.0} ms{(F.RoleMin > 0 ? $", ability {F.RoleMin}+" : "")}");
+        }
+
+        // ------------------------------------------------------------ the list: ROLE column + note
+
+        /// The ROLE header, cells and the note line follow the role (players; hidden for staff). True while shown.
+        static bool SyncRoleColumn()
+        {
+            bool on = RoleSearchOn(F);
+            var d = new StyleEnum<DisplayStyle>(on ? DisplayStyle.Flex : DisplayStyle.None);
+            var h = HdrCell("ROLE");
+            if (!(h is null)) h.style.display = d;
+            foreach (var r in _rows) if (!(r.RoleBox is null)) r.RoleBox.style.display = d;
+            if (on) PrepareListNumbers();
+            if (!(_roleNote is null))
+            {
+                bool note = !_staffMode && F.RolePhase >= 0;
+                _roleNote.style.display = new StyleEnum<DisplayStyle>(note ? DisplayStyle.Flex : DisplayStyle.None);
+                if (note) _roleNote.text = Th.G(RoleNoteText());
+            }
+            return on;
+        }
+
+        static string RoleNoteText()
+        {
+            if (RoleTablesOff) return "Role search is off on this FM version: NFHub's role tables don't match it";
+            bool ip = F.RolePhase == 0;
+            string head = $"{RoleLabel(ip, F.RoleBit)} ({(ip ? "in" : "out of")} possession): his ability in the role on the CA scale, at the position he is best at in it";
+            if (!RoleSearchOn(F)) return head;   // the list isn't read yet
+            if (_ltWhy != null) return head + "  ·  " + _ltWhy;
+            return head + "  ·  ≈ = NFHub's estimate of FM's 1-20 role number against your club (FM's can be 1 off)"
+                   + (_myClub >= 0 ? "  ·  none for your own players: FM rates them itself" : "");
+        }
+
+        static VisualElement BuildRoleNote()
+        {
+            _roleNote = Th.Text("", 11f, Dim);
+            Ui.Margin(_roleNote, 10f, 3f, 0f, 3f);
+            _roleNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
+            _roleNote.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            _roleNote.style.textOverflow = new StyleEnum<TextOverflow>(TextOverflow.Ellipsis);
+            _roleNote.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            return _roleNote;
+        }
+
+        /// MakeRow: the ROLE cell - role ability (tier colour; Skin: number font + value bar), where, NFHub's 1-20 number.
+        static void MakeRoleCell(RowUi row)
+        {
+            var box = new VisualElement { pickingMode = PickingMode.Ignore };
+            Ui.Row(box);
+            box.style.width = new StyleLength(ColWidth("ROLE"));
+            box.style.flexShrink = new StyleFloat(0f);
+            box.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            box.style.alignSelf = new StyleEnum<Align>(Align.Stretch);
+            box.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            row.RoleAb = Th.Text("", 14f, Txt, true);
+            row.RoleAb.style.width = new StyleLength(44f);
+            row.RoleAb.style.flexShrink = new StyleFloat(0f);
+            box.Add(row.RoleAb);
+            if (Th.Skin) row.RoleBar = SkinNumber(row.RoleAb);
+            row.RolePos = Th.Text("", 11f, Dim);
+            row.RolePos.style.width = new StyleLength(40f);
+            row.RolePos.style.flexShrink = new StyleFloat(0f);
+            box.Add(row.RolePos);
+            row.RoleNum = Th.Text("", 13f, ComputedHub, true);
+            row.RoleNum.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
+            box.Add(row.RoleNum);
+            row.RoleBox = box;
+            row.Box.Add(box);
+        }
+
+        /// RenderPage, a shown row while the ROLE column is on.
+        static void PaintRoleCell(RowUi row, PlayerInfo p)
+        {
+            if (row.RoleAb is null) return;
+            bool cur = p.RoleKey == RoleKeyOf(F, RoleMaskOf(F));   // a render between a role change and its query shows nothing old
+            int ab = cur ? RoleModel.Ability(p.RoleScore) : -1;
+            row.RoleAb.text = ab > 0 ? ab.ToString() : "–";
+            row.RoleAb.style.color = new StyleColor(ab > 0 ? Th.Tier(ab) : Dim);
+            Th.ValueBar(row.RoleBar, ab);
+            row.RolePos.text = cur && p.RolePos >= 0 && p.RolePos < 15 ? MemReader.PosNames[p.RolePos] : "";
+            row.RolePos.style.color = new StyleColor(Dim);
+            int n = cur ? ListNumber(p) : 0;
+            row.RoleNum.text = n > 0 ? Th.G("≈" + n) : "";
+            row.RoleNum.style.color = new StyleColor(ComputedHub);
+        }
+
+        // ------------------------------------------------------------ the list's ≈ numbers
+
+        static MemReader.RoleTeam _lt;                // the manager's team while numbers can show (null: none, _ltWhy says why)
+        static string _ltWhy = "", _ltWhyLogged;
+        static bool _ltReady;
+        static (int team, DateTime? day, bool fromFm, int key, PlayerInfo[] all, int ownRef, int ownTeam, bool ownFailed, int ownNear, int ownN) _ltStamp;
+        static int _ltGen, _ltPaintedGen = -1, _ltLogs, _ltPaintLogs, _ltCheckOk, _ltCheckBad;
+        static readonly Dictionary<int, int> _ltNums = new();   // PlayerInfo.Index -> number (0: none), for this stamp
+        static int _pgNums, _pgHome, _pgForms, _pgNoForm;
+        static long _pgTicks;
+        static float _nextRoleCheck;
+
+        /// The manager's team as the player page knows it (FM's answer), else the one the CLUB lookup found (kept over
+        /// opens; only another save or no job clears it). The list asks FM nothing of its own.
+        static int ListTeamId() => _teamStep == 3 ? Game.TeamIdOf(_teamTv) : _myTeamId;
+
+        /// What the numbers depend on: re-read when any of it changes (cheap when nothing did).
+        static void PrepareListNumbers()
+        {
+            int team = ListTeamId();
+            int n = _ownSamples.Count;
+            var stamp = (team, GameDate.Today, GameDate.FromFm, RoleKeyOf(F, RoleMaskOf(F)), MemReader.All, _ownRef, _ownTeam, _ownFailed, _ownNear, n);
+            if (_ltReady && stamp.Equals(_ltStamp)) return;
+            _ltReady = true;
+            _ltStamp = stamp;
+            _ltGen++;
+            _ltNums.Clear();
+            _lt = null;
+            string why = null;
+            if (team < 0) why = _noJob || (_teamStep == 9 && _myTeamId < 0) ? "no ≈ numbers: you don't manage a team" : "≈ numbers wait until NFHub knows your team";
+            else
+            {
+                var t = MemReader.ReadRoleTeam(team, out string w);
+                if (t == null)
+                    why = w != null && w.StartsWith("waiting for FM's top-bar date", StringComparison.Ordinal) ? "≈ numbers wait for FM's in-game date" : "no ≈ numbers: " + w;
+                else if (t.Save.NoClub && !(_ownNoClub && _ownTeam == team && _ownRef > 0))
+                    why = "≈ numbers show once NFHub has learned what FM measures your national team against: open a few players FM rates";
+                else if (!t.Save.NoClub && _ownTeam == team && !_ownNoClub && _ownFailed && n >= OwnRows && _ownNear < 0.9 * n)
+                    why = $"≈ numbers hidden: NFHub's were more than 1 off FM's too often on this FM version ({_ownNear} of {n} within 1)";
+                else _lt = t;
+                if (_lt != null && _ltLogs < 20 && _ltWhyLogged != "on " + t.Save.Text)
+                {
+                    _ltLogs++;
+                    _ltWhyLogged = "on " + t.Save.Text;
+                    Log.W($"NFHub role list numbers: shown (≈) - team {team}, {t.Save.Text}{(t.Save.NoClub ? $", learned reference {_ownRef}" : $", reference {(t.Save.Reference > 0 ? t.Save.Reference.ToString() : "out of range")}")}; " +
+                          $"the page's check: {(_ownTeam == team ? $"{_ownExact} of {n} exact, {_ownNear} within 1, {(_ownOk ? "accepted" : _ownFailed ? "not accepted" : "checking")}" : "not started for this team")}");
+                }
+            }
+            _ltWhy = why;
+            if (why != null && _ltWhyLogged != why && _ltLogs < 20)
+            {
+                _ltLogs++;
+                _ltWhyLogged = why;
+                Log.W($"NFHub role list numbers: hidden - {why} (team {team})");
+            }
+        }
+
+        /// NFHub's number for a shown row: 0 for none (no numbers now, his own club's player, no score).
+        static int ListNumber(PlayerInfo p)
+        {
+            if (_lt == null || p.RolePos < 0) return 0;
+            if (_myClub >= 0 && (p.Club == _myClub || p.ContractClub == _myClub)) return 0;
+            if (_ltNums.TryGetValue(p.Index, out int n)) return n;
+            long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+            n = ListNumberRaw(p, out bool home, out bool form, out _);
+            _pgTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+            _pgNums += n > 0 ? 1 : 0;
+            if (home) _pgHome++;
+            if (form) _pgForms++; else _pgNoForm++;
+            _ltNums[p.Index] = n;
+            return n;
+        }
+
+        /// The number as the player page works it out (RateBoth + Rate): his form, his age on FM's date, the club's
+        /// reference for him (home nation or not; a national team: the page's learned one), at the list's position.
+        static int ListNumberRaw(PlayerInfo p, out bool home, out bool formRead, out int score)
+        {
+            home = formRead = false;
+            score = -1;
+            var t = _lt;
+            if (t == null || p.RolePos < 0 || p.RolePos >= 15) return 0;
+            var s = t.Save;
+            int reference = s.NoClub ? _ownRef : MemReader.ReferenceFor(t, p.Ptr, out home);
+            if (reference <= 0) return 0;
+            _rp.Set(p.Rec);
+            _rp.Form = MemReader.ReadForm(p.Ptr, p.Uid);
+            formRead = _rp.Form != null;
+            _rp.Age = s.AgeOf(p.Rec.DobDay, p.Rec.DobYear);
+            score = RoleModel.ScoreBest(_rp, s, F.RolePhase == 0, F.RoleBit, 1 << p.RolePos, out _);
+            return score < 0 ? 0 : RoleModel.Number(score, reference);
+        }
+
+        /// RenderPage (and RoleCellsTick), after the rows of a page with the ROLE column were painted.
+        static void RolePagePainted()
+        {
+            _ltPaintedGen = _ltGen;
+            if (_pgNums + _pgNoForm + _pgForms > 0 && _ltPaintLogs < 10)
+            {
+                _ltPaintLogs++;
+                Log.W($"NFHub role list: {_pgNums} ≈ numbers worked out for this page, {_pgHome} home-nation players, form read for {_pgForms} ({_pgNoForm} not readable), " +
+                      $"{_pgTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency:0.0} ms");
+            }
+            _pgNums = _pgHome = _pgForms = _pgNoForm = 0;
+            _pgTicks = 0;
+        }
+
+        /// From Hub.Tick: the numbers follow the team, FM's date and the page's check without a new query (the order
+        /// doesn't use them). Repaints only the ROLE cells: RenderPage would ask FM for every row again.
+        static void RoleCellsTick(float now)
+        {
+            if (now < _nextRoleCheck) return;
+            _nextRoleCheck = now + 0.5f;
+            if (_staffMode || F.RolePhase < 0 || _dirty || _autoDirty || DetailOpen || _rows.Count == 0) return;
+            try
+            {
+                if (!RoleSearchOn(F)) return;
+                PrepareListNumbers();
+                if (_ltPaintedGen == _ltGen) return;
+                SyncRoleColumn();   // the note line
+                int start = _page * PageSize;
+                for (int i = 0; i < _rows.Count && i < PageSize; i++)
+                {
+                    int k = start + i;
+                    if (k >= _results.Count) break;
+                    PaintRoleCell(_rows[i], _results[k]);
+                }
+                RolePagePainted();
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub role list numbers", e); }
+        }
+
+        /// ComputeRoles (the player page worked out his roles at _rolePos): the list's number for him the list's way
+        /// against the page's - the in-game proof that both paths agree. Log only.
+        static void CheckListAgainstPage(List<RoleModel.Rating>[] rates)
+        {
+            try
+            {
+                var p = _detail;
+                if (p == null || rates == null || !RoleSearchOn(F) || p.RolePos != _rolePos || p.RoleKey != RoleKeyOf(F, RoleMaskOf(F))) return;
+                if (_ltCheckOk >= 10 && _ltCheckBad >= 20) return;
+                PrepareListNumbers();
+                if (_lt == null) return;   // the list shows no numbers now
+                int page = 0, pageScore = -1;
+                foreach (var r in rates[F.RolePhase == 0 ? 0 : 1]) if (r.Bit == F.RoleBit) { page = r.Number; pageScore = r.Score; }
+                int list = ListNumberRaw(p, out _, out _, out int listScore);
+                bool same = page == list && pageScore == listScore;
+                if (same ? _ltCheckOk++ >= 10 : _ltCheckBad++ >= 20) return;
+                Log.W($"NFHub role list check: {p.Name} {MemReader.PosNames[_rolePos]} {RoleLabel(F.RolePhase == 0, F.RoleBit)}: page {page} (score {pageScore}) / list {list} (score {listScore}){(same ? "" : " - MISMATCH")}");
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub role list check", e); }
+        }
+
+        // ------------------------------------------------------------ FILTERS: the picker (under POSITIONS)
+
+        static void BuildRoleSearch(VisualElement c)
+        {
+            var head = Th.Text("ROLE", 14f, Gold, true);
+            Ui.Margin(head, 0f, 14f, 0f, 2f);
+            c.Add(Searchable(head, "role tactic"));
+            var note = Th.Text("pick a role: the list keeps the players FM rates in it, best first. ROLE in the list = how good he is in it, on the CA scale", 11f, Dim);
+            note.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
+            c.Add(Searchable(note, "role tactic"));
+            _roleOffNote = Th.Text("Role search is off on this FM version: NFHub's role tables don't match it", 11f, Th.Hex("#F0A04B"));
+            _roleOffNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
+            _roleOffNote.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            c.Add(_roleOffNote);
+            _refreshers.Add(() => { if (!(_roleOffNote is null)) _roleOffNote.style.display = new StyleEnum<DisplayStyle>(RoleTablesOff ? DisplayStyle.Flex : DisplayStyle.None); });
+
+            // in / out of possession: which roles the picker shows (no filter change)
+            var phases = new VisualElement();
+            Ui.Row(phases);
+            Ui.Margin(phases, 0f, 6f, 0f, 2f);
+            for (int ph = 0; ph < 2; ph++)
+            {
+                int p = ph;
+                Button b = null;
+                b = Btn(ph == 0 ? "In possession" : "Out of possession", () =>
+                {
+                    _rolePhaseShown = p;
+                    ShowRolePhases();
+                    RefreshAll();
+                }, -1f, 12f);
+                Ui.Margin(b, 0f, 0f, 6f, 0f);
+                _refreshers.Add(() => PaintChip(b, _rolePhaseShown == p));
+                phases.Add(b);
+            }
+            c.Add(Searchable(phases, "role tactic in possession out of possession attacking defending phase"));
+
+            // role ability at least: only while a role is picked (else it would filter nothing, unseen)
+            _roleMinBox = LabeledChoices("Role ability at least", new[] { "Any", "100+", "120+", "140+", "160+" },
+                () => Math.Max(0, Array.IndexOf(RoleMins, F.RoleMin)), v => F.RoleMin = RoleMins[v]);
+            c.Add(_roleMinBox);
+            _refreshers.Add(() => { if (!(_roleMinBox is null)) _roleMinBox.style.display = new StyleEnum<DisplayStyle>(F.RolePhase >= 0 ? DisplayStyle.Flex : DisplayStyle.None); });
+
+            var scroll = new ScrollView(ScrollViewMode.Vertical);   // ~49 roles in possession, 39 out of it
+            scroll.style.flexGrow = new StyleFloat(1f);
+            scroll.style.flexShrink = new StyleFloat(1f);
+            scroll.style.minHeight = new StyleLength(120f);
+            Ui.Margin(scroll, 0f, 4f, 0f, 0f);
+            Th.Scroll(scroll);   // Skin: FM's thin scroll bar
+            c.Add(scroll);
+            int chips = 0;
+            for (int ph = 0; ph < 2; ph++)
+            {
+                bool ip = ph == 0;
+                var block = new VisualElement();
+                Ui.Column(block);
+                _rolePhaseBlocks[ph] = block;
+                var cap = Th.Text(ip ? "IN POSSESSION" : "OUT OF POSSESSION", 11f, Gold, true);
+                Ui.Margin(cap, 0f, 4f, 0f, 0f);
+                block.Add(cap);
+                foreach (var (title, pos) in RoleLines)
+                {
+                    int lineMask = 0;
+                    foreach (var n in pos) { int i = Array.IndexOf(MemReader.PosNames, n); if (i >= 0) lineMask |= 1 << i; }
+                    var roles = (ip ? RoleData.Ip : RoleData.Oop).Where(r => r.Name.Length > 0 && (RoleModel.PositionsOf(ip, r.Bit) & lineMask) != 0).ToList();
+                    if (roles.Count == 0) continue;
+                    string posText = string.Join(" ", pos);
+                    var gh = Th.Text($"{title}  ·  {posText}", 11f, Dim, true);
+                    Ui.Margin(gh, 0f, 8f, 0f, 4f);
+                    var wrap = new VisualElement();
+                    wrap.style.flexDirection = new StyleEnum<FlexDirection>(FlexDirection.Row);
+                    wrap.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
+                    var groupKeys = new List<string>();
+                    foreach (var def in roles)
+                    {
+                        int bit = def.Bit;
+                        Button chip = null;
+                        chip = Btn(RoleLabel(ip, bit), () => PickPlayerRole(ip, bit), -1f, 12f);
+                        Ui.Margin(chip, 0f, 0f, 5f, 5f);
+                        _refreshers.Add(() =>
+                        {
+                            PaintChip(chip, F.RolePhase == (ip ? 0 : 1) && F.RoleBit == bit);
+                            var t = RoleLabel(ip, bit);   // FM's own name once a player page showed it
+                            if (chip.text != t) chip.text = t;
+                        });
+                        string keys = Fold($"role {def.Name} {RoleLabel(ip, bit)} {(ip ? "in possession attacking" : "out of possession defending")} {title} {posText} " +
+                                           (RoleAliases.TryGetValue((ip, bit), out var al) ? al : ""));
+                        _searchRows.Add((chip, keys));
+                        groupKeys.Add(keys);
+                        _rolePhaseKeys[ph].Add(keys);
+                        wrap.Add(chip);
+                        chips++;
+                    }
+                    _roleHeads.Add((gh, groupKeys));   // the line's title follows its roles: shown while any matches FIND
+                    block.Add(gh);
+                    block.Add(wrap);
+                }
+                scroll.contentContainer.Add(block);
+            }
+            Log.W($"NFHub role search: picker built, {_rolePhaseKeys[0].Count} in possession + {_rolePhaseKeys[1].Count} out of possession role buttons ({chips})");
+            ShowRolePhases();
+        }
+
+        /// FIND empty: the phase picked in the picker; FIND typed: each phase with a matching role.
+        static void ShowRolePhases()
+        {
+            if (_rolePhaseBlocks[0] is null) return;
+            string q = Fold((_filterSearch?.value ?? "").Trim());
+            for (int ph = 0; ph < 2; ph++)
+            {
+                bool on = q.Length == 0 ? ph == _rolePhaseShown : _rolePhaseKeys[ph].Any(k => k.Contains(q));
+                _rolePhaseBlocks[ph].style.display = new StyleEnum<DisplayStyle>(on ? DisplayStyle.Flex : DisplayStyle.None);
+            }
+        }
+    }
+}
