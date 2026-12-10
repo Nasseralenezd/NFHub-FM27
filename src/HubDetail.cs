@@ -1005,6 +1005,7 @@ namespace FM27CAPA
             nameBtn.style.flexShrink = new StyleFloat(1f);
             nameRow.Add(nameBtn);
             _dNg = Th.Stamp("NEWGEN", 12f);
+            _dNg.style.alignSelf = new StyleEnum<Align>(Align.FlexStart);   // a small tag by the first line, not as tall as the name
             Ui.Margin(_dNg, 12f, 10f, 0f, 0f);
             nameRow.Add(_dNg);
             mid.Add(nameRow);
