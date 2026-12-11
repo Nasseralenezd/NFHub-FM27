@@ -272,8 +272,10 @@ namespace FM27CAPA
         // UI dumps of 5 and 11 Dec (Landucci, Ianni): the header body #report-player-full-header-max-body holds, first,
         // the name row (.row-direction-normal.flex-1-0-0, 1093 px wide; the name, job, nation and age block uses 203 px
         // of it), then the row with the status flags, NFHUB and Actions, then the contract and caps. The tiles go at the
-        // right end of the name row (margin-left auto, no shrinking: a long name is cut with "..." instead), as the
-        // player's sit at the right end of his name row. Jonukas doesn't restyle this header (no pf- classes there).
+        // right end of the name row, placed absolutely as the player's (ProfileBadge): FM's name block keeps its width.
+        // The name row has no width of its own (flex 1 0 0: what the other blocks leave), so in a narrower window the
+        // tiles would cover FM's name, job and age (review of 12 Dec): they are hidden while the row's free width right
+        // of FM's blocks is less than theirs. Jonukas doesn't restyle this header (no pf- classes there).
         // Shown only when the person NFHub found is the one the header names (PanelStaff takes the first person on the
         // card when no one has the header's name). Another header layout (no #report-player-full-header-max-body): no
         // tiles, logged - never into an FM container this wasn't checked against.
@@ -282,7 +284,8 @@ namespace FM27CAPA
         static VisualElement _tiles, _caTile, _paTile;
         static Label _caNum, _paNum;
         static bool _tilesLight;   // the paper the tiles' frames and captions were coloured for (Th.FmLight)
-        static int _tileAttach, _tileLogs, _tileHostLogs;
+        static int _tileAttach, _tileLogs, _tileHostLogs, _tileRoomLogs;
+        static float _tilesW;   // the tiles' width when last shown (0: not measured yet; 286 = 2 x 138 + 10 assumed)
         static readonly HashSet<string> _tileLogged = new();
 
         static void PaintTiles(VisualElement panel)
@@ -303,6 +306,19 @@ namespace FM27CAPA
             }
             var s = _s;
             bool show = s != null && s.Rec != null && SameName(s, _name);
+            if (show)
+            {
+                float free = FreeWidth(host), need = (_tilesW > 0f ? _tilesW : 286f) + 16f;
+                if (free >= 0f && free < need)
+                {
+                    show = false;
+                    if (_tileRoomLogs < 5 && _tileLogged.Add("room/" + (int)(free / 50f)))
+                    {
+                        _tileRoomLogs++;
+                        Log.W($"staff profile tiles: hidden - {free:0} px free right of FM's name block, {need:0} needed (narrow window)");
+                    }
+                }
+            }
             var want = show ? DisplayStyle.Flex : DisplayStyle.None;
             if (_tiles.resolvedStyle.display != want) _tiles.style.display = new StyleEnum<DisplayStyle>(want);
             if (!show)
@@ -325,6 +341,7 @@ namespace FM27CAPA
             }
             TileNum(_caNum, s.Rec.CA);
             TileNum(_paNum, s.Rec.PA);
+            try { float w = _tiles.worldBound.width; if (w > 0f && !float.IsNaN(w)) _tilesW = w; } catch { }
             if (_tileLogs < 30 && _tileLogged.Add(s.Index + "/" + s.Rec.CA + "/" + s.Rec.PA))
             {
                 _tileLogs++;
@@ -336,6 +353,23 @@ namespace FM27CAPA
         {
             if (Ui.Attached(_tiles) && _tiles.resolvedStyle.display != DisplayStyle.None)
                 _tiles.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+        }
+
+        /// The name row's width right of FM's own blocks in it (ours left out); -1 while it isn't laid out.
+        static float FreeWidth(VisualElement host)
+        {
+            var hb = host.worldBound;
+            if (float.IsNaN(hb.width) || hb.width <= 0f) return -1f;
+            float used = hb.xMin;
+            int n = host.hierarchy.childCount;
+            for (int i = 0; i < n; i++)
+            {
+                var c = host.hierarchy.ElementAt(i);
+                if (c is null || Ui.Same(c, _tiles) || c.resolvedStyle.display == DisplayStyle.None) continue;
+                var wb = c.worldBound;
+                if (!float.IsNaN(wb.xMax) && wb.width > 0f) used = Math.Max(used, wb.xMax);
+            }
+            return hb.xMax - used;
         }
 
         /// The header's name row: the child of #report-player-full-header-max-body that holds the big name.
@@ -356,11 +390,8 @@ namespace FM27CAPA
         static void BuildTiles()
         {
             _tiles = new VisualElement { name = TilesName, pickingMode = PickingMode.Ignore };
-            Ui.Row(_tiles);
-            _tiles.style.marginLeft = new StyleLength(StyleKeyword.Auto);
-            _tiles.style.marginRight = new StyleLength(0f);
-            _tiles.style.flexShrink = new StyleFloat(0f);
-            _tiles.style.alignSelf = new StyleEnum<Align>(Align.Center);
+            Ui.Row(_tiles);   // centred in the row's height
+            Ui.Absolute(_tiles, right: 0f, top: 0f, bottom: 0f);
             _tiles.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);   // until the person is known
             _caTile = ProfileBadge.Tile("CURRENT ABILITY", out _caNum, false, "capa-staff-ca");
             _paTile = ProfileBadge.Tile("POTENTIAL ABILITY", out _paNum, false, "capa-staff-pa");

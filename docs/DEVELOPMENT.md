@@ -872,8 +872,10 @@ database (about 50,000 in the Nov 2026 test save). Each mode keeps its own filte
 - **Staff CA / PA tiles in the staff profile header (12 Dec 2026).** The user picked "Staff CA/PA tiles on FM's staff
   profile header, like the CA/PA tiles on a player's profile". `StaffProfile.PaintTiles` puts two tiles (ProfileBadge's
   `Tile`, not clickable, no "›") at the right end of the header's name row: the child of
-  `#report-player-full-header-max-body` that holds the big name (`fm-universe-20px`), with margin-left auto and no
-  shrinking (UI dumps of 5 and 11 Dec: that row is 1093 px wide, FM's name block uses 203 px). Shown only when NFHub's
+  `#report-player-full-header-max-body` that holds the big name (`fm-universe-20px`), placed absolutely at its right end
+  as the player's (UI dumps of 5 and 11 Dec: that row is 1093 px wide, FM's name block uses 203 px). The row is
+  `flex-1-0-0` (only what the other header blocks leave), so in a narrower window the tiles would cover FM's name, job
+  and age: they are hidden while the free width right of FM's blocks is less than theirs + 16 px (review, 12 Dec). Shown only when NFHub's
   staff index has the person under the header's name (`Staff.SameName`); hidden for the human manager and anyone NFHub
   doesn't know. No name row (another header layout): no tiles, logged. Frames and captions are coloured again when FM's
   paper is decided after the build. Setting: `ShowProfileBadge` (as the player tiles).
