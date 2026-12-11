@@ -1081,8 +1081,8 @@ namespace FM27CAPA
             // against the PERSONALITY filter's rules on the stored values - logging only, for the first 400 players
             if (_listLabelChecks < 400 && p.Pers != 0 && !_listLabelChecked.Contains(p.Index))
                 Req("Personality", s => NoteListLabel(p, s));
-            // media handling check (0.10.19): the same for FM's media style against NFHub's guess (Personality.Media),
-            // whose rules have one known miss - logging only, for the first 400 players, to tune them
+            // media handling check (0.10.19): the same for FM's media style against NFHub's guess (Personality.Media) -
+            // logging only, for the first 400 players, to tune its rules (0.10.23: hot heads tuned from these lines)
             if (_listMediaChecks < 400 && p.Pers != 0 && !_listMediaChecked.Contains(p.Index))
                 Req("MediaHandling", s => NoteListMedia(p, s));
 

@@ -91,12 +91,12 @@ namespace FM27CAPA
         /// FM's media handling style: a primary (Outspoken / Evasive / Level-headed / Media-friendly) and a modifier
         /// (Unflappable / Reserved). Level-headed is dropped when another part applies, as FM shows it.
         ///
-        /// 0.10.23, from FM27's own labels (133 sets of values FM labelled, 128 players, 9-11 Dec logs: all agree; 115 before): a hot
-        /// head - Temperament 6 or less, or 7 with Sportsmanship 7 or less - is "Outspoken" whatever his Controversy, with
-        /// the calm primary after it unless that is Level-headed ("Outspoken, Media-friendly", "Outspoken, Evasive";
-        /// Valverde Tem 6 "Outspoken", Bruno Fernandes Tem 7 Spo 5 "Outspoken"). FM27 never showed Volatile,
-        /// Short-tempered or Confrontational (the community rules' modifiers for those). Temperament 1-2 had no samples:
-        /// Outspoken too is a guess there.
+        /// 0.10.23, from FM27's own labels (133 sets of values FM labelled, 128 players, 9-11 Dec logs: all agree; 115
+        /// before): a hot head - Temperament 6 or less, or 7 with Sportsmanship 7 or less - is "Outspoken", with the calm
+        /// primary after it unless that is Level-headed ("Outspoken, Media-friendly", "Outspoken, Evasive"; Valverde Tem 6
+        /// "Outspoken", Bruno Fernandes Tem 7 Spo 5 "Outspoken"). Controversy 15+ is "Outspoken" alone, hot or not
+        /// (Østigård Tem 6 Con 16). FM27 never showed Volatile, Short-tempered or Confrontational (the community rules'
+        /// modifiers for those). Temperament 1-2 had no samples: Outspoken there is a guess.
         public static string Media(byte[] v)
         {
             if (v == null || v.Length < 8) return null;

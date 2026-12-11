@@ -663,15 +663,17 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
       - "Devoted" (favourite club) shows as Very Loyal.
       - Media handling has a primary style (Outspoken, Evasive, Level-headed, Media-friendly) plus a modifier
         (Unflappable, Reserved). FM27 shows no Short-tempered, Volatile or Confrontational. Since 0.10.23 a hot head
-        is "Outspoken", followed by the calm primary unless that is Level-headed ("Outspoken, Media-friendly").
+        is "Outspoken", followed by the calm primary unless that is Level-headed or his Controversy is 15+
+        ("Outspoken, Media-friendly"; Østigård, Tem 6 Con 16: "Outspoken" alone, as anyone with Controversy 15+).
         A hot head means Temperament 6 or less, or 7 with Sportsmanship 7 or less. Checked on 133 sets of values FM
         labelled (128 players, logs of 9-11 Dec 2026): all agree, against 115 with the community rules' Volatile /
         Confrontational. No sample had Temperament 1-2, so Outspoken there is a guess. Harness: the real
         `Personality.Media` on those samples, plus 28 million value combinations that all give known parts.
       - Checked against FM's labels: Foden "Fairly Ambitious" / "Level-headed" and Donnarumma
         "Fairly Determined".
-      - Media handling is rougher: Ryerson (Con 8, Tem 6) is "Outspoken, Evasive" in FM, NFHub said "Evasive,
-        Volatile" - two primaries at once, no Volatile at Tem 6. Since 0.10.19 capa.log counts personality and media
+      - Media handling was rougher before 0.10.23: Ryerson (Con 8, Tem 6) is "Outspoken, Evasive" in FM, NFHub said
+        "Evasive, Volatile" (two primaries at once, no Volatile at Tem 6). The 0.10.23 rule gives FM's label. Since
+        0.10.19 capa.log counts personality and media
         apart ("NFHub label check: … (personality a/b, media handling c/d)"), logs media hits with their values
         ("mediahandling sample"), and checks listed players too ("NFHub mediahandling check (list)", first 400), to
         tune the rules from one run.

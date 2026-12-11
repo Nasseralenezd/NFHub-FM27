@@ -699,8 +699,8 @@ namespace FM27CAPA
             int k = path == MediaPath ? 1 : 0;   // 0.10.19: personality and media handling counted apart
             _labelChecks++; _labelChecksBy[k]++;
             if (same) { _labelAgree++; _labelAgreeBy[k]++; }
-            // mismatches, and (0.10.19) the first media-handling agreements: the media rules have one known miss and
-            // no logged values for their hits, so both are needed to tune them
+            // mismatches, and (0.10.19) the first media-handling agreements: the media rules are tuned from both (the
+            // hits' values are logged only here)
             if ((!same && _labelLogs < 40) || (same && k == 1 && _mediaSampleLogs < 40))
             {
                 if (same) _mediaSampleLogs++; else _labelLogs++;

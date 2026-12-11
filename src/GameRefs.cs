@@ -636,7 +636,7 @@ namespace FM27CAPA
         // Screens without it (a match, its team selection) show other dates - the next fixture's: '6/18/2027' and
         // '6/30/2027' were taken as FM's date on 11 Dec (36 minutes the first time) while FM was on 3/27 and 6/11.
         static bool _ownSeen;
-        static string _ignoredLast;
+        static readonly HashSet<string> _ignoredSeen = new();   // the ignored date texts logged so far (first 10)
         static bool _ambLogged, _missLogged;
         static readonly Regex DateRx = new Regex(@"(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})");
         // 0.10.19: also 2026-09-24, and English month names (24 Sep 2026, Sep 24, 2026) in FM's own date element
@@ -695,6 +695,8 @@ namespace FM27CAPA
                     string text = TextOf(list[i]);
                     if (string.IsNullOrEmpty(text)) continue;
                     bool isOwn = i == 0 && !(own is null);
+                    // the query lists #Month too (it is inside MainNav): read once, as FM's own element at 0
+                    if (i > 0 && !(own is null) && list[i].Pointer == own.Pointer) continue;
                     if (!isOwn && _ownSeen)
                     {
                         // another text once FM's own element is known: never FM's date (nothing changes; logged once per text)
@@ -704,10 +706,9 @@ namespace FM27CAPA
                             var om = DateRx.Match(text);
                             if (!om.Success) om = YmdRx.Match(text);
                             string other = om.Success ? om.Value : null;
-                            if (other != null && other != _ignoredLast)
+                            if (other != null && _ignoredSeen.Add(other))
                             {
                                 _ignoredLogs++;
-                                _ignoredLast = other;
                                 Log.W($"in-game date: '{other}' on screen ignored - FM's own date element shows no date now ({(wide ? "no top bar" : "top bar without it")}); the date stays {(Today.HasValue ? Today.Value.ToString("yyyy-MM-dd") : "unknown")}");
                             }
                         }

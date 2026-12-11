@@ -260,7 +260,8 @@ namespace FM27CAPA
                 _ltNums.Clear();
                 _lt = why == null ? t : null;
                 _ltRef = reference;
-                string key = _lt == null ? null : "on " + t.Save.Text + (t.Save.NoClub ? " at " + reference : "");
+                // keyed without a national team's reference: it moves with every player opened (and is logged by the page)
+                string key = _lt == null ? null : "on " + t.Save.Text;
                 if (key != null && _ltLogs < 20 && _ltWhyLogged != key)
                 {
                     _ltLogs++;
