@@ -56,6 +56,8 @@ namespace FM27CAPA
             public Label Name, Age, Pos, Club, Nation, CA, PA, FmPa, Growth, Contract, Playing, Value;   // Playing: PLAYING TIME (0.10.23)
             public VisualElement CaBar, PaBar;   // Skin: the 3px value bars under CA / PA (null in Classic)
             public Label Ng;                     // the N stamp after a newgen's name (0.10.22; hidden for staff)
+            public VisualElement PlayingBox;     // PLAYING TIME's cell: the text, then the L stamp of a loanee (Ln)
+            public Label Ln;
             public VisualElement RoleBox, RoleBar;   // 0.10.23: the ROLE cell (shown while a role is picked) and its Skin value bar
             public Label RoleAb, RolePos, RoleNum;   // role ability, where, NFHub's 1-20 number
         }
@@ -1826,7 +1828,7 @@ namespace FM27CAPA
             Show(_hdrFmPa, !_staffMode);
             Show(_hdrContract, !_staffMode);
             Show(HdrCell("PLAYING TIME"), !_staffMode);   // 0.10.23: players only
-            foreach (var r in _rows) { Show(r.FmPa, !_staffMode); Show(r.Contract, !_staffMode); Show(r.Playing, !_staffMode); }
+            foreach (var r in _rows) { Show(r.FmPa, !_staffMode); Show(r.Contract, !_staffMode); Show(r.PlayingBox, !_staffMode); }
             SyncRoleColumn();   // 0.10.23: ROLE while a role is picked (players)
             PaintSortHeaders();   // the titles of the mode (JOB, BEST AT / ROLE RATING) and its sort
         }
@@ -1882,7 +1884,7 @@ namespace FM27CAPA
             ("CLUB", 260f, SortKey.Club), ("NATION", 180f, SortKey.Nation), ("CA", 70f, SortKey.CA), ("PA", 70f, SortKey.PA),
             ("ROLE", 136f, SortKey.PlayerRole),   // 0.10.23: shown while a role is picked (SyncRoleColumn)
             ("FM PA", 76f, SortKey.FmPa), ("+/-", 60f, SortKey.Growth), ("CONTRACT", 104f, SortKey.Contract),
-            ("PLAYING TIME", 160f, SortKey.Playing),   // 0.10.23: the contract's agreed playing time, asked from FM (HubPlaying); not sorted yet
+            ("PLAYING TIME", 190f, SortKey.Playing),   // 0.10.23: the contract's agreed playing time (HubPlaying); 190: "First-Choice Goalkeeper" and a loanee's L stamp fit
             ("VALUE", 180f, SortKey.Value),
         };
         static VisualElement _hdrFmPa, _hdrContract;   // players only (staff: no FM estimate; contracts not read)
@@ -2035,8 +2037,25 @@ namespace FM27CAPA
             row.FmPa = Cell("FM PA");
             row.Growth = Cell("+/-");
             row.Contract = Cell("CONTRACT");
-            row.Playing = Cell("PLAYING TIME");
-            row.Playing.style.textOverflow = new StyleEnum<TextOverflow>(TextOverflow.Ellipsis);
+            // PLAYING TIME = the contract's playing time, then an L stamp for a loanee (11 Dec, as NAME's N); a long text
+            // shortens (…) before the stamp
+            var ptBox = new VisualElement { pickingMode = PickingMode.Ignore };
+            Ui.Row(ptBox);
+            ptBox.style.width = new StyleLength(ColWidth("PLAYING TIME"));
+            ptBox.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            var pt = Th.Text("", 13f, Txt, false);
+            pt.style.flexShrink = new StyleFloat(1f);
+            pt.style.minWidth = new StyleLength(0f);
+            pt.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            pt.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
+            pt.style.textOverflow = new StyleEnum<TextOverflow>(TextOverflow.Ellipsis);
+            ptBox.Add(pt);
+            row.Ln = Th.Stamp("L", 10f);
+            Ui.Margin(row.Ln, 6f, 0f, 10f, 0f);
+            ptBox.Add(row.Ln);
+            box.Add(ptBox);
+            row.Playing = pt;
+            row.PlayingBox = ptBox;
             row.Value = Cell("VALUE");
             _rows.Add(row);
             _rowsBox.Add(box);

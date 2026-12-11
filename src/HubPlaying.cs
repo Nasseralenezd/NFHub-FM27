@@ -20,12 +20,15 @@ namespace FM27CAPA
     ///   and FM's order (SortValue) for that code, read from the same contract in memory. Codes nobody on screen has
     ///   are asked in the background, for a player FM's scouts surely know (the manager's own club first, then the
     ///   highest CA), so all codes get FM's own words.
-    /// - Loans (fixed after the user's test of 11 Dec): a loaned-out player keeps his own contract's playing time - FM's
-    ///   profile shows Amar Dedić (Lyon, on loan from Newcastle) as "Squad Player" - and only some contracts say "Out On
-    ///   Loan" (Chelsea's own loaned-out players: Maxence Lacroix's FullContract "Out On Loan", his LoanContract "Squad
-    ///   Player"). So a loanee shows his contract's code like everyone else. Whether "Out On Loan" is a code of its own
-    ///   or FM's word for the manager's loaned-out players isn't proven yet, so an "Out On Loan" answer names only a code
-    ///   that no player who isn't on loan has (capa.log "NFHub playing time (loan)" lines settle it).
+    /// - Loans: a loaned-out player shows his own club's contract and an L stamp after it (the user, 11 Dec: "what
+    ///   about his contract playing time and if he is on loan put L tag next to his playtime same as newgen tag"; asked
+    ///   which of his two playing times, the user picked the contract over the loan deal). FM's profile shows Amar Dedić
+    ///   (Lyon, on loan from Newcastle) as "Squad Player", his Newcastle contract's. For the manager's own loaned-out
+    ///   players FM says "Out On Loan": its word, not a code - all 5 of Chelsea's (21:04 run, 11 Dec) hold ordinary
+    ///   codes in memory (Lacroix 4 Squad Player, Sands 13 Youngster, Bernal 11 Future Prospect, Derry and Rabbaj 10
+    ///   Breakthrough Prospect; their loan deals, via the bridge: Squad Player, Important Player, Important Player,
+    ///   Regular Starter, Squad Player). So "Out On Loan" is treated as "Scouting Required" is: memory's words shown,
+    ///   nothing learned, the row sorted by his code.
     /// - A row whose FM answer differs from memory's words (shown: FM's) sorts by FM's answer (`_ptSortOf`), so the
     ///   order always matches the words on screen.
     /// - Learning (reviews of 943f9a7, a9e078d): every player votes once for the words he answered (agreeing or not),
@@ -70,9 +73,7 @@ namespace FM27CAPA
         static int _ptKeysVer = -1;
         static readonly HashSet<string> _ptVoters = new();                                // "index|code|words": one vote per player
         static readonly Dictionary<int, int> _ptSortOf = new();                           // player index -> FM's order, where FM's words (shown) differ from memory's
-        static bool[] _ptLoanOnly;                                                         // code -> only players on loan have it (PlayingLearnTick)
-        static int _ptLoanLogs;
-        const string LoanWords = "Out On Loan";
+        const string LoanWords = "Out On Loan";                                            // FM's word for the manager's own loaned-out players
 
         /// Names FM may give the contract's playing time, best first (AgreedPlayingTime is in FM's metadata).
         static readonly string[] PtWanted = { "AgreedPlayingTimeText", "AgreedPlayingTimeString", "AgreedPlayingTimeName", "AgreedPlayingTime", "PlayingTime" };
@@ -102,8 +103,11 @@ namespace FM27CAPA
         static bool PlayingUsable(string t) => t.Length > 0 && t.Length <= 32 && t.Any(char.IsLetter) && t.IndexOf('{') < 0 && t.IndexOf('=') < 0
             && !t.StartsWith("SI.", StringComparison.Ordinal) && t.IndexOf("Reference", StringComparison.Ordinal) < 0;
 
-        /// FM's text when its scouts don't know the player ("Scouting Required"): memory's text is shown instead.
-        static bool PlayingHidden(string t) => t != null && t.IndexOf("Scouting", StringComparison.OrdinalIgnoreCase) >= 0;
+        /// FM's text that isn't the contract's playing time - "Scouting Required" (FM's scouts don't know the player) and
+        /// "Out On Loan" (FM's word for the manager's own loaned-out players, who keep an ordinary code in memory): memory's
+        /// words are shown instead, and nothing is learned from it.
+        static bool PlayingHidden(string t) => t != null
+            && (t.IndexOf("Scouting", StringComparison.OrdinalIgnoreCase) >= 0 || string.Equals(t, LoanWords, StringComparison.OrdinalIgnoreCase));
 
         /// FM's text for a playing time answer: the record's DisplayValue (FM27), else the plain text; sort = its SortValue.
         static string PlayingText(TypedValue v, out int sort)
@@ -160,8 +164,8 @@ namespace FM27CAPA
         }
 
         /// The cell: "–" without a contract (free agent); FM's own text when it shows one; else memory's (also for a
-        /// player FM's scouts don't know, and for a loanee: his own contract's); FM's "Scouting Required" only when
-        /// memory's code has no words yet.
+        /// player FM's scouts don't know, and for the manager's own loanee, for whom FM says "Out On Loan"); FM's
+        /// "Scouting Required" / "Out On Loan" (dim) only when memory's code has no words yet.
         static string PlayingCell(PlayerInfo p, out bool dim)
         {
             dim = false;
@@ -179,6 +183,10 @@ namespace FM27CAPA
             if (row.Playing is null) return;
             PlayingDateCheck();   // a page painted on opening NFHub on a later date mustn't show the old date's answers
             PaintPlayingCell(row, p);
+            // the L stamp after a loanee's playing time, as NAME's N (memory's loan: set on and off on every paint; not in
+            // FM's callbacks - an answer doesn't change it)
+            if (!(row.Ln is null))
+                row.Ln.style.display = new StyleEnum<DisplayStyle>(p.EndYear != 0 && PlayingOnLoan(p) ? DisplayStyle.Flex : DisplayStyle.None);
         }
 
         /// The cell for its player, without the date check (also inside FM's callback).
@@ -232,8 +240,6 @@ namespace FM27CAPA
         {
             _ptOf.Clear();
             _ptSortOf.Clear();
-            _ptLoanOnly = null;      // the save's contracts
-            _ptLoanLogs = 0;
             ReleasePlayingLearn();   // and the answers waiting
             _ptVoters.Clear();       // the save's people
             _ptAskedIdx.Clear();
@@ -309,21 +315,12 @@ namespace FM27CAPA
                     p.PlayTime = (byte)code;   // the freshest read
                     string before = PlayingTextOf(code);
                     bool agrees = before != null && string.Equals(before, text, StringComparison.OrdinalIgnoreCase);
-                    bool onLoan = PlayingOnLoan(p);
-                    if (onLoan && _ptLoanLogs < 15 && _ptVoters.Add(index + "|" + code + "|loanlog"))
-                    {
-                        _ptLoanLogs++;
-                        Log.W($"NFHub playing time (loan): {p.Name} (plays for {MemReader.ClubById(p.Club)?.Short ?? "no club"}, contract with {MemReader.ClubById(p.ContractClub)?.Short ?? "no club"}) - FM says '{text}' (order {sort}), memory's code {code} = '{before ?? "?"}'");
-                    }
-                    // "Out On Loan" may be FM's word for the manager's loaned-out players rather than a code of their own:
-                    // it names only a code that nobody who isn't on loan has
-                    bool loanWords = string.Equals(text, LoanWords, StringComparison.OrdinalIgnoreCase);
-                    bool mayTeach = !loanWords || (_ptLoanOnly != null && _ptLoanOnly[code]);
+                    // ("Out On Loan" and "Scouting Required" never get here: PlayingHidden)
                     // the row sorts by what it shows: FM's words when they differ from memory's
                     // (the words' order as the other rows with these words get it: first answer, else FM's own, else the seed)
                     int shownSort = _ptSortByText.TryGetValue(text, out var st) ? st : sort >= 0 ? sort : PtSortSeed.TryGetValue(text, out st) ? st : -1;
                     // each player is checked once (also the one whose answer named a code: his later answers aren't checks)
-                    if (mayTeach && _ptVoters.Add(index + "|" + code + "|check") && before != null)
+                    if (_ptVoters.Add(index + "|" + code + "|check") && before != null)
                     {
                         _ptChecks++;   // each player once
                         if (agrees) _ptAgree++;
@@ -331,7 +328,7 @@ namespace FM27CAPA
                     }
                     // the 8 verified codes keep their words; any other code takes the words most players answered
                     // (every player votes once, agreeing or not; PlayingTextOf keeps the current words on a tie)
-                    if (mayTeach && !PtSeed.ContainsKey(code) && _ptVoters.Add(index + "|" + code + "|" + text))
+                    if (!PtSeed.ContainsKey(code) && _ptVoters.Add(index + "|" + code + "|" + text))
                     {
                         if (!_ptLearned.TryGetValue(code, out var d)) _ptLearned[code] = d = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                         d.TryGetValue(text, out int n);
@@ -419,9 +416,6 @@ namespace FM27CAPA
                 count[p.PlayTime]++;
                 if (PlayingOnLoan(p)) loans[p.PlayTime]++;
             }
-            var loanOnly = new bool[256];
-            for (int c = 1; c < 256; c++) loanOnly[c] = count[c] > 0 && loans[c] == count[c];
-            _ptLoanOnly = loanOnly;
             if (!_ptCodesLogged)
             {
                 _ptCodesLogged = true;
@@ -443,7 +437,7 @@ namespace FM27CAPA
             {
                 int c = p.PlayTime;
                 if (c == 0 || !need[c] || p.EndYear == 0 || _ptAskedIdx.Contains(p.Index)) continue;
-                if (!loanOnly[c] && PlayingOnLoan(p)) continue;   // a loanee only for a code nobody else has ("Out On Loan"?)
+                if (PlayingOnLoan(p)) continue;   // the manager's own loanees answer "Out On Loan", not the code's words
                 var b = best[c];
                 if (b == null || KnownBetter(p, b)) best[c] = p;
             }

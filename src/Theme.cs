@@ -743,6 +743,12 @@ namespace FM27CAPA
             Ui.Margin(ng, 16f, 0f, 5f, 0f);
             row.Add(ng);
             row.Add(Text("newgen: made by FM in this save", 11f, Ink3));
+            // 11 Dec: the loan stamp after a loanee's PLAYING TIME
+            var ln = Stamp("L", 10f);
+            ln.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+            Ui.Margin(ln, 16f, 0f, 5f, 0f);
+            row.Add(ln);
+            row.Add(Text("on loan: playing time of his own club's contract", 11f, Ink3));
             return row;
         }
 
