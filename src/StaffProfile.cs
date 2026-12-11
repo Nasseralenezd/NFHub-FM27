@@ -49,7 +49,7 @@ namespace FM27CAPA
         {
             if (Hub.IsOpen) return;
             var root = Ui.MainRoot();
-            if (!(root is null) && Plugin.StaffAttributeNumbers.Value) PaintCards(root);
+            if (!(root is null) && Plugin.StaffAttributeNumbers.Value) { PaintCards(root); PaintAssignments(); }
             var panel = root is null ? null : FindPanel(root);
             if (panel is null) { _panelPtr = IntPtr.Zero; _s = null; return; }
             // 0.10.23: also when the card's name changed (FM shows another person in the same panel): the attribute
@@ -696,6 +696,125 @@ namespace FM27CAPA
             try { v = n.Value; } catch { }
             var r = v is null ? null : Game.AsRef(v);
             return !(r is null) && IsPersonRef(r) ? r : null;
+        }
+
+        // ------------------------------------------------------------ Coach Assignments' coach panel (12 Dec 2026)
+        //
+        // The user picked "Coach Assignments numbers". Under FM's Coach Assignments table (Training > Coach Assignments)
+        // a panel shows the selected coach: his name, best training category, qualifications and his attributes as words,
+        // in rows built like the profile's (#container > #attribute-name + #adjectives-badge; UI dump ui_015446). The panel
+        // is a sibling of the table's container; PaintAttrs paints it for the coach it names. That coach: a person
+        // reference on the panel's own bindings with the panel's name, else the person the same name's table row showed.
+
+        static int _assignLogs, _assignMissLogs;
+        static readonly HashSet<string> _assignLogged = new();
+        // the last lookup (it walks up to 300 elements): kept while the panel and its name stay the same
+        static IntPtr _asgPanel;
+        static string _asgName = "", _asgHow = "";
+        static StaffInfo _asgS;
+        static float _asgAt;
+
+        static void PaintAssignments()
+        {
+            var table = TableColumns.TrainTable();
+            if (table is null) return;
+            var panel = CoachPanel(table);
+            if (panel is null) return;
+            string name = CoachPanelName(panel);
+            float now = Time.realtimeSinceStartup;
+            StaffInfo s;
+            string how;
+            if (panel.Pointer == _asgPanel && name == _asgName && now - _asgAt < (_asgS != null ? 3f : 1f)) { s = _asgS; how = _asgHow; }
+            else
+            {
+                s = PanelBound(panel, name, out how);
+                _asgPanel = panel.Pointer; _asgName = name; _asgS = s; _asgHow = how; _asgAt = now;
+            }
+            PaintAttrs(panel, s, "assignments");
+            string key = (s?.Index ?? -1) + "/" + name;
+            if (s != null && _assignLogs < 30 && _assignLogged.Add(key))
+            {
+                _assignLogs++;
+                Log.W($"coach assignments panel: {s.Name} (person index {s.Index}; {how})");
+            }
+            else if (s == null && _assignMissLogs < 10 && _assignLogged.Add(key))
+            {
+                _assignMissLogs++;
+                Log.W($"coach assignments panel: '{name}' not found ({how}) - FM's words stay");
+            }
+        }
+
+        /// The coach panel: the sibling of the table (or of one of its two parents) holding attribute rows.
+        static VisualElement CoachPanel(VisualElement table)
+        {
+            var e = table;
+            for (int up = 0; up < 3 && !(e is null); up++)
+            {
+                var p = e.hierarchy.parent;
+                if (p is null) break;
+                int n = p.hierarchy.childCount;
+                for (int i = 0; i < n; i++)
+                {
+                    var c = p.hierarchy.ElementAt(i);
+                    if (c is null || Ui.Same(c, e)) continue;
+                    if (!(Ui.Q(c, "attribute-name", null) is null)) return c;
+                }
+                e = p;
+            }
+            return null;
+        }
+
+        /// The coach's name in the panel (its person cell's first #text).
+        static string CoachPanelName(VisualElement panel)
+        {
+            try
+            {
+                var cell = Ui.Q(panel, "data_display-table-cell-default-default-0", null) ?? panel;
+                return Ui.StripTags(Ui.Q(cell, "text", null)?.TryCast<TextElement>()?.text ?? "").Trim();
+            }
+            catch { return ""; }
+        }
+
+        /// The staff member a panel shows: the first person reference with that name on the panel's bound elements
+        /// (breadth first), else the person the same name's table row showed (only when the panel named no one else).
+        static StaffInfo PanelBound(VisualElement panel, string name, out string how)
+        {
+            if (string.IsNullOrEmpty(name)) { how = "no name on the panel"; return null; }
+            var notes = new List<string>();
+            var q = new Queue<(VisualElement e, int d)>();
+            q.Enqueue((panel, 0));
+            int looked = 0;
+            while (q.Count > 0 && looked++ < 300)
+            {
+                var (e, d) = q.Dequeue();
+                try
+                {
+                    var k = BindingUtils.GetViewKey(e);
+                    if (k.m_key != 0)
+                    {
+                        var n = Game.NodeFor(k);
+                        if (!(n is null) && NameOf(n) != ".")
+                        {
+                            var s = Named(n, true, name, notes, out string at);
+                            if (s != null) { how = "panel binding " + at; return s; }
+                        }
+                    }
+                }
+                catch { }
+                if (d >= 8) continue;
+                int cc = 0;
+                try { cc = e.hierarchy.childCount; } catch { }
+                for (int i = 0; i < cc; i++)
+                {
+                    VisualElement ch = null;
+                    try { ch = e.hierarchy.ElementAt(i); } catch { }
+                    if (!(ch is null)) q.Enqueue((ch, d + 1));
+                }
+            }
+            var byRow = notes.Count == 0 ? TableColumns.StaffByRowName(name) : null;
+            if (byRow != null) { how = "the table row with that name"; return byRow; }
+            how = notes.Count > 0 ? "panel bindings: " + string.Join(", ", notes) : "no person on the panel's bindings";
+            return null;
         }
 
         // ------------------------------------------------------------ job ratings

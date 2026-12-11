@@ -869,6 +869,38 @@ database (about 50,000 in the Nov 2026 test save). Each mode keeps its own filte
   - `PreferredJob.JobString`, only for free agents (`IsUnemployed`). It is shown dimmed, as FM's
     profile shows it, and CLUB says "Free agent".
 
+- **Header hover kept the numbers (12 Dec 2026).** FM's staff and Coach Assignments columns are matched by the hidden
+  tooltip under each header ("Determination" under "Det"). While FM shows a tooltip (the mouse over the header) it isn't
+  under the header, so the column lost its match: the user, on a job applicants table, "when i hover the mouse over the
+  coloums the numbers gone" (capa.log: 5 attribute columns, then 4, 3, 2; with fewer than 3 and no Name column no row is
+  trusted). A tooltip can stay away after the mouse left (3 columns without one at once). `KeepKnown` keeps a column's
+  match by its address (static `_known`, outside the table entries, which are dropped 20-30 s after the table was last
+  seen) while the header's own text stays the same and no tooltip text is under the header (`TipText`); a column never
+  matched gets its header text's meaning learned from tooltips (`_byHead`, "Det" -> Determination; a text seen with two
+  meanings, "Fitness", is never used alone; only in a staff / training table, never for a Position / Ability / Potential
+  header). A tooltip under the header decides (one naming nothing NFHub knows drops the match, logged "its tooltip now
+  says"). Review (wf_018f1538): a cell no longer under a training
+  column loses its number every pass; log signatures are sorted (a re-added column comes last). The log now says "too few of FM's words to check" for that case instead of
+  "don't fit (2 of 2)".
+- **Coach Assignments numbers (12 Dec 2026, Training > Coach Assignments, UI dump ui_015446).** The user picked
+  "Coach Assignments numbers". FM's table has a row per coach and a column per training category (tick box + FM's
+  stars in every cell). The columns are found by their header tooltip,
+  FM's category name on the first line and the trained attributes below ("Attacking - Tactical\nComposure, Flair, Off
+  The Ball"; `Staff.TrainByHeader`, `TableInfo.TrainCols`). Each cell gets FM's own stars as a number from 1 to 5
+  ("3.5"; the user: "has to be from 1 to 5 matching the stars"; a first build with NFHub's 1-20 number was dropped
+  before release), read from the cell's FMStarRatingTemp like RoleNumbers (20 = 5 stars, 11 = half a star, 1-10 the
+  youth scale), at the cell's right end in NFHub's attribute colours (stars x 4 on the 1-20 scale); none when the column
+  is too narrow (10 px inset + 4 px + ~9 px a character right of the stars: "4" 23 px, "3.5" 41 px; a range
+  "3.5-4.5" needs 77 px, so in a default 177 px column, ~75 px free, only single values show - FM sends one value for
+  your own coaches). The log line per coach puts FM's raw value next to NFHub's stars for the
+  coach given only that category (`Staff.TrainStars`); FM gives fewer stars to a coach with several categories.
+  Rows go through the staff path (person by the row's reference, name check against the "Coach" column). Before, the
+  headers "Goalkeeping", "Fitness" and "Set Pieces" were taken as staff attribute columns (capa.log "FM's words don't
+  fit James Simmonds's values (0 of 0)", harmless); training columns are never attribute columns now. The coach panel
+  under the table (selected coach: attributes as words, built like the profile's) gets numbers by
+  `StaffProfile.PaintAttrs(panel, coach, "assignments")`; the coach: a person reference with the panel's name on the
+  panel's bindings, else the same name's table row. The human manager isn't in NFHub's staff index: his panel keeps FM's
+  words (his row's star numbers need no lookup). Setting: `StaffAttributeNumbers`.
 - **Staff CA / PA tiles in the staff profile header (12 Dec 2026).** The user picked "Staff CA/PA tiles on FM's staff
   profile header, like the CA/PA tiles on a player's profile". `StaffProfile.PaintTiles` puts two tiles (ProfileBadge's
   `Tile`, not clickable, no "›") at the right end of the header's name row: the child of

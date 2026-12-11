@@ -69,7 +69,7 @@ namespace FM27CAPA
                 "Show FM's number (20 = 5 stars) next to the stars of FM's own role table on a player's profile, and NFHub's own (blue) where FM shows no roles (needs ShowProfileBadge).");
             // 0.10.23 (the user, on a staff profile: "numbers, not words")
             StaffAttributeNumbers = Config.Bind("General", "StaffAttributeNumbers", true,
-                "On FM's staff profile, its hover card and FM's staff tables (Club > Staff), where FM shows a staff attribute as a word (Good, Competent, Reasonable...), show its true 1-20 value from memory instead, in NFHub's attribute colours (only where most of FM's words fit the values).");
+                "On FM's staff profile, its hover card, FM's staff tables (Club > Staff) and the coach panel of Training > Coach Assignments, where FM shows a staff attribute as a word (Good, Competent, Reasonable...), show its true 1-20 value from memory instead, in NFHub's attribute colours (only where most of FM's words fit the values). On Coach Assignments also FM's stars for each training category as a number from 1 to 5, right of the stars.");
             PositionNumbersInProfile = Config.Bind("General", "PositionNumbersInProfile", true,
                 "Write the player's position numbers (1-20, as on NFHub's pitch) on the dots of FM's own pitch on a player's profile (needs ShowProfileBadge), and on a small pitch over the mini pitch of FM's player card.");
             // 0.10.0: NFHub fits the skin (Jonukas Skin Enhanced, Dark Paper); "Classic" is the look of 0.9.22

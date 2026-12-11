@@ -402,6 +402,20 @@ namespace FM27CAPA
 
         public static string TrainName(Train t) => TrainDefOf(t)?.Label ?? "";
 
+        /// The category of a Coach Assignments column by its header tooltip, FM's name on the first line and the trained
+        /// attributes below ("Attacking - Tactical\nComposure, Flair, Off The Ball"; UI dump of 12 Dec 2026), or null. One
+        /// line only (a staff table's tooltip, e.g. "Fitness") is never a category.
+        public static TrainDef TrainByHeader(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return null;
+            int nl = text.IndexOf('\n');
+            if (nl <= 0) return null;
+            string first = text.Substring(0, nl).Trim();
+            foreach (var d in TrainDefs)
+                if (string.Equals(d.Fm, first, StringComparison.OrdinalIgnoreCase)) return d;
+            return null;
+        }
+
         /// The category's sum, 15-300 (0 for no category).
         public static int TrainSum(StaffRecord r, Train t)
         {
