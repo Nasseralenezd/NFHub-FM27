@@ -146,6 +146,7 @@ namespace FM27CAPA
         /// Before a PLAYING TIME sort (main thread): the code -> sort key table, built again when FM taught NFHub something.
         static void EnsurePlayKeys()
         {
+            PlayingDateCheck();   // a sort on a new in-game date mustn't use the old date's answers (_ptSortOf)
             if (_ptKeys != null && _ptKeysVer == _ptLearnVer) return;
             var k = new int[256];
             for (int c = 0; c < 256; c++)
@@ -268,7 +269,13 @@ namespace FM27CAPA
         {
             var today = GameDate.Today;
             if (!today.HasValue || _ptDate == today) return;
-            if (_ptDate.HasValue) { _ptOf.Clear(); _ptSortOf.Clear(); _ptPending.Clear(); }   // waiting answers too: contracts may have changed since
+            if (_ptDate.HasValue)
+            {
+                // waiting answers too: contracts may have changed since. Rows that sorted by FM's old answer go back to
+                // memory's order: sort again (once - the date is today's from here on)
+                if (_ptSortOf.Count > 0 && _sort == SortKey.Playing && !_staffMode) _autoDirty = true;
+                _ptOf.Clear(); _ptSortOf.Clear(); _ptPending.Clear();
+            }
             _ptDate = today;
         }
 
@@ -313,7 +320,8 @@ namespace FM27CAPA
                     bool loanWords = string.Equals(text, LoanWords, StringComparison.OrdinalIgnoreCase);
                     bool mayTeach = !loanWords || (_ptLoanOnly != null && _ptLoanOnly[code]);
                     // the row sorts by what it shows: FM's words when they differ from memory's
-                    int shownSort = sort >= 0 ? sort : _ptSortByText.TryGetValue(text, out var st) ? st : PtSortSeed.TryGetValue(text, out st) ? st : -1;
+                    // (the words' order as the other rows with these words get it: first answer, else FM's own, else the seed)
+                    int shownSort = _ptSortByText.TryGetValue(text, out var st) ? st : sort >= 0 ? sort : PtSortSeed.TryGetValue(text, out st) ? st : -1;
                     // each player is checked once (also the one whose answer named a code: his later answers aren't checks)
                     if (mayTeach && _ptVoters.Add(index + "|" + code + "|check") && before != null)
                     {

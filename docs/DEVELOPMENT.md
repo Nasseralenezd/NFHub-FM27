@@ -752,7 +752,8 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     Not proven yet: whether "Out On Loan" is a code of its own or FM's word for the manager's loaned-out players, so an
     "Out On Loan" answer names only a code no player who isn't on loan has (`_ptLoanOnly`; capa.log "NFHub playing
     time (loan)" lines - FM's word, memory's code - settle it; the codes line counts loanees per code). A row whose FM
-    answer (shown) differs from memory's words sorts by FM's answer (`_ptSortOf`). Waiting answers are dropped on a new in-game date and on close. Once every code has
+    answer (shown) differs from memory's words sorts by FM's answer (`_ptSortOf`, at the words' order as other rows
+    get it); a new in-game date drops those (also before a sort: `EnsurePlayKeys` checks the date) and sorts again. Waiting answers are dropped on a new in-game date and on close. Once every code has
     words (or nothing is left to ask: tries used up, nobody left to ask, 150 asks) the background look runs every
     30 s instead of 2 s; every 5 s while FM's references or the self-test aren't ready.
   - Sort (the user: "also i can sort the playing time column"): `SortKey.Playing`, FM's order (`SortValue` per
