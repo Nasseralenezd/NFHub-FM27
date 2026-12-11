@@ -333,6 +333,75 @@ namespace FM27CAPA
                 var fk = Game.RequestRaw(tv, fact.Path, v => { if (Live()) ShowFact(fact, v); });
                 if (fk.m_key != 0) _detailKeys.Add(fk);
             }
+            // 0.10.23 probe (log only, for risers / fallers): what FM keeps of the player's ability over time - the
+            // property its Development tab draws, and the progression values next to it. First 12 pages.
+            if (_progressProbePages++ < 12)
+                foreach (var path in ProgressProbePaths)
+                {
+                    string pth = path;
+                    var pk = Game.RequestRaw(tv, pth, v => { if (Live()) NoteProgressProbe(p, pth, v); }, () => { if (Live()) NoteProgressProbe(p, pth, null); });
+                    if (pk.m_key != 0) _detailKeys.Add(pk);
+                }
+        }
+
+        static readonly string[] ProgressProbePaths = { "AbilityProgressHistory", "ProgressionFactor", "DebugProgressObservations", "CanViewPlayerDevelopment" };
+        static int _progressProbePages;
+        static readonly Dictionary<string, int> _progressProbeLogs = new();
+
+        /// Inside FM's callback (no exceptions, no releases): FM's answer described into capa.log, a few per property.
+        static void NoteProgressProbe(PlayerInfo p, string path, TypedValue v)
+        {
+            try
+            {
+                _progressProbeLogs.TryGetValue(path, out int n);
+                if (n >= 14) return;
+                _progressProbeLogs[path] = n + 1;
+                Log.W($"NFHub progress probe: {p.Name} (index {p.Index}, CA {p.Rec?.CA}, PA {p.Rec?.PA}, born {p.Rec?.DobYear}) {path} = {DescribeProbeValue(v, 0)}");
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub progress probe", e); }
+        }
+
+        /// A value as text for the probe: lists (first and last 4 items), records (one level of records inside), else
+        /// FM's text, each with its data type and object type.
+        static string DescribeProbeValue(TypedValue v, int depth)
+        {
+            if (v is null || v.IsNull) return "no value";
+            string type = "", obj = "";
+            try { type = v.DataType?.Name ?? ""; } catch { }
+            try { obj = v.Get()?.GetIl2CppType()?.Name ?? "null"; } catch { obj = "?"; }
+            bool isList = false;
+            try { isList = !(v.Get()?.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>() is null); } catch { }
+            if (isList)
+            {
+                var items = Game.ListItems(v);
+                var sb = new System.Text.StringBuilder($"{type}/{obj} list of {items.Count}:");
+                for (int i = 0; i < items.Count; i++)
+                {
+                    if (i >= 4 && i < items.Count - 4) { if (i == 4) sb.Append(" ..."); continue; }
+                    sb.Append($" [{i}] ").Append(depth < 2 ? DescribeProbeValue(items[i], depth + 1) : "(deeper)");
+                }
+                return sb.ToString();
+            }
+            var entries = Game.RecordEntries(v);
+            if (entries.Count > 0)
+            {
+                var parts = new List<string>();
+                foreach (var (name, text) in entries)
+                {
+                    string t = text;
+                    if (depth < 2)
+                    {
+                        var sub = Game.RecordValue(v, name);
+                        if (!(sub is null) && (Game.RecordEntries(sub).Count > 0 || (sub.Get()?.TryCast<Il2CppSystem.Collections.Generic.List<TypedValue>>() is object)))
+                            t = DescribeProbeValue(sub, depth + 1);
+                    }
+                    parts.Add(name + "=" + t);
+                }
+                return $"{type}/{obj} {{{string.Join(" | ", parts)}}}";
+            }
+            string raw = "";
+            try { raw = v.AsString(); } catch { }
+            return $"{type}/{obj} '{raw}'";
         }
 
         /// Hide every FM fact; NFHub's own personality / media handling (from memory) stay, in their colour.
