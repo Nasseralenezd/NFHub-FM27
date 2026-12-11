@@ -360,6 +360,31 @@ namespace FM27CAPA
                     var ck = Game.RequestWithContext(tv, pth, ctx.ToArray(), v => { if (Live()) NoteProgressProbe(p, label, v); });
                     if (ck.m_key != 0) _detailKeys.Add(ck);
                 }
+                // probe 3: FM's training progress report (type trainingProgressReport: AbilityGraphDataRecent / Full,
+                // AbilityProgression...; the Development tab's graph). Read through the MCPFM bridge, 11 Dec: the
+                // person's PlayerTraining answers, its ProgressReport waits for the contexts Judge and RoleMask (FM's
+                // schema). Judge = the manager (person index from the role panel's look-up); RoleMask 0, all bits, or none.
+                if (_humanIndex >= 0)
+                {
+                    var judge = Game.MakePersonValue(_humanIndex);
+                    if (!(judge is null))
+                    {
+                        var variants = new (string name, (string, TypedValue)[] ctx)[]
+                        {
+                            ("Judge+RoleMask 0", new[] { ("Judge", TypedValue.CreateCopyFrom(judge)), ("RoleMask", TypedValue.Create(0u)) }),
+                            ("Judge+RoleMask all", new[] { ("Judge", TypedValue.CreateCopyFrom(judge)), ("RoleMask", TypedValue.Create(uint.MaxValue)) }),
+                            ("Judge only", new[] { ("Judge", TypedValue.CreateCopyFrom(judge)) }),
+                        };
+                        foreach (var (vname, vctx) in variants)
+                            foreach (var rp in ReportProbePaths)
+                            {
+                                string label = rp + " with " + vname;
+                                var rk = Game.RequestWithContext(tv, rp, vctx, v => { if (Live()) NoteProgressProbe(p, label, v); });
+                                if (rk.m_key != 0) _detailKeys.Add(rk);
+                            }
+                    }
+                }
+                else if (_progressProbePages == 1) Log.W("NFHub progress probe: the manager isn't known yet (role panel look-up) - report probe skipped on this page");
             }
         }
 
@@ -409,7 +434,13 @@ namespace FM27CAPA
             catch (Exception e) { Log.ErrOnce("NFHub progress contexts", e); }
         }
 
-        static readonly string[] ProgressProbePaths = { "AbilityProgressHistory", "ProgressionFactor", "DebugProgressObservations", "CanViewPlayerDevelopment" };
+        static readonly string[] ProgressProbePaths = { "AbilityProgressHistory", "CanViewPlayerDevelopment" };
+        static readonly string[] ReportProbePaths =
+        {
+            "PlayerTraining.ProgressReport.Available", "PlayerTraining.ProgressReport.AbilityProgression",
+            "PlayerTraining.ProgressReport.AbilityGraphDataRecent", "PlayerTraining.ProgressReport.AbilityGraphDataFull",
+            "PlayerTraining.ProgressReport.ProgressionSummary",
+        };
         static int _progressProbePages;
         static readonly Dictionary<string, int> _progressProbeLogs = new();
 

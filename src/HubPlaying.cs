@@ -14,6 +14,10 @@ namespace FM27CAPA
     /// FM's contract reference (capa.log "NFHub playing time"). Not sortable yet: FM's answers are compared with the
     /// contract's bytes in memory (capa.log "NFHub playing time memory") to find where FM keeps it, so a later version
     /// can sort and filter by it for every player.
+    /// FM's answer for FullContract.AgreedPlayingTime is a record (DynamicReference) { DisplayValue "Important Player",
+    /// SortValue 23 } (read through the MCPFM bridge, 11 Dec; the first build showed the record's type name
+    /// "SI.Bindable.DynamicReference" in every row). A player FM's scouts don't know answers "Scouting Required": shown
+    /// dim, and kept out of the memory comparison.
     static partial class Hub
     {
         static string[] _ptPaths;                                              // FullContract.<property>, best first
@@ -26,7 +30,7 @@ namespace FM27CAPA
         const int PtWindow = 0xB0, PtMaxSamples = 600;
 
         /// Names FM may give the contract's playing time, best first (AgreedPlayingTime is in FM's metadata).
-        static readonly string[] PtWanted = { "AgreedPlayingTimeText", "AgreedPlayingTimeString", "AgreedPlayingTimeName", "AgreedPlayingTime", "PlayingTime", "AgreedPlayingTimeDescription" };
+        static readonly string[] PtWanted = { "AgreedPlayingTimeText", "AgreedPlayingTimeString", "AgreedPlayingTimeName", "AgreedPlayingTime", "PlayingTime" };
 
         /// The paths the column asks (at most two: a second answers when the first gives no text). Looked up once on
         /// FM's contract reference; AgreedPlayingTime when it lists none of PtWanted.
@@ -54,13 +58,34 @@ namespace FM27CAPA
             }
             catch (Exception e) { Log.ErrOnce("NFHub playing time properties", e); }
             if (found.Count == 0) found.Add("AgreedPlayingTime");
-            _ptPaths = found.Take(2).Select(n => "FullContract." + n).ToArray();
+            _ptPaths = found.Take(1).Select(n => "FullContract." + n).ToArray();   // the description is a long sentence
             Log.W($"NFHub playing time: the column asks FM for {string.Join(" (then ", _ptPaths)}{(_ptPaths.Length > 1 ? ")" : "")}");
             return _ptPaths;
         }
 
         /// A playing time to show: a short text with letters (not a number, not a reference's dump).
-        static bool PlayingUsable(string t) => t.Length > 0 && t.Length <= 32 && t.Any(char.IsLetter) && t.IndexOf('{') < 0 && t.IndexOf('=') < 0;
+        static bool PlayingUsable(string t) => t.Length > 0 && t.Length <= 32 && t.Any(char.IsLetter) && t.IndexOf('{') < 0 && t.IndexOf('=') < 0
+            && !t.StartsWith("SI.", StringComparison.Ordinal) && t.IndexOf("Reference", StringComparison.Ordinal) < 0;
+
+        /// FM's text when its scouts don't know the player (no playing time shown): dim, not compared with memory.
+        static bool PlayingHidden(string t) => t.IndexOf("Scouting", StringComparison.OrdinalIgnoreCase) >= 0;
+
+        /// FM's text for a playing time answer: the record's DisplayValue (FM27), else the plain text.
+        static string PlayingText(TypedValue v, out string sort)
+        {
+            sort = "";
+            string text = null;
+            try
+            {
+                var dv = Game.RecordValue(v, "DisplayValue");
+                if (!(dv is null)) text = dv.AsString();
+                var sv = Game.RecordValue(v, "SortValue");
+                if (!(sv is null)) sort = sv.AsString() ?? "";
+            }
+            catch { }
+            if (text is null) { try { text = v.AsString(); } catch { } }
+            return text ?? "";
+        }
 
         /// The cell's text before FM answers: "–" without a contract (free agent), FM's earlier answer, or nothing.
         static void PaintPlaying(RowUi row, PlayerInfo p)
@@ -68,8 +93,9 @@ namespace FM27CAPA
             if (row.Playing is null) return;
             PlayingDateCheck();   // a page painted on opening NFHub on a later date mustn't show the old date's answers
             bool none = p.EndYear == 0;
-            row.Playing.text = none ? "–" : _ptOf.TryGetValue(p.Index, out var t) ? t : "";
-            row.Playing.style.color = new StyleColor(none ? Dim : Txt);
+            string t = none ? "–" : _ptOf.TryGetValue(p.Index, out var known) ? known : "";
+            row.Playing.text = t;
+            row.Playing.style.color = new StyleColor(none || PlayingHidden(t) ? Dim : Txt);
         }
 
         /// From FetchExtras (a row on screen): FM's playing time for the player. Free agents aren't asked.
@@ -94,22 +120,23 @@ namespace FM27CAPA
                 var key = Game.RequestRaw(tv, path, v =>
                 {
                     // inside FM's callback: fields and the cell only
-                    string type = "", raw = "";
+                    string type = "";
                     try { type = v.DataType?.Name ?? ""; } catch { }
-                    try { raw = v.AsString() ?? ""; } catch { }
+                    string raw = PlayingText(v, out var sort);
                     string text = Clean(raw).Trim();
                     bool ok = PlayingUsable(text);
                     if (_ptAnswerLogs < 12)
                     {
                         _ptAnswerLogs++;
-                        Log.W($"NFHub playing time: {p.Name} {path}: {type} '{raw}'{(ok ? "" : " - not shown")}");
+                        Log.W($"NFHub playing time: {p.Name} {path}: {type} '{raw}'{(sort.Length > 0 ? " (sort " + sort + ")" : "")}{(ok ? "" : " - not shown")}");
                     }
                     if (!ok) { Missed(rank); return; }
                     if (rank > shown || gen != _fetchGen) return;
                     shown = rank;
+                    bool hidden = PlayingHidden(text);
                     _ptOf[p.Index] = text;
-                    _ptPending.Add((p.Index, text));
-                    if (IsOpen) { row.Playing.text = text; row.Playing.style.color = new StyleColor(Txt); }
+                    if (!hidden) _ptPending.Add((p.Index, text));
+                    if (IsOpen) { row.Playing.text = text; row.Playing.style.color = new StyleColor(hidden ? Dim : Txt); }
                 }, () =>
                 {
                     if (_ptNullLogs < 6) { _ptNullLogs++; Log.W($"NFHub playing time: {p.Name} {path}: no value"); }

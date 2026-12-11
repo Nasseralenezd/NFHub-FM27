@@ -720,8 +720,11 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   contract, asked from FM for the rows on screen like CLUB and VALUE:
   - FM's `contract` reference (schema.tsv, 129 properties) has `AgreedPlayingTime` and `AgreedPlayingTimeDescription`
     (no ...Text / ...String). `PlayingPaths` lists the reference's properties once (`ContractReference.GetPropertiesInternal`,
-    logged) and asks `FullContract.AgreedPlayingTime`, then `FullContract.AgreedPlayingTimeDescription`; the cell shows
-    the first short text with letters (capa.log "NFHub playing time": the first 12 answers with their data type).
+    logged) and asks `FullContract.AgreedPlayingTime` only (the description is a long sentence). FM answers a record
+    (DynamicReference) `{ DisplayValue "Important Player", SortValue 23 }` (MCPFM bridge `/player?props=...`, 11 Dec);
+    the first build showed its type name "SI.Bindable.DynamicReference". The cell shows `DisplayValue` (capa.log "NFHub
+    playing time": the first 12 answers with type and sort value). Players FM's scouts don't know answer "Scouting
+    Required": shown dim, not compared with memory.
   - Free agents (no contract in memory) show "–" and aren't asked. Answers are kept per player for the in-game date.
   - Not sortable yet. Each answer is put next to the contract's first 0xB0 bytes in memory (P+0xA8, checked
     against [C+8] = P), and `CalibratePlaying` logs every byte (or half byte) that gives one value per FM text and
@@ -731,7 +734,11 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   its Development tab draws) answered an empty list for all 11 players of the 11 Dec run, own Chelsea players
   too; `ProgressionFactor` answers 2-5, `DebugProgressObservations` nothing, `CanViewPlayerDevelopment` never.
   Probe 2 logs the context values `PersonReference.GetContextsInternal` declares for them (the role table as a
-  control) and asks again with `team` where declared.
+  control) and asks again with `team` where declared. Result (11 Dec 19:15 run + MCPFM bridge): `AbilityProgressHistory`
+  needs only `human` and stays empty for all 39 Chelsea players even with human + team. FM's Development graph is the
+  `trainingProgressReport` type (`AbilityGraphDataRecent` / `Full`, `AbilityProgression`, `ProgressionSummary`) at
+  `PlayerTraining.ProgressReport`, which waits for the contexts `Judge` and `RoleMask` (bridge `/schema?type=playertraining`).
+  Probe 3 asks it with Judge = the manager (role panel's `_humanIndex`) and RoleMask 0 / all bits / none.
 
 ### Staff search
 
