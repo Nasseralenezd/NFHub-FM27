@@ -592,7 +592,8 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
         their NFHUB tabs, and FM rates the page against the tab's team. Each team's check is kept while the other's
         runs and carries on when its team is back (`OwnKept`, `OwnInfoOf`; capa.log "team N's check carries on"), so
         a club page no longer throws away the national team's learned reference. The role list's ≈ numbers use the
-        check of the list's team, kept or running. A new save starts every team over.
+        check of the list's team, running, or kept once FM confirmed the team in this open (before that the list's
+        team may be the other job's remembered one: `ListOwnInfo`). A new save starts every team over.
       - National teams leave recent form out (0.10.19, `Save.NoTeamForm`): FM rated Mbappé (form +5% in NFHub) one too
         low and Berge (form -3%) one too high. His 16 match ratings read from memory (average 7.41, form base 7.0: FM's
         own average rating 6.757 and season start 1 Jul were read too, so the base isn't the cause) reproduce NFHub's

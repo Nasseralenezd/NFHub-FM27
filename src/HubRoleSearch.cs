@@ -237,6 +237,11 @@ namespace FM27CAPA
         /// opens; only another save or no job clears it). The list asks FM nothing of its own.
         static int ListTeamId() => _teamStep == 3 ? Game.TeamIdOf(_teamTv) : _myTeamId;
 
+        /// The page's check for the list's team: the running one, or a kept one (0.10.23) only once FM confirmed the team
+        /// in this open - before that ListTeamId may be the remembered team of the other job (reopened from Chelsea onto a
+        /// players tab after Norway's NATION tab: 660 while FM rates against 510), whose kept check must not show.
+        static OwnInfo ListOwnInfo(int team) => team == _ownTeam || _teamStep == 3 ? OwnInfoOf(team) : default;
+
         /// The team is read again when what its Save depends on changes; whether numbers show, and the note's reason,
         /// are worked out on every call (cheap): the page's check moves with every player opened. The numbers are worked
         /// out again when the team was read again or what they show changed.
@@ -269,7 +274,7 @@ namespace FM27CAPA
                 {
                     _ltLogs++;
                     _ltWhyLogged = key;
-                    var o = OwnInfoOf(team);
+                    var o = ListOwnInfo(team);
                     Log.W($"NFHub role list numbers: shown (≈) - team {team}, {t.Save.Text}{(t.Save.NoClub ? $", reference {reference} as FM's numbers fit it ({o.Lo}-{o.Hi})" : $", reference {(t.Save.Reference > 0 ? t.Save.Reference.ToString() : "out of range")}")}; " +
                           $"the page's check: {(o.Has ? $"{o.Exact} of {o.Count} exact, {o.Near} within 1, {(o.Ok ? "accepted" : o.Failed ? "not accepted" : "checking")}{(team == _ownTeam ? "" : " (kept while another team was checked)")}" : "not started for this team")}");
                 }
@@ -294,7 +299,7 @@ namespace FM27CAPA
                 return _ltTeamWhy != null && _ltTeamWhy.StartsWith("waiting for FM's top-bar date", StringComparison.Ordinal)
                     ? "≈ numbers wait for FM's in-game date" : "no ≈ numbers: " + _ltTeamWhy;
             // the page's check of this team: the one running now, or the one kept while another team was checked (0.10.23)
-            var o = OwnInfoOf(team);
+            var o = ListOwnInfo(team);
             int n = o.Count;
             if (t.Save.NoClub)
             {
