@@ -48,6 +48,7 @@ namespace FM27CAPA
         {
             if (Hub.IsOpen) return;
             var root = Ui.MainRoot();
+            if (!(root is null) && Plugin.StaffAttributeNumbers.Value) PaintCards(root);
             var panel = root is null ? null : FindPanel(root);
             if (panel is null) { _panelPtr = IntPtr.Zero; _s = null; return; }
             // 0.10.23: also when the card's name changed (FM shows another person in the same panel): the attribute
@@ -67,7 +68,7 @@ namespace FM27CAPA
             }
             if (Plugin.ShowHub.Value) EnsureButton(panel);
             if (Plugin.RoleNumbersInProfile.Value) PaintJobs(panel);
-            if (Plugin.StaffAttributeNumbers.Value) PaintAttrs(panel);
+            if (Plugin.StaffAttributeNumbers.Value) PaintAttrs(panel, _s, "profile");
         }
 
         /// The staff profile on screen (the top one), or null.
@@ -161,13 +162,7 @@ namespace FM27CAPA
             catch { return false; }
         }
 
-        static bool SameName(StaffInfo s, string header)
-        {
-            if (string.IsNullOrEmpty(header)) return false;
-            return string.Equals(s.Name, header, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(s.Full, header, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(s.Common, header, StringComparison.OrdinalIgnoreCase);
-        }
+        static bool SameName(StaffInfo s, string header) => Staff.SameName(s, header);
 
         static string NameOf(IReadOnlyNode n)
         {
@@ -283,25 +278,19 @@ namespace FM27CAPA
         // shows as a number, or an attribute NFHub doesn't read, stays FM's.
 
         const string AttrNumName = "capa-attrnum";
-        static Dictionary<string, StaffAttr> _byLabel;
         static readonly HashSet<string> _attrLogged = new();
         static readonly Dictionary<string, (int lo, int hi, int n)> _wordBands = new();   // FM's word -> NFHub's values seen with it
-        static int _attrPersonLogs, _attrUnknownLogs, _bandLogs;
+        static readonly HashSet<string> _misfitLogged = new();
+        static int _attrPersonLogs, _attrUnknownLogs, _bandLogs, _misfitLogs;
 
-        static void PaintAttrs(VisualElement panel)
+        /// FM's attribute words under scope (the profile's panel, or the hover card's attribute tile) as NFHub's numbers
+        /// for s. Null s, or FM's words not fitting s's values (Staff.WordFits: fewer than half of 3 or more known words),
+        /// shows FM's words. where: "profile" / "card", for capa.log.
+        static void PaintAttrs(VisualElement scope, StaffInfo s, string where)
         {
-            if (_byLabel == null)
-            {
-                var d = Staff.Attrs.ToDictionary(a => a.Label, StringComparer.OrdinalIgnoreCase);
-                // FM's English spells it "Analyzing Data" (Scouting tab, 11 Dec); NFHub's label is "Analysing Data"
-                foreach (var a in Staff.Attrs)
-                    if (a.Label.IndexOf("Analys", StringComparison.OrdinalIgnoreCase) >= 0)
-                        d[a.Label.Replace("Analys", "Analyz")] = a;
-                _byLabel = d;
-            }
-            var names = UQueryExtensions.Query(panel, "attribute-name", null).ToList();
-            var s = _s;
-            var seen = new List<string>();
+            var names = UQueryExtensions.Query(scope, "attribute-name", null).ToList();
+            var rows = new List<(TextElement fm, VisualElement holder, string word, string title, StaffAttr a, int v, bool isWord)>();
+            int known = 0, fit = 0;
             for (int i = 0; i < names.Count; i++)
             {
                 var nameEl = names[i]?.TryCast<TextElement>();
@@ -314,11 +303,26 @@ namespace FM27CAPA
                 if (fm is null || holder is null) continue;
                 string word = Ui.StripTags(fm.text ?? "").Trim();
                 string title = Ui.StripTags(nameEl.text ?? "").Trim();
-                bool isWord = word.Length > 0 && !word.All(char.IsDigit) && word != "Ability";   // "Ability": a section header
-                StaffAttr a = null;
-                bool known = isWord && _byLabel.TryGetValue(title, out a);
-                int v = known && s != null ? s.Rec.Get(a.Key) : 0;
-                bool show = known && v >= 1 && v <= 20;
+                bool isWord = Staff.IsWord(word) && word != "Ability";   // "Ability": a section header
+                var a = isWord ? Staff.AttrByLabel(title) : null;
+                int v = a != null && s != null ? s.Rec.Get(a.Key) : 0;
+                if (a != null && v >= 1 && v <= 20)
+                {
+                    var ok = Staff.WordFits(word, v);
+                    if (ok.HasValue) { known++; if (ok.Value) fit++; }
+                }
+                rows.Add((fm, holder, word, title, a, v, isWord));
+            }
+            bool trust = s != null && !(known >= 3 && fit * 2 < known);
+            if (s != null && !trust && _misfitLogs < 12 && _misfitLogged.Add(where + "/" + s.Index))
+            {
+                _misfitLogs++;
+                Log.W($"staff attribute numbers ({where}): FM's words don't fit {s.Name}'s values ({fit} of {known}) - another person on screen? FM's words stay");
+            }
+            var seen = new List<string>();
+            foreach (var (fm, holder, word, title, a, v, isWord) in rows)
+            {
+                bool show = trust && a != null && v >= 1 && v <= 20;
                 var l = Ui.Q(holder, AttrNumName, null)?.TryCast<Label>();
                 if (!show)
                 {
@@ -327,7 +331,7 @@ namespace FM27CAPA
                         l.text = "";
                         fm.style.visibility = new StyleEnum<Visibility>(StyleKeyword.Null);
                     }
-                    if (s != null && isWord && !known && title.Length > 0 && _attrUnknownLogs < 10 && _attrLogged.Add("?" + title))
+                    if (s != null && isWord && a == null && title.Length > 0 && _attrUnknownLogs < 10 && _attrLogged.Add("?" + title))
                     {
                         _attrUnknownLogs++;
                         Log.W($"staff attribute numbers: '{title}' ({word}) isn't an attribute NFHub reads - FM's word stays");
@@ -365,7 +369,7 @@ namespace FM27CAPA
             if (seen.Count > 0 && _attrPersonLogs < 40)
             {
                 _attrPersonLogs++;
-                Log.W($"staff attribute numbers: {s.Name}: " + string.Join(", ", seen));
+                Log.W($"staff attribute numbers ({where}): {s.Name}: " + string.Join(", ", seen) + (known > 0 ? $" (FM's words fit {fit} of {known})" : ""));
                 if (_bandLogs < 12 && (_attrPersonLogs <= 3 || _attrPersonLogs % 5 == 0))
                 {
                     _bandLogs++;
@@ -373,6 +377,163 @@ namespace FM27CAPA
                           + string.Join(", ", _wordBands.OrderBy(kv => kv.Value.lo).Select(kv => $"{kv.Key} {(kv.Value.lo == kv.Value.hi ? kv.Value.lo.ToString() : kv.Value.lo + "-" + kv.Value.hi)} ({kv.Value.n})")));
                 }
             }
+        }
+
+        // ------------------------------------------------------------ the staff hover card (12 Dec 2026)
+        //
+        // The user, on Club > Staff > Coaching Team (Ctrl+F8 dump ui_235149): "fix here number not showing". Hovering
+        // the small preview icon next to a staff member's name in a table opens FM's card in the floating layer
+        // (#FloatingElement > FocusContentSection .sitooltip-floating-element > ... > #NonPlayerAttributes), not a
+        // NonPlayerReport panel, so the profile code never saw it. Its attribute rows are built like the profile's
+        // (#container > #attribute-name + #adjectives-badge), so PaintAttrs paints them for the person the card shows.
+        // That person: a person reference on the card's own bindings (the node itself, or its Person / Player /
+        // binding child), then up the bindings to the table row's item (the node under "Items": there one level
+        // deeper too, never among the list's other items - Items.0 is someone else). Taken only when the name is the
+        // card's header name; else the person the same name's table row showed (TableColumns). No numbers on the
+        // card's job list: the job names fill its narrow column.
+
+        static int _cardLogs, _cardMissLogs;
+        static readonly HashSet<string> _cardLogged = new();
+
+        static void PaintCards(VisualElement root)
+        {
+            var layer = Ui.Q(root, "FloatingElement", null);
+            if (layer is null || layer.childCount == 0) return;
+            var tiles = UQueryExtensions.Query(layer, "NonPlayerAttributes", (string)null).ToList();
+            for (int i = 0; i < tiles.Count; i++)
+            {
+                var tile = tiles[i];
+                if (tile is null) continue;
+                string name = CardName(tile);
+                var s = CardStaff(tile, name, out string how);
+                PaintAttrs(tile, s, "card");
+                string key = (s?.Index ?? -1) + "/" + name;
+                if (s != null && _cardLogs < 30 && _cardLogged.Add(key))
+                {
+                    _cardLogs++;
+                    Log.W($"staff card: {s.Name} (person index {s.Index}, CA {s.Rec.CA}, PA {s.Rec.PA}; {how})");
+                }
+                else if (s == null && _cardMissLogs < 10 && _cardLogged.Add(key))
+                {
+                    _cardMissLogs++;
+                    Log.W($"staff card: '{name}' not found ({how}) - FM's words stay");
+                }
+            }
+        }
+
+        /// The card's big name (class fm-universe-regular-18px in the card's header), from the card around the tile.
+        static string CardName(VisualElement tile)
+        {
+            try
+            {
+                VisualElement card = tile;
+                for (int up = 0; up < 40 && !(card is null); up++)
+                {
+                    if (card.ClassListContains("sitooltip-floating-element")) break;
+                    card = card.hierarchy.parent;
+                }
+                if (card is null) return "";
+                return Ui.StripTags(Ui.Q(card, null, "fm-universe-regular-18px")?.TryCast<TextElement>()?.text ?? "").Trim();
+            }
+            catch { return ""; }
+        }
+
+        static StaffInfo CardStaff(VisualElement tile, string name, out string how)
+        {
+            if (string.IsNullOrEmpty(name)) { how = "no name on the card"; return null; }
+            var notes = new List<string>();
+            IReadOnlyNode top = null;
+            // the card's own bound elements, from the attribute tile up to the card
+            var e = tile;
+            for (int up = 0; up < 40 && !(e is null); up++, e = e.hierarchy.parent)
+            {
+                Bindings.Key k;
+                try { k = BindingUtils.GetViewKey(e); } catch { continue; }
+                if (k.m_key != 0)
+                {
+                    var n = Game.NodeFor(k);
+                    if (!(n is null) && NameOf(n) != ".")
+                    {
+                        top = n;
+                        var s = Named(n, false, name, notes, out string at);
+                        if (s != null) { how = "card binding " + at; return s; }
+                    }
+                }
+                if (e.ClassListContains("sitooltip-floating-element")) break;
+            }
+            // up the bindings to the table row's item
+            var p = top;
+            for (int up = 0; up < 16 && !(p is null); up++)
+            {
+                IReadOnlyNode parent = null;
+                try { parent = p.Parent; } catch { }
+                if (parent is null || NameOf(parent) == ".") break;
+                p = parent;
+                IReadOnlyNode pp = null;
+                try { pp = p.Parent; } catch { }
+                bool rowItem = !(pp is null) && NameOf(pp) == "Items";
+                var s = Named(p, rowItem, name, notes, out string at);
+                if (s != null) { how = (rowItem ? "the table row's item " : "binding ") + at + $" ({up + 1} up)"; return s; }
+                if (rowItem) break;   // never on to the list: its other items are other people
+            }
+            var byRow = TableColumns.StaffByRowName(name);
+            if (byRow != null) { how = "the table row with that name" + (notes.Count > 0 ? "; card bindings: " + string.Join(", ", notes) : ""); return byRow; }
+            how = notes.Count > 0 ? "card bindings: " + string.Join(", ", notes) : "no person on the card's bindings";
+            return null;
+        }
+
+        /// The staff member a node refers to (its own value, a Person / Player / binding child; deep: any child, one
+        /// level), if NFHub's staff index has them under that name. notes: other people found, for capa.log.
+        static StaffInfo Named(IReadOnlyNode n, bool deep, string name, List<string> notes, out string at)
+        {
+            at = NameOf(n);
+            var r = StaffRefAt(n, deep, out string sub);
+            if (r is null) return null;
+            if (sub != null) at += "." + sub;
+            int idx = Game.IndexOfRef(r);
+            var s = idx >= 0 ? MemReader.StaffByIndex(idx) : null;
+            if (s != null && SameName(s, name)) return s;
+            if (notes.Count < 4) notes.Add(s != null ? $"{s.Name} at {at}" : $"index {idx} at {at}");
+            return null;
+        }
+
+        /// A person reference (person or nonplayer) at the node, else at its Person / Player / binding child; deep: else
+        /// at any child, or that child's Person / Player / binding child. sub: the child it was found at (null: the node).
+        static SI.Interop.InteropReference StaffRefAt(IReadOnlyNode n, bool deep, out string sub)
+        {
+            sub = null;
+            if (n is null) return null;
+            var own = RefOf(n);
+            if (!(own is null)) return own;
+            IReadOnlyNode c = null;
+            try { c = n.FirstChild; } catch { }
+            var others = deep ? new List<IReadOnlyNode>() : null;
+            for (int guard = 0; !(c is null) && guard < 64; guard++)
+            {
+                string cn = NameOf(c);
+                if (cn == "Person" || cn == "Player" || cn == "binding")
+                {
+                    var r = RefOf(c);
+                    if (!(r is null)) { sub = cn; return r; }
+                }
+                else others?.Add(c);
+                try { c = c.NextSibling; } catch { break; }
+            }
+            if (deep)
+                foreach (var o in others)
+                {
+                    var r = StaffRefAt(o, false, out string s2);
+                    if (!(r is null)) { sub = NameOf(o) + (s2 != null ? "." + s2 : ""); return r; }
+                }
+            return null;
+        }
+
+        static SI.Interop.InteropReference RefOf(IReadOnlyNode n)
+        {
+            TypedValue v = null;
+            try { v = n.Value; } catch { }
+            var r = v is null ? null : Game.AsRef(v);
+            return !(r is null) && IsPersonRef(r) ? r : null;
         }
 
         // ------------------------------------------------------------ job ratings

@@ -84,6 +84,66 @@ namespace FM27CAPA
 
         public static readonly string[] Groups = { "Coaching", "Mental", "Knowledge", "Medical" };
 
+        static Dictionary<string, StaffAttr> _byLabel;
+
+        /// A staff attribute by FM's name for it (its Label, any case; FM's English writes "Analyzing Data" for NFHub's
+        /// "Analysing Data"), or null. Used on FM's staff profile, its hover card and its staff tables' header tooltips.
+        public static StaffAttr AttrByLabel(string label)
+        {
+            if (string.IsNullOrEmpty(label)) return null;
+            if (_byLabel == null)
+            {
+                var d = new Dictionary<string, StaffAttr>(StringComparer.OrdinalIgnoreCase);
+                foreach (var x in Attrs)
+                {
+                    d[x.Label] = x;
+                    if (x.Label.IndexOf("Analys", StringComparison.OrdinalIgnoreCase) >= 0) d[x.Label.Replace("Analys", "Analyz")] = x;
+                }
+                _byLabel = d;
+            }
+            return _byLabel.TryGetValue(label.Trim(), out var r) ? r : null;
+        }
+
+        /// Does FM's word for a staff attribute fit NFHub's true 1-20 value? The bands FM's words showed against NFHub's
+        /// values on 11 Dec 2026 (capa.log, 290+ values, no exception): Unsuited 1-3, Reasonable 4-6, Competent 7-9,
+        /// Average 10-11, Good 12-14, Very Good 15-17, Outstanding 18-19, Elite 20; one step of slack at each end.
+        /// Null: a word this check doesn't know (FM in another language). The numbers that replace FM's words are only
+        /// drawn where most of the words fit: a wrong person (or a stale row) can't put someone else's numbers there.
+        public static bool? WordFits(string word, int v)
+        {
+            int lo, hi;
+            switch ((word ?? "").Trim().ToLowerInvariant())
+            {
+                case "unsuited": lo = 1; hi = 3; break;
+                case "reasonable": lo = 4; hi = 6; break;
+                case "competent": lo = 7; hi = 9; break;
+                case "average": lo = 10; hi = 11; break;
+                case "good": lo = 12; hi = 14; break;
+                case "very good": lo = 15; hi = 17; break;
+                case "outstanding": lo = 18; hi = 19; break;
+                case "elite": lo = 20; hi = 20; break;
+                default: return null;
+            }
+            return v >= lo - 1 && v <= hi + 1;
+        }
+
+        /// FM's word (not a number, not a dash): it has a letter.
+        public static bool IsWord(string w)
+        {
+            if (string.IsNullOrEmpty(w)) return false;
+            foreach (char c in w) if (char.IsLetter(c)) return true;
+            return false;
+        }
+
+        /// The person's name as FM writes it (its short, full or common name), any case.
+        public static bool SameName(StaffInfo s, string name)
+        {
+            if (s == null || string.IsNullOrEmpty(name)) return false;
+            return string.Equals(s.Name, name, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s.Full, name, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(s.Common, name, StringComparison.OrdinalIgnoreCase);
+        }
+
         // ------------------------------------------------------------ roles (simple, explainable scores 1-20)
 
         /// FM's staff jobs (the ones a club hires). Board seats aren't here: they can't be signed.

@@ -12,6 +12,15 @@ namespace FM27CAPA
     /// with a small CA / PA tag in those headers. Other tables get a "CA 152 / PA 171" box at the
     /// right of the Position cell. Rows are virtualised and recycled, so the visible rows are
     /// re-checked a few times per second and each label is re-pointed at whoever the row shows now.
+    ///
+    /// Staff (12 Dec 2026, the user on Club > Staff > Coaching Team: "fix here number not showing"): FM's staff tables
+    /// show attributes as words (Good, Very Good...) under short headers (Att, Def, GK, Fit, Pos, Set, TCo, Tec, Yng)
+    /// whose hidden tooltips carry the full names. A column whose tooltip is a staff attribute's name is an attribute
+    /// column ("Pos" there is Possession, not Position: such a column is never taken as the Position column). A row
+    /// whose person is in NFHub's staff index (by the reference's index; never the player lookup, whose misses made
+    /// NFHub re-read the whole player list) gets the true 1-20 number over each word, in NFHub's colours
+    /// (Th.FmStaffAttr), and the true staff CA / PA in a box at the right of the first attribute cell. Only where the
+    /// row's name is the person's and most of FM's words fit the values (Staff.WordFits); else FM's words stay.
     static class TableColumns
     {
         class TableInfo
@@ -28,6 +37,11 @@ namespace FM27CAPA
             /// 0.10.18: a player table with FM's Ability column but no Potential column (e.g. the National
             /// Shortlist): CA / PA side by side in the Ability column.
             public bool AbOnly => !float.IsNaN(PosX) && !float.IsNaN(AbilityX) && float.IsNaN(PotentialX);
+            // staff tables: FM's attribute columns (header tooltip = a staff attribute's name) and the Name column
+            public readonly List<(VisualElement col, StaffAttr a)> AttrCols = new();
+            public float[] AttrX = new float[0];
+            public VisualElement NameCol;
+            public float NameX = float.NaN;
         }
 
         // Only pointers and small state are kept between ticks. UI element wrappers are not stored
@@ -37,6 +51,11 @@ namespace FM27CAPA
         static readonly Dictionary<IntPtr, TableInfo> _tables = new();
         static readonly Dictionary<IntPtr, (string id, int ver)> _boxState = new();
         static readonly Dictionary<IntPtr, (IntPtr pos, IntPtr ab, IntPtr po)> _rowCells = new();
+        static readonly HashSet<IntPtr> _staffRows = new();                          // rows with our staff numbers (FM's words hidden)
+        static readonly Dictionary<string, (int idx, float at, bool dup)> _rowNames = new();   // a staff row's name -> who, for the hover card
+        static readonly HashSet<string> _staffLogged = new();
+        static int _staffLogs;
+        static readonly IntPtr StaffMark = new IntPtr(-1);   // _rowCells: the row is painted as a staff row
         static float _next, _nextPrune;
         static int _tick;
 
@@ -46,14 +65,15 @@ namespace FM27CAPA
         {
             var parts = new List<string>();
             foreach (var t in _tables.Values)
-                parts.Add((float.IsNaN(t.PosX) ? "none" : t.PosX.ToString("0")) + (t.Columns ? "+A/P" : t.AbOnly ? "+A" : ""));
+                parts.Add((float.IsNaN(t.PosX) ? "none" : t.PosX.ToString("0")) + (t.Columns ? "+A/P" : t.AbOnly ? "+A" : "")
+                          + (t.AttrCols.Count > 0 ? "+S" + t.AttrCols.Count : ""));
             return string.Join(",", parts);
         }
 
         static readonly string[] PosNames = { "Position", "Positions", "Pos" };
         static readonly string[] AbilityNames = { "Ability", "Current Ability" };
         static readonly string[] PotentialNames = { "Potential", "Potential Ability" };
-        const string NumName = "capa-num", PairName = "capa-pair", BoxName = "capa-cell", HdrName = "capa-hdr";
+        const string NumName = "capa-num", PairName = "capa-pair", BoxName = "capa-cell", HdrName = "capa-hdr", SAttrName = "capa-sattr";
 
         /// CA/PA in the Ability/Potential columns: wanted, and the memory reader hasn't given up
         /// (then every value is "–" and FM's own stars stay).
@@ -103,6 +123,8 @@ namespace FM27CAPA
             if (_boxState.Count > 4000) _boxState.Clear(); // costs one re-paint per visible label
             if (_pairSize.Count > 4000) _pairSize.Clear(); // costs one re-size per visible "CA / PA"
             if (_rowCells.Count > 2000) _rowCells.Clear(); // costs one clean-up scan per visible row
+            if (_rowNames.Count > 2000) _rowNames.Clear();
+            if (_staffRows.Count > 4000) _staffRows.Clear(); // only the restore when a view drops its attribute columns
         }
 
         static StreamedTable TableOf(VisualElement row)
@@ -129,7 +151,7 @@ namespace FM27CAPA
             if (!_tables.TryGetValue(p, out var ti)) _tables[p] = ti = new TableInfo { Table = table };
             float now = Time.realtimeSinceStartup;
             ti.LastSeen = now;
-            if (now >= ti.NextCheck || Lost(ti.PosCol) || Lost(ti.AbCol) || Lost(ti.PoCol))
+            if (now >= ti.NextCheck || Lost(ti.PosCol) || Lost(ti.AbCol) || Lost(ti.PoCol) || Lost(ti.NameCol) || AnyLost(ti.AttrCols))
             {
                 // every 2 s, or at once when a matched header went away (view change)
                 ti.NextCheck = now + 2f;
@@ -142,11 +164,19 @@ namespace FM27CAPA
                 ti.PosX = XOf(ti.PosCol);
                 ti.AbilityX = XOf(ti.AbCol);
                 ti.PotentialX = XOf(ti.PoCol);
+                ti.NameX = XOf(ti.NameCol);
+                for (int i = 0; i < ti.AttrCols.Count; i++) ti.AttrX[i] = XOf(ti.AttrCols[i].col);
             }
             return ti;
         }
 
         static bool Lost(VisualElement e) => !(e is null) && !Ui.Attached(e);
+
+        static bool AnyLost(List<(VisualElement col, StaffAttr a)> cols)
+        {
+            for (int i = 0; i < cols.Count; i++) if (Lost(cols[i].col)) return true;
+            return false;
+        }
 
         /// Left edge of a header column (a bare header text: just left of it); NaN if none.
         static float XOf(VisualElement e)
@@ -178,8 +208,10 @@ namespace FM27CAPA
         /// and the CA / PA tags on the Ability / Potential headers.
         static void FindHeaders(StreamedTable table, TableInfo ti)
         {
-            ti.PosX = ti.AbilityX = ti.PotentialX = float.NaN;
-            ti.PosCol = ti.AbCol = ti.PoCol = null;
+            ti.PosX = ti.AbilityX = ti.PotentialX = ti.NameX = float.NaN;
+            ti.PosCol = ti.AbCol = ti.PoCol = ti.NameCol = null;
+            ti.AttrCols.Clear();
+            ti.AttrX = new float[0];
             VisualElement headers = null;
             try { headers = table.m_columnHeaders; } catch { }
             if (headers is null) return;
@@ -195,7 +227,17 @@ namespace FM27CAPA
                 var te = e.TryCast<TextElement>();
                 if (!(te is null))
                 {
-                    int kind = Kind(Ui.StripTags(te.text));
+                    string txt = Ui.StripTags(te.text);
+                    int kind = Kind(txt);
+                    StaffAttr sa = kind > 0 ? null : Staff.AttrByLabel(txt);
+                    if (sa != null)
+                    {
+                        // a staff attribute column (its tooltip, e.g. "Possession" under "Pos")
+                        var col = ColumnOf(e);
+                        if (!(col is null) && !ti.AttrCols.Exists(c => c.col.Pointer == col.Pointer)) ti.AttrCols.Add((col, sa));
+                    }
+                    else if (kind == 0 && ti.NameCol is null && string.Equals(txt?.Trim(), "Name", StringComparison.OrdinalIgnoreCase))
+                        ti.NameCol = ColumnOf(e);
                     if (kind > 0)
                     {
                         var col = ColumnOf(e);
@@ -208,6 +250,21 @@ namespace FM27CAPA
                 }
                 int cc = e.hierarchy.childCount;
                 for (int i = 0; i < cc; i++) stack.Push(e.hierarchy.ElementAt(i));
+            }
+            // "Pos" over a staff attribute column (its tooltip: Possession) isn't the Position column
+            if (!(ti.PosCol is null) && ti.AttrCols.Exists(c => c.col.Pointer == ti.PosCol.Pointer)) { ti.PosCol = null; ti.PosX = float.NaN; }
+            ti.NameX = XOf(ti.NameCol);
+            ti.AttrX = new float[ti.AttrCols.Count];
+            for (int i = 0; i < ti.AttrCols.Count; i++) ti.AttrX[i] = XOf(ti.AttrCols[i].col);
+            if (ti.AttrCols.Count > 0)
+            {
+                string sig = string.Join(", ", ti.AttrCols.ConvertAll(c => c.a.Label));
+                if (_staffLogs < 12 && _staffLogged.Add("cols/" + sig))
+                {
+                    _staffLogs++;
+                    Log.W($"staff table: {ti.AttrCols.Count} attribute columns ({sig}); Name column {(ti.NameCol is null ? "not found" : "found")}" +
+                          "; staff rows get numbers for FM's words and CA / PA at the right of the first attribute cell");
+                }
             }
             bool tags = UseColumns && ti.Columns;
             bool pairTag = UseColumns && ti.AbOnly;   // 0.10.18: "Ability CA/PA" (shown only when it fits)
@@ -298,6 +355,20 @@ namespace FM27CAPA
             var ti = Info(table);
             // only player tables (they have a Position column): staff tables also have Ability/Potential
             CellsOf(row, ti, out var posCell, out var abCell, out var poCell);
+
+            // the person this row shows: from the Position cell; in a staff table (no Position column) from the first
+            // attribute or the Name cell (every cell binds to the row's item). A staff member: the staff path, never
+            // FM's player lookup (each miss there counts towards re-reading the whole player list).
+            var keyCell = posCell ?? (ti.AttrCols.Count > 0 || !(ti.NameCol is null) ? KeyCell(row, ti) : null);
+            SI.Interop.InteropReference r = null;
+            var pv = keyCell is null ? null : Game.FindPersonValue(Game.NodeFor(BindingUtils.GetViewKey(keyCell)), 2, out r, out _);
+            var staff = pv is null ? null : StaffOf(r);
+            if (staff != null || (posCell is null && ti.AttrCols.Count > 0))
+            {
+                ProcessStaffRow(row, ti, staff, posCell);
+                return;
+            }
+            if (_staffRows.Remove(row.Pointer)) RestoreStaffCells(row);   // the row was a staff row (another view)
             bool cols = UseColumns && ti.Columns && !(posCell is null) && !(abCell is null) && !(poCell is null);
             // 0.10.18: Ability column but no Potential column (National Shortlist): "CA / PA" in the Ability cell
             bool pair = !cols && UseColumns && ti.AbOnly && !(posCell is null) && !(abCell is null);
@@ -314,10 +385,6 @@ namespace FM27CAPA
             }
 
             if (posCell is null) return;
-
-            // the person this row shows
-            var node = Game.NodeFor(BindingUtils.GetViewKey(posCell));
-            var pv = Game.FindPersonValue(node, 2, out var r, out _);
 
             var box = cols || pair || posCell is null ? null : Child(posCell, BoxName);
             if (pv is null)
@@ -495,7 +562,7 @@ namespace FM27CAPA
             for (int i = 0; i < n; i++)
             {
                 var c = cell.hierarchy.ElementAt(i);
-                if (c.name == NumName || c.name == PairName) continue;
+                if (c.name == NumName || c.name == PairName || c.name == SAttrName) continue;
                 c.style.visibility = vis;
             }
         }
@@ -533,6 +600,211 @@ namespace FM27CAPA
             cell.Add(box);
             _boxState.Remove(box.Pointer);   // a new box can reuse a freed box's address
             return box;
+        }
+
+        // ------------------------------------------------------------ staff rows (12 Dec 2026)
+
+        /// A staff member in NFHub's staff index for a person reference (by its index; not a player there), or null.
+        /// Not while references are off for this launch (their index rule broke for a real person).
+        static StaffInfo StaffOf(SI.Interop.InteropReference r)
+        {
+            if (r is null || Game.ReferencesDisabled) return null;
+            int idx = Game.IndexOfRef(r);
+            if (idx < 0 || MemReader.ByIndex(idx) != null) return null;
+            return MemReader.StaffByIndex(idx);
+        }
+
+        /// The cell to read a staff table row's person from: the first attribute cell, else the Name cell.
+        static VisualElement KeyCell(VisualElement row, TableInfo ti)
+        {
+            VisualElement name = null;
+            float nx = ti.NameX + 4f;
+            int cc = row.hierarchy.childCount;
+            for (int i = 0; i < cc; i++)
+            {
+                var c = row.hierarchy.ElementAt(i);
+                if (!c.ClassListContains("streamed-table__cell")) continue;
+                var wb = c.worldBound;
+                float l = wb.x, rr = wb.x + wb.width;
+                for (int k = 0; k < ti.AttrX.Length; k++) { float ax = ti.AttrX[k] + 4f; if (ax >= l && ax < rr) return c; }
+                if (name is null && nx >= l && nx < rr) name = c;
+            }
+            return name;
+        }
+
+        /// The name FM writes in the row's Name cell (its one #text), or "".
+        static string NameText(VisualElement nameCell)
+        {
+            if (nameCell is null) return "";
+            try { return Ui.StripTags(Ui.Q(nameCell, "text", null)?.TryCast<TextElement>()?.text ?? "").Trim(); }
+            catch { return ""; }
+        }
+
+        /// The person a staff table row on screen showed under this name in the last 10 s (one person only), or null:
+        /// for FM's hover card, opened from that row.
+        public static StaffInfo StaffByRowName(string name)
+        {
+            if (string.IsNullOrEmpty(name) || !_rowNames.TryGetValue(name, out var e) || e.dup) return null;
+            if (Time.realtimeSinceStartup - e.at > 10f) return null;
+            return MemReader.StaffByIndex(e.idx);
+        }
+
+        /// A staff row: the true 1-20 number over each of FM's attribute words, and the true staff CA / PA at the right
+        /// of the first attribute cell (posCell: a staff member in a player table - there, in the Position cell). Only for
+        /// the person the row's name says and when most of FM's words fit the values; else FM's words, no box.
+        static void ProcessStaffRow(VisualElement row, TableInfo ti, StaffInfo s, VisualElement posCell)
+        {
+            var rp = row.Pointer;
+            var cells = new List<(VisualElement cell, StaffAttr a)>();
+            VisualElement nameCell = null, firstAttr = null;
+            float firstX = float.MaxValue, nx = ti.NameX + 4f;
+            int cc = row.hierarchy.childCount;
+            for (int i = 0; i < cc; i++)
+            {
+                var c = row.hierarchy.ElementAt(i);
+                if (!c.ClassListContains("streamed-table__cell")) continue;
+                var wb = c.worldBound;
+                float l = wb.x, rr = wb.x + wb.width;
+                if (nameCell is null && nx >= l && nx < rr) nameCell = c;
+                StaffAttr a = null;
+                for (int k = 0; k < ti.AttrX.Length; k++) { float ax = ti.AttrX[k] + 4f; if (ax >= l && ax < rr) { a = ti.AttrCols[k].a; break; } }
+                if (a != null && l < firstX) { firstX = l; firstAttr = c; }
+                cells.Add((c, a));
+            }
+            var boxCell = firstAttr ?? posCell;
+            // our labels left in other cells (another view, other columns): hidden, FM's content back
+            var now = (pos: boxCell?.Pointer ?? IntPtr.Zero, ab: StaffMark, po: StaffMark);
+            if (!_rowCells.TryGetValue(rp, out var was) || was != now)
+            {
+                CleanRow(row, now.pos, IntPtr.Zero, IntPtr.Zero);
+                _rowCells[rp] = now;
+            }
+            _staffRows.Add(rp);
+
+            string shown = NameText(nameCell);
+            if (s != null && shown.Length > 0 && !Staff.SameName(s, shown))
+            {
+                if (_staffLogs < 30 && _staffLogged.Add("name/" + s.Index + "/" + shown))
+                {
+                    _staffLogs++;
+                    Log.W($"staff table: the row says '{shown}', its reference is {s.Name} (index {s.Index}) - FM's words stay");
+                }
+                s = null;
+            }
+            // FM's words against the values: most must fit
+            var vals = new List<(VisualElement cell, StaffAttr a, TextElement badge, string word, int v)>(cells.Count);
+            int known = 0, fit = 0;
+            foreach (var (cell, a) in cells)
+            {
+                TextElement badge = null;
+                string word = "";
+                int v = 0;
+                if (a != null)
+                {
+                    badge = Ui.Q(cell, "adjectives-badge", null)?.TryCast<TextElement>();
+                    word = badge is null ? "" : Ui.StripTags(badge.text ?? "").Trim();
+                    v = s != null ? s.Rec.Get(a.Key) : 0;
+                    if (s != null && v >= 1 && v <= 20 && Staff.IsWord(word))
+                    {
+                        var ok = Staff.WordFits(word, v);
+                        if (ok.HasValue) { known++; if (ok.Value) fit++; }
+                    }
+                }
+                vals.Add((cell, a, badge, word, v));
+            }
+            bool trust = s != null && !(known >= 3 && fit * 2 < known) && (shown.Length > 0 || known >= 3);
+            if (s != null && !trust && _staffLogs < 30 && _staffLogged.Add("fit/" + s.Index))
+            {
+                _staffLogs++;
+                Log.W($"staff table: FM's words don't fit {s.Name}'s values ({fit} of {known}) - FM's words stay");
+            }
+            bool nums = trust && Plugin.StaffAttributeNumbers.Value;
+            foreach (var (cell, a, badge, word, v) in vals) PaintStaffCell(cell, badge, nums && a != null && Staff.IsWord(word) && v >= 1 && v <= 20 ? v : 0);
+            if (!(boxCell is null)) PaintStaffBox(boxCell, trust ? s : null);
+            if (trust)
+            {
+                StatPersons++;
+                if (shown.Length > 0)
+                {
+                    float t0 = Time.realtimeSinceStartup;
+                    bool dup = _rowNames.TryGetValue(shown, out var had) && had.idx != s.Index && t0 - had.at < 10f;
+                    _rowNames[shown] = (s.Index, t0, dup || (had.dup && t0 - had.at < 10f));
+                }
+                if (_staffLogs < 30 && _staffLogged.Add("row/" + s.Index))
+                {
+                    _staffLogs++;
+                    Log.W($"staff table: {s.Name} (index {s.Index}, CA {s.Rec.CA}, PA {s.Rec.PA}): {cells.FindAll(x => x.a != null).Count} attribute cells" +
+                          (known > 0 ? $", FM's words fit {fit} of {known}" : ""));
+                }
+            }
+        }
+
+        /// v (1-20): NFHub's number over FM's word in an attribute cell, FM's word hidden; 0: FM's word back.
+        static void PaintStaffCell(VisualElement cell, TextElement badge, int v)
+        {
+            var l = Child(cell, SAttrName)?.TryCast<Label>();
+            if (v <= 0 || badge is null)
+            {
+                if (!(l is null) && l.text.Length > 0)
+                {
+                    l.text = "";
+                    var b = badge ?? Ui.Q(cell, "adjectives-badge", null);
+                    if (!(b is null)) b.style.visibility = new StyleEnum<Visibility>(StyleKeyword.Null);
+                }
+                return;
+            }
+            if (l is null)
+            {
+                l = Ui.Text("", 14f, Color.white, true);
+                l.name = SAttrName;
+                l.pickingMode = PickingMode.Ignore;
+                Ui.Absolute(l, left: 0f, top: 0f, bottom: 0f);
+                l.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleLeft);
+                l.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
+                cell.Add(l);
+            }
+            string text = v.ToString();
+            if (l.text != text) l.text = text;
+            try
+            {
+                var want = Th.FmStaffAttr(v);
+                if (l.resolvedStyle.color != want) l.style.color = new StyleColor(want);
+                float fs = badge.resolvedStyle.fontSize;
+                if (fs > 0 && Math.Abs(l.resolvedStyle.fontSize - fs) > 0.1f) l.style.fontSize = new StyleLength(fs);
+            }
+            catch { }
+            if (badge.resolvedStyle.visibility != Visibility.Hidden) badge.style.visibility = new StyleEnum<Visibility>(Visibility.Hidden);
+        }
+
+        /// The true staff CA / PA in a box at the right of the cell; null: no box.
+        static void PaintStaffBox(VisualElement cell, StaffInfo s)
+        {
+            var box = Child(cell, BoxName);
+            if (s == null) { Hide(box); return; }
+            if (box is null) { box = BuildBox(cell); StatBoxes++; }
+            box.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+            var bp = box.Pointer;
+            string id = "staff/" + s.Index;
+            int ver = MemReader.IndexVersion;
+            if (_boxState.TryGetValue(bp, out var st) && st.id == id && st.ver == ver) return;
+            if (box.hierarchy.childCount < 2) return;
+            var ca = box.hierarchy.ElementAt(0)?.TryCast<Label>();
+            var pa = box.hierarchy.ElementAt(1)?.TryCast<Label>();
+            if (ca is null || pa is null) return;
+            Set(ca, "CA", s.Rec.CA);
+            Set(pa, "PA", s.Rec.PA);
+            _boxState[bp] = (id, ver);
+        }
+
+        /// FM's words back in every cell of a row that was a staff row (the view dropped its attribute columns).
+        static void RestoreStaffCells(VisualElement row)
+        {
+            int cc = row.hierarchy.childCount;
+            for (int i = 0; i < cc; i++)
+            {
+                var c = row.hierarchy.ElementAt(i);
+                if (c.ClassListContains("streamed-table__cell")) PaintStaffCell(c, null, 0);
+            }
         }
     }
 }
