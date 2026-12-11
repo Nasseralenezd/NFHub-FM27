@@ -106,7 +106,8 @@ namespace FM27CAPA
         /// (ReferenceFor picks one per player). ReadRoleSave stays as it was - the player page's path, checked against
         /// FM's own numbers - so the same reads live in both; the list compares itself with the page in game
         /// ("NFHub role list check" in capa.log). Keep the two in step.
-        public sealed class RoleTeam { public RoleModel.Save Save; public long Club; public int Value, HomeValue; public string Short; }
+        /// ClubId: the ClubInfo id of the club (-1: no club, a national team) - whose own players FM rates itself.
+        public sealed class RoleTeam { public RoleModel.Save Save; public long Club; public int Value, HomeValue, ClubId = -1; public string Short; }
 
         public static RoleTeam ReadRoleTeam(int teamId, out string why)
         {
@@ -142,7 +143,7 @@ namespace FM27CAPA
             var s = new RoleModel.Save { Reference = value >= 1000 && value <= 100000 ? RoleModel.Reference(value) : 0, Level = level, Known = known };
             if (!ReadFormBase(s, known, out string form)) { why = form; return null; }
             s.Text = $"{club.Short}: club value {value}{(home > 0 ? $" (home nation {home})" : "")}, league level {level}, {form}";
-            return new RoleTeam { Save = s, Club = c0, Value = value, HomeValue = home, Short = club.Short };
+            return new RoleTeam { Save = s, Club = c0, Value = value, HomeValue = home, ClubId = club.Id, Short = club.Short };
         }
 
         /// The reference one player of a club team is measured against (as ReadRoleSave): the club's home-nation value

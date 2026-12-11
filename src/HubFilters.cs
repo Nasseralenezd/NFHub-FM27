@@ -868,7 +868,7 @@ namespace FM27CAPA
              .Append(',').Append(f.PaMin).Append(',').Append(f.PaMax).Append(',').Append(f.GrowthMin).Append(',').Append(f.FreeAgents)
              .Append(',').Append(f.PosMin).Append(',').Append(f.Foot).Append(',').Append(f.UnderMin).Append(',').Append(f.ContractMonths)
              .Append(',').Append(f.Role).Append(',').Append(f.JobMatch).Append(',').Append(f.LoanListed).Append(',').Append(f.TransferListed).Append(',').Append(f.Loans).Append(',').Append(f.Newgens)
-             .Append(',').Append(f.RolePhase).Append(',').Append(f.RoleBit).Append(',').Append(f.RoleMin).Append('|');
+             .Append(',').Append(f.RolePhase >= 0 ? $"{f.RolePhase}.{f.RoleBit}.{f.RoleMin}" : "-").Append('|');   // 0.10.23: no role = no trace
             foreach (var x in f.PersLabels.OrderBy(x => x, StringComparer.Ordinal)) s.Append(x).Append(',');
             s.Append('|');
             foreach (var x in f.Nations.OrderBy(x => x)) s.Append(x).Append(',');
@@ -901,8 +901,14 @@ namespace FM27CAPA
 
         static VisualElement BuildPositionsColumn()
         {
-            var c = FilterColumn("POSITIONS", 330f);
-            _playerOnly.Add(c);
+            var col = FilterColumn("POSITIONS", 330f);
+            _playerOnly.Add(col);
+            // 0.10.23: scrolls when the screen is too short for the pitch and the role list (as BASICS)
+            var posScroll = new ScrollView(ScrollViewMode.Vertical);
+            posScroll.style.flexGrow = new StyleFloat(1f);
+            Th.Scroll(posScroll);   // Skin: FM's thin scroll bar
+            col.Add(posScroll);
+            var c = posScroll.contentContainer;
             c.Add(Th.Text("pick one or more: a player matches if he can play any of them", 11f, Dim));
             var pitch = new VisualElement();
             Ui.Column(pitch);
@@ -933,7 +939,7 @@ namespace FM27CAPA
             Ui.Margin(clear, 0f, 8f, 0f, 0f);
             c.Add(clear);
             BuildRoleSearch(c);   // 0.10.23: players by tactic role (HubRoleSearch)
-            return c;
+            return col;
         }
 
         static VisualElement BuildRoleColumn()

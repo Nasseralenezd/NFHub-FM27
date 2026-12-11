@@ -193,6 +193,7 @@ namespace FM27CAPA
             ResetValues();  // and FM's values
             ResetLabelCheck();
             ResetOwnCheck();   // NFHub's role numbers are checked against FM's own again (0.10.19)
+            ForgetListNumbers();   // 0.10.23: and the role list's ≈ numbers are worked out again
             ForgetTeam();   // the manager's team is per save
             ForgetMyClub();   // and so is his club (club ids are the save's)
             ForgetPlace(); _markIdx = -1; _markMode = -1; _detailK = -1;   // the place and the mark were the old save's people (0.10.17)
@@ -223,6 +224,7 @@ namespace FM27CAPA
             if (main is null) return;
             Projection.Close();
             ForgetTeam();   // FM's profile may have asked for it under an earlier job (HubProfile)
+            ForgetListNumbers();   // 0.10.23: the role list's ≈ numbers again (a match may have been played since: form)
             _clubRetries = 0; _clubRetryAt = 0f;   // CLUB: a few more tries to find the manager's club
             if (_natStep == 9) _natStep = 0; _natKeptLogged = false;   // NATION (0.10.19): FM is asked again after a timeout
             Game.CheckSessionNow();   // another save loaded since the last look? reset before the first page
@@ -519,7 +521,9 @@ namespace FM27CAPA
             _queriedAll = all;
             _dateAtQuery = GameDate.Today;
             _listedAtQuery = MemReader.ListedStamp;
-            if (_sort == SortKey.PlayerRole && !RoleSearchOn(F)) SetSort(RoleOffSort, true);   // 0.10.23: before sorting: the role went (a chip, a preset, a tab)
+            // 0.10.23, before sorting: the role went (a chip, a preset, a tab) or the tables don't match this FM - not while the
+            // list is still being read (no list: RoleModelOk is false then, and the sort would be lost for good)
+            if (_sort == SortKey.PlayerRole && (F.RolePhase < 0 || RoleTablesOff)) SetSort(RoleOffSort, true);
             var res = new List<PlayerInfo>(4096);
             bool natList = NationList;   // 0.10.19: CLUB for a national-team manager = his nation's players
             int onlyClub = _clubMode && !natList ? _myClub : -2;   // CLUB: the manager's club; none until it is known (-1 would be the free agents)

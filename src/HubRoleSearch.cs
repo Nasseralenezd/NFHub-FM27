@@ -93,6 +93,7 @@ namespace FM27CAPA
                 {
                     F.RolePhase = ph;
                     F.RoleBit = bit;
+                    _rolePhaseShown = ph;   // picked from a FIND result: its phase stays shown when FIND is cleared
                     SetSort(SortKey.PlayerRole, true);
                 }
                 _logQuery = "player role";
@@ -105,7 +106,7 @@ namespace FM27CAPA
         static void ClearPlayerRole()
         {
             F.RolePhase = -1;
-            F.RoleMin = 0;
+            F.RoleBit = F.RoleMin = 0;   // as NewFilters: pick + unpick leaves the filters as they were (FilterSig)
             if (_sort == SortKey.PlayerRole) SetSort(RoleOffSort, true);
         }
 
@@ -158,7 +159,7 @@ namespace FM27CAPA
             if (!RoleSearchOn(F)) return head;   // the list isn't read yet
             if (_ltWhy != null) return head + "  ·  " + _ltWhy;
             return head + "  ·  ≈ = NFHub's estimate of FM's 1-20 role number against your club (FM's can be 1 off)"
-                   + (_myClub >= 0 ? "  ·  none for your own players: FM rates them itself" : "");
+                   + (_lt != null && _lt.ClubId >= 0 ? "  ·  none for your own players: FM rates them itself" : "");
         }
 
         static VisualElement BuildRoleNote()
@@ -177,8 +178,7 @@ namespace FM27CAPA
         {
             var box = new VisualElement { pickingMode = PickingMode.Ignore };
             Ui.Row(box);
-            box.style.width = new StyleLength(ColWidth("ROLE"));
-            box.style.flexShrink = new StyleFloat(0f);
+            box.style.width = new StyleLength(ColWidth("ROLE"));   // shrinks like its header (Unity's default) on narrow screens
             box.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
             box.style.alignSelf = new StyleEnum<Align>(Align.Stretch);
             box.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
@@ -219,7 +219,7 @@ namespace FM27CAPA
         static MemReader.RoleTeam _lt;                // the manager's team while numbers can show (null: none, _ltWhy says why)
         static string _ltWhy = "", _ltWhyLogged;
         static bool _ltReady;
-        static (int team, DateTime? day, bool fromFm, int key, PlayerInfo[] all, int ownRef, int ownTeam, bool ownFailed, int ownNear, int ownN) _ltStamp;
+        static (int team, DateTime? day, bool fromFm, int key, PlayerInfo[] all, int ownRef, int ownTeam, bool ownFailed, int ownNear, int ownN, bool noJob) _ltStamp;
         static int _ltGen, _ltPaintedGen = -1, _ltLogs, _ltPaintLogs, _ltCheckOk, _ltCheckBad;
         static readonly Dictionary<int, int> _ltNums = new();   // PlayerInfo.Index -> number (0: none), for this stamp
         static int _pgNums, _pgHome, _pgForms, _pgNoForm;
@@ -235,7 +235,8 @@ namespace FM27CAPA
         {
             int team = ListTeamId();
             int n = _ownSamples.Count;
-            var stamp = (team, GameDate.Today, GameDate.FromFm, RoleKeyOf(F, RoleMaskOf(F)), MemReader.All, _ownRef, _ownTeam, _ownFailed, _ownNear, n);
+            // _queriedAll, not MemReader.All: the rows shown are that list's (a new one may be in before its query ran)
+            var stamp = (team, GameDate.Today, GameDate.FromFm, RoleKeyOf(F, RoleMaskOf(F)), _queriedAll, _ownRef, _ownTeam, _ownFailed, _ownNear, n, _noJob);
             if (_ltReady && stamp.Equals(_ltStamp)) return;
             _ltReady = true;
             _ltStamp = stamp;
@@ -243,7 +244,7 @@ namespace FM27CAPA
             _ltNums.Clear();
             _lt = null;
             string why = null;
-            if (team < 0) why = _noJob || (_teamStep == 9 && _myTeamId < 0) ? "no ≈ numbers: you don't manage a team" : "≈ numbers wait until NFHub knows your team";
+            if (team < 0) why = _noJob ? "no ≈ numbers: you don't manage a team" : "≈ numbers wait until NFHub knows your team";
             else
             {
                 var t = MemReader.ReadRoleTeam(team, out string w);
@@ -271,11 +272,20 @@ namespace FM27CAPA
             }
         }
 
+        /// NFHub opens (a match may have been played since: form) or another save: everything worked out again.
+        static void ForgetListNumbers()
+        {
+            _ltReady = false;
+            _ltNums.Clear();
+            _lt = null;
+        }
+
         /// NFHub's number for a shown row: 0 for none (no numbers now, his own club's player, no score).
         static int ListNumber(PlayerInfo p)
         {
             if (_lt == null || p.RolePos < 0) return 0;
-            if (_myClub >= 0 && (p.Club == _myClub || p.ContractClub == _myClub)) return 0;
+            int own = _lt.ClubId;   // the club the numbers are measured against (follows a new job at once, unlike _myClub)
+            if (own >= 0 && (p.Club == own || p.ContractClub == own)) return 0;
             if (_ltNums.TryGetValue(p.Index, out int n)) return n;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
             n = ListNumberRaw(p, out bool home, out bool form, out _);
@@ -327,6 +337,7 @@ namespace FM27CAPA
             if (now < _nextRoleCheck) return;
             _nextRoleCheck = now + 0.5f;
             if (_staffMode || F.RolePhase < 0 || _dirty || _autoDirty || DetailOpen || _rows.Count == 0) return;
+            if (!ReferenceEquals(MemReader.All, _queriedAll)) return;   // a new list is in: its query repaints
             try
             {
                 if (!RoleSearchOn(F)) return;
@@ -408,13 +419,11 @@ namespace FM27CAPA
             c.Add(_roleMinBox);
             _refreshers.Add(() => { if (!(_roleMinBox is null)) _roleMinBox.style.display = new StyleEnum<DisplayStyle>(F.RolePhase >= 0 ? DisplayStyle.Flex : DisplayStyle.None); });
 
-            var scroll = new ScrollView(ScrollViewMode.Vertical);   // ~49 roles in possession, 39 out of it
-            scroll.style.flexGrow = new StyleFloat(1f);
-            scroll.style.flexShrink = new StyleFloat(1f);
-            scroll.style.minHeight = new StyleLength(120f);
-            Ui.Margin(scroll, 0f, 4f, 0f, 0f);
-            Th.Scroll(scroll);   // Skin: FM's thin scroll bar
-            c.Add(scroll);
+            // the roles go straight into the column: the POSITIONS column scrolls as a whole (no scroll in a scroll)
+            var roleList = new VisualElement();
+            Ui.Column(roleList);
+            Ui.Margin(roleList, 0f, 4f, 0f, 0f);
+            c.Add(roleList);
             int chips = 0;
             for (int ph = 0; ph < 2; ph++)
             {
@@ -444,17 +453,25 @@ namespace FM27CAPA
                         Button chip = null;
                         chip = Btn(RoleLabel(ip, bit), () => PickPlayerRole(ip, bit), -1f, 12f);
                         Ui.Margin(chip, 0f, 0f, 5f, 5f);
-                        _refreshers.Add(() =>
-                        {
-                            PaintChip(chip, F.RolePhase == (ip ? 0 : 1) && F.RoleBit == bit);
-                            var t = RoleLabel(ip, bit);   // FM's own name once a player page showed it
-                            if (chip.text != t) chip.text = t;
-                        });
                         string keys = Fold($"role {def.Name} {RoleLabel(ip, bit)} {(ip ? "in possession attacking" : "out of possession defending")} {title} {posText} " +
                                            (RoleAliases.TryGetValue((ip, bit), out var al) ? al : ""));
+                        int si = _searchRows.Count, gi = groupKeys.Count, pi = _rolePhaseKeys[ph].Count;
                         _searchRows.Add((chip, keys));
                         groupKeys.Add(keys);
                         _rolePhaseKeys[ph].Add(keys);
+                        var gk = groupKeys;
+                        var pk = _rolePhaseKeys[ph];
+                        _refreshers.Add(() =>
+                        {
+                            PaintChip(chip, F.RolePhase == (ip ? 0 : 1) && F.RoleBit == bit);
+                            var t = RoleLabel(ip, bit);   // FM's own name (its language too) once a player page showed it
+                            if (chip.text == t) return;
+                            chip.text = t;
+                            string nk = keys + " " + Fold(t);   // FIND knows the role by that name as well
+                            _searchRows[si] = (chip, nk);
+                            gk[gi] = nk;
+                            pk[pi] = nk;
+                        });
                         wrap.Add(chip);
                         chips++;
                     }
@@ -462,7 +479,7 @@ namespace FM27CAPA
                     block.Add(gh);
                     block.Add(wrap);
                 }
-                scroll.contentContainer.Add(block);
+                roleList.Add(block);
             }
             Log.W($"NFHub role search: picker built, {_rolePhaseKeys[0].Count} in possession + {_rolePhaseKeys[1].Count} out of possession role buttons ({chips})");
             ShowRolePhases();
