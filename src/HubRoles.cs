@@ -514,16 +514,73 @@ namespace FM27CAPA
         /// NFHub's own numbers may be shown for the manager's team.
         static bool ShowOwnNumbers => _ownOk || (!_ownNoClub && (_ownKnown || (!_ownFailed && RememberedBuild())));
 
-        /// A Save was read for this team (RateBoth): a new team starts its check from nothing.
+        /// 0.10.23: another team's check, kept while this one runs. A manager with a club and a national team (Chelsea and
+        /// Norway, 11 Dec log) moves between their NFHUB tabs: each team's check carries on where it was, instead of
+        /// starting from nothing - a national team's learned reference (its ≈ numbers) isn't lost by a club page.
+        sealed class OwnKept
+        {
+            public readonly List<OwnSample> Samples = new();
+            public readonly HashSet<(int player, int pos, bool ip, int bit)> Seen = new();
+            public bool NoClub, Known, Ok, Failed, Pinned;
+            public int Ref, FitRef, Lo, Hi, Exact, Near, Players;
+        }
+        static readonly Dictionary<int, OwnKept> _ownKept = new();
+
+        /// What the check knows about a team - the one checked now or a kept one (Has false: none yet). For the role list.
+        struct OwnInfo { public bool Has, NoClub, Ok, Failed, Pinned; public int Count, FitRef, Lo, Hi, Exact, Near, Players; }
+
+        static OwnInfo OwnInfoOf(int team)
+        {
+            if (team == _ownTeam)
+                return new OwnInfo { Has = true, NoClub = _ownNoClub, Ok = _ownOk, Failed = _ownFailed, Pinned = _ownPinned, Count = _ownSamples.Count,
+                                     FitRef = _ownFitRef, Lo = _ownLo, Hi = _ownHi, Exact = _ownExact, Near = _ownNear, Players = _ownPlayers };
+            if (_ownKept.TryGetValue(team, out var k))
+                return new OwnInfo { Has = true, NoClub = k.NoClub, Ok = k.Ok, Failed = k.Failed, Pinned = k.Pinned, Count = k.Samples.Count,
+                                     FitRef = k.FitRef, Lo = k.Lo, Hi = k.Hi, Exact = k.Exact, Near = k.Near, Players = k.Players };
+            return default;
+        }
+
+        /// A Save was read for this team (RateBoth): another team's check is kept, this team's own carries on (a team
+        /// not checked before starts from nothing).
         static void NoteOwnTeam(int team, RoleModel.Save save)
         {
-            if (team != _ownTeam) { ResetOwnCheck(); _ownTeam = team; }
+            if (team != _ownTeam)
+            {
+                if (_ownTeam != int.MinValue && _ownSamples.Count > 0)
+                {
+                    var k = new OwnKept { NoClub = _ownNoClub, Known = _ownKnown, Ok = _ownOk, Failed = _ownFailed, Pinned = _ownPinned,
+                                          Ref = _ownRef, FitRef = _ownFitRef, Lo = _ownLo, Hi = _ownHi, Exact = _ownExact, Near = _ownNear, Players = _ownPlayers };
+                    k.Samples.AddRange(_ownSamples);
+                    k.Seen.UnionWith(_ownSeen);
+                    _ownKept[_ownTeam] = k;
+                }
+                ClearOwnCheck();
+                _ownTeam = team;
+                if (_ownKept.TryGetValue(team, out var b))
+                {
+                    _ownKept.Remove(team);
+                    _ownSamples.AddRange(b.Samples);
+                    _ownSeen.UnionWith(b.Seen);
+                    _ownNoClub = b.NoClub; _ownKnown = b.Known; _ownOk = b.Ok; _ownFailed = b.Failed; _ownPinned = b.Pinned;
+                    _ownRef = b.Ref; _ownFitRef = b.FitRef; _ownLo = b.Lo; _ownHi = b.Hi; _ownExact = b.Exact; _ownNear = b.Near; _ownPlayers = b.Players;
+                    if (_teamLogs++ < 10)
+                        Log.W($"NFHub role model: team {team}'s check carries on ({_ownExact} of {_ownSamples.Count} exact, {_ownNear} within 1, {_ownPlayers} players{(_ownNoClub ? $", reference {_ownFitRef}" : "")}); {_ownKept.Count} other team(s) kept");
+                }
+            }
             _ownNoClub = save.NoClub;
             _ownKnown = save.Known;
         }
+        static int _teamLogs;
 
-        /// Another save (Hub.ResetSession) or another team: nothing checked yet.
+        /// Another save (Hub.ResetSession): nothing checked yet, for any team.
         static void ResetOwnCheck()
+        {
+            _ownKept.Clear();
+            ClearOwnCheck();
+        }
+
+        /// The check of the team checked now, empty (the kept ones stay).
+        static void ClearOwnCheck()
         {
             _ownSamples.Clear();
             _ownSeen.Clear();

@@ -588,6 +588,11 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
         best run), accepted by the same check (per team and save) once FM's numbers pin it down: the best run at most 5%
         wide and not open towards 1000 (only 11s fit every reference from some value up; all 20s every one down). The
         Norway log of 9 Dec suggested about 31,200-32,000.
+      - Per team (0.10.23): a manager with a club and a national team (Chelsea and Norway, 11 Dec) moves between
+        their NFHUB tabs, and FM rates the page against the tab's team. Each team's check is kept while the other's
+        runs and carries on when its team is back (`OwnKept`, `OwnInfoOf`; capa.log "team N's check carries on"), so
+        a club page no longer throws away the national team's learned reference. The role list's ≈ numbers use the
+        check of the list's team, kept or running. A new save starts every team over.
       - National teams leave recent form out (0.10.19, `Save.NoTeamForm`): FM rated Mbappé (form +5% in NFHub) one too
         low and Berge (form -3%) one too high. His 16 match ratings read from memory (average 7.41, form base 7.0: FM's
         own average rating 6.757 and season start 1 Jul were read too, so the base isn't the cause) reproduce NFHub's

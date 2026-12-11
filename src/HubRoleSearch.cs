@@ -269,9 +269,9 @@ namespace FM27CAPA
                 {
                     _ltLogs++;
                     _ltWhyLogged = key;
-                    int n = _ownSamples.Count;
-                    Log.W($"NFHub role list numbers: shown (≈) - team {team}, {t.Save.Text}{(t.Save.NoClub ? $", reference {reference} as FM's numbers fit it ({_ownLo}-{_ownHi})" : $", reference {(t.Save.Reference > 0 ? t.Save.Reference.ToString() : "out of range")}")}; " +
-                          $"the page's check: {(_ownTeam == team ? $"{_ownExact} of {n} exact, {_ownNear} within 1, {(_ownOk ? "accepted" : _ownFailed ? "not accepted" : "checking")}" : "not started for this team")}");
+                    var o = OwnInfoOf(team);
+                    Log.W($"NFHub role list numbers: shown (≈) - team {team}, {t.Save.Text}{(t.Save.NoClub ? $", reference {reference} as FM's numbers fit it ({o.Lo}-{o.Hi})" : $", reference {(t.Save.Reference > 0 ? t.Save.Reference.ToString() : "out of range")}")}; " +
+                          $"the page's check: {(o.Has ? $"{o.Exact} of {o.Count} exact, {o.Near} within 1, {(o.Ok ? "accepted" : o.Failed ? "not accepted" : "checking")}{(team == _ownTeam ? "" : " (kept while another team was checked)")}" : "not started for this team")}");
                 }
             }
             _ltWhy = why;
@@ -293,26 +293,27 @@ namespace FM27CAPA
             if (t == null)
                 return _ltTeamWhy != null && _ltTeamWhy.StartsWith("waiting for FM's top-bar date", StringComparison.Ordinal)
                     ? "≈ numbers wait for FM's in-game date" : "no ≈ numbers: " + _ltTeamWhy;
-            int n = _ownSamples.Count;
-            bool checking = _ownTeam == team;   // the page's check is about this team
+            // the page's check of this team: the one running now, or the one kept while another team was checked (0.10.23)
+            var o = OwnInfoOf(team);
+            int n = o.Count;
             if (t.Save.NoClub)
             {
                 // no club value to measure against: only FM's own numbers tell what FM measures the team against. Shown as
                 // soon as they pin it down (the page's best fit, a run at most 5% wide), not only once the page's check
                 // accepted it (95% exact: Norway stays near 80% exact with every number within 1 on FM's 9 Dec build)
-                if (!checking || !_ownNoClub || n == 0 || _ownFitRef <= 0)
+                if (!o.Has || !o.NoClub || n == 0 || o.FitRef <= 0)
                     return "≈ numbers show once NFHub has learned what FM measures your national team against: open a few players FM rates";
-                if (!_ownPinned)
-                    return n >= OwnRows && _ownPlayers >= OwnPlayers
-                        ? $"≈ numbers show once FM's numbers pin down what it measures your national team against (so far anything from {_ownLo:N0} to {_ownHi:N0} fits): open players of different strength FM rates"
+                if (!o.Pinned)
+                    return n >= OwnRows && o.Players >= OwnPlayers
+                        ? $"≈ numbers show once FM's numbers pin down what it measures your national team against (so far anything from {o.Lo:N0} to {o.Hi:N0} fits): open players of different strength FM rates"
                         : $"≈ numbers show once NFHub has learned what FM measures your national team against: open a few more players FM rates ({n} of FM's numbers so far)";
-                if (n >= OwnRows && _ownNear < 0.9 * n)
-                    return $"≈ numbers hidden: NFHub's were more than 1 off FM's too often for your national team ({_ownNear} of {n} within 1)";
-                reference = _ownFitRef;
+                if (n >= OwnRows && o.Near < 0.9 * n)
+                    return $"≈ numbers hidden: NFHub's were more than 1 off FM's too often for your national team ({o.Near} of {n} within 1)";
+                reference = o.FitRef;
                 return null;
             }
-            if (checking && !_ownNoClub && _ownFailed && n >= OwnRows && _ownNear < 0.9 * n)
-                return $"≈ numbers hidden: NFHub's were more than 1 off FM's too often on this FM version ({_ownNear} of {n} within 1)";
+            if (o.Has && !o.NoClub && o.Failed && n >= OwnRows && o.Near < 0.9 * n)
+                return $"≈ numbers hidden: NFHub's were more than 1 off FM's too often on this FM version ({o.Near} of {n} within 1)";
             return null;
         }
 
