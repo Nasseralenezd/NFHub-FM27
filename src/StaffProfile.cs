@@ -272,11 +272,15 @@ namespace FM27CAPA
         // ------------------------------------------------------------ attribute numbers (0.10.23)
         //
         // The user, on Calum McFarlane's profile (11 Dec 2026): "numbers, not words". FM27 shows a staff member's
-        // attributes as words (Good, Competent, Reasonable...) in each row's SIText #attribute-value (the 5 Dec UI dump
-        // had numbers there, with the same coaching-rating-* colour classes). Where FM shows a word, FM's text is hidden
-        // and NFHub's true 1-20 value from memory (Staff.Attrs, by the row's #attribute-name) is drawn in its place,
-        // right-aligned, in FM's colour for the row. FM's text itself isn't changed (SIText styles text asynchronously
-        // and would put the word back). A row FM shows as a number, or an attribute NFHub doesn't read, stays FM's.
+        // attributes as words (Good, Competent, Reasonable...). UI dump of 11 Dec (Ianni, Coaching tab): each row is
+        // #container > [ .. > SIText #attribute-name ] + [ BindingRemapper > .. > BindableSwitchElement > SIStyleSetter
+        // #adjectives-container > SIText #adjectives-badge 'Very Good' (class coaching-rating-very-good-text-colour) ].
+        // The 5 Dec dump had a number in SIText #attribute-value instead (0.10.23's first try looked only for that, and
+        // matched only the section headers' "Ability"). Rows are found by #attribute-name; the value is the row's
+        // #adjectives-badge, else its #attribute-value. Where it is a word, FM's text is hidden and NFHub's true 1-20
+        // value from memory (Staff.Attrs, by the name) is drawn in its place, right-aligned, in FM's colour for the row.
+        // FM's text itself isn't changed (SIText styles text asynchronously and would put the word back). A row FM
+        // shows as a number, or an attribute NFHub doesn't read, stays FM's.
 
         const string AttrNumName = "capa-attrnum";
         static Dictionary<string, StaffAttr> _byLabel;
@@ -287,18 +291,20 @@ namespace FM27CAPA
         static void PaintAttrs(VisualElement panel)
         {
             _byLabel ??= Staff.Attrs.ToDictionary(a => a.Label, StringComparer.OrdinalIgnoreCase);
-            var vals = UQueryExtensions.Query(panel, "attribute-value", null).ToList();
+            var names = UQueryExtensions.Query(panel, "attribute-name", null).ToList();
             var s = _s;
             var seen = new List<string>();
-            for (int i = 0; i < vals.Count; i++)
+            for (int i = 0; i < names.Count; i++)
             {
-                var fm = vals[i]?.TryCast<TextElement>();
+                var nameEl = names[i]?.TryCast<TextElement>();
+                var row = nameEl?.parent?.parent;   // the row's #container (a section header: its SIVisible)
+                if (nameEl is null || row is null) continue;
+                var fm = (Ui.Q(row, "adjectives-badge", null) ?? Ui.Q(row, "attribute-value", null))?.TryCast<TextElement>();
                 var holder = fm?.parent;
                 if (fm is null || holder is null) continue;
                 string word = Ui.StripTags(fm.text ?? "").Trim();
-                var row = holder.parent;
-                string title = row is null ? "" : Ui.StripTags(Ui.Q(row, "attribute-name", null)?.TryCast<TextElement>()?.text ?? "").Trim();
-                bool isWord = word.Length > 0 && !word.All(char.IsDigit);
+                string title = Ui.StripTags(nameEl.text ?? "").Trim();
+                bool isWord = word.Length > 0 && !word.All(char.IsDigit) && word != "Ability";   // "Ability": a section header
                 StaffAttr a = null;
                 bool known = isWord && _byLabel.TryGetValue(title, out a);
                 int v = known && s != null ? s.Rec.Get(a.Key) : 0;

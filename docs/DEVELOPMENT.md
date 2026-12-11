@@ -774,8 +774,10 @@ database (about 50,000 in the Nov 2026 test save). Each mode keeps its own filte
 - Presets: Best managers, Top coaches, Top scouts, Young talents (age ≤ 40, PA 150+), Reset.
 - **FM's staff profile: numbers, not words (0.10.23, `StaffProfile.PaintAttrs`, config `StaffAttributeNumbers`).**
   FM27 (since the 9 Dec update at least; the 5 Dec UI dump had numbers) shows staff attributes as words (Good,
-  Competent, Reasonable…) in each row's SIText `#attribute-value`, coloured by a `coaching-rating-*` class. Where
-  the text is a word and `#attribute-name` is one of `Staff.Attrs` (by its Label), FM's text is hidden and the
+  Competent, Reasonable…). 11 Dec UI dump (Ianni): the word is SIText `#adjectives-badge` (class
+  `coaching-rating-*-text-colour`) in the row's `#adjectives-container`; the 5 Dec layout had a number in `#attribute-value`
+  (the first 0.10.23 build looked only for that). Rows are found by `#attribute-name`; where the row's badge (else
+  value) is a word and the name is one of `Staff.Attrs` (by its Label), FM's text is hidden and the
   memory value (1-20) is drawn in its place, right-aligned, in FM's resolved colour and size for that row. FM's
   text isn't changed: SIText styles its text asynchronously (m_preStyledText, m_onStylingRequestComplete) and would
   put the word back. Rows are recycled, so every row is checked again 3 times a second. capa.log "staff attribute
