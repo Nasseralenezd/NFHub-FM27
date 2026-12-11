@@ -17,6 +17,7 @@ namespace FM27CAPA
     ///    77.78%, Goalkeeping Coach 8 = 38.89%, Loan Manager 1 = 0%). It is only logged. Rows are recycled, so every
     ///    visible row is re-read a few times per second; nothing but our own label is changed.
     ///  - an NFHUB button left of FM's Actions button (VisualElement "FrameActions"), which opens NFHub on this person.
+    ///  - CA / PA tiles at the right end of the header's name row, as on a player's profile (12 Dec 2026).
     ///
     /// The person: unlike the player card (BindingRoot > ComponentElement "ComponentElement", ProfileBadge), the staff
     /// card has an unnamed ComponentElement and binds below it, so the card's own root node (the child of the global
@@ -67,6 +68,7 @@ namespace FM27CAPA
                         : $"staff profile: '{_name}' not found in NFHub's staff index ({where})");
             }
             if (Plugin.ShowHub.Value) EnsureButton(panel);
+            if (Plugin.ShowProfileBadge.Value) PaintTiles(panel); else HideTiles();
             if (Plugin.RoleNumbersInProfile.Value) PaintJobs(panel);
             if (Plugin.StaffAttributeNumbers.Value) PaintAttrs(panel, _s, "profile");
         }
@@ -262,6 +264,121 @@ namespace FM27CAPA
                 Hub.OpenOnStaff(_s, _name);
             }
             catch (Exception e) { Log.Err("NFHub button (staff)", e); }
+        }
+
+        // ------------------------------------------------------------ CA / PA tiles in the header (12 Dec 2026)
+        //
+        // The user picked "Staff CA/PA tiles on FM's staff profile header, like the CA/PA tiles on a player's profile".
+        // UI dumps of 5 and 11 Dec (Landucci, Ianni): the header body #report-player-full-header-max-body holds, first,
+        // the name row (.row-direction-normal.flex-1-0-0, 1093 px wide; the name, job, nation and age block uses 203 px
+        // of it), then the row with the status flags, NFHUB and Actions, then the contract and caps. The tiles go at the
+        // right end of the name row (margin-left auto, no shrinking: a long name is cut with "..." instead), as the
+        // player's sit at the right end of his name row. Jonukas doesn't restyle this header (no pf- classes there).
+        // Shown only when the person NFHub found is the one the header names (PanelStaff takes the first person on the
+        // card when no one has the header's name). Another header layout (no #report-player-full-header-max-body): no
+        // tiles, logged - never into an FM container this wasn't checked against.
+
+        const string TilesName = "capa-staff-capa";
+        static VisualElement _tiles, _caTile, _paTile;
+        static Label _caNum, _paNum;
+        static bool _tilesLight;   // the paper the tiles' frames and captions were coloured for (Th.FmLight)
+        static int _tileAttach, _tileLogs, _tileHostLogs;
+        static readonly HashSet<string> _tileLogged = new();
+
+        static void PaintTiles(VisualElement panel)
+        {
+            var host = NameRow(panel);
+            if (host is null)
+            {
+                HideTiles();
+                if (_tileHostLogs++ < 3) Log.W("staff profile: no name row in the header (#report-player-full-header-max-body) - no CA / PA tiles");
+                return;
+            }
+            if (!(Ui.Attached(_tiles) && !(_tiles.parent is null) && Ui.Same(_tiles.parent, host)))
+            {
+                try { _tiles?.RemoveFromHierarchy(); } catch { }
+                BuildTiles();
+                host.Add(_tiles);
+                if (++_tileAttach <= 5 || _tileAttach % 50 == 0) Log.W($"staff profile: CA / PA tiles attached #{_tileAttach}");
+            }
+            var s = _s;
+            bool show = s != null && s.Rec != null && SameName(s, _name);
+            var want = show ? DisplayStyle.Flex : DisplayStyle.None;
+            if (_tiles.resolvedStyle.display != want) _tiles.style.display = new StyleEnum<DisplayStyle>(want);
+            if (!show)
+            {
+                if (s != null && _tileLogs < 30 && _tileLogged.Add("x/" + s.Index + "/" + _name))
+                {
+                    _tileLogs++;
+                    Log.W($"staff profile tiles: hidden - the header says '{_name}', NFHub found {s.Name} (index {s.Index})");
+                }
+                return;
+            }
+            if (Th.FmLight != _tilesLight)   // FM's paper was decided after the build: frames and captions again
+            {
+                _tilesLight = Th.FmLight;
+                foreach (var t in new[] { _caTile, _paTile })
+                {
+                    ProfileBadge.TileFrame(t, false);
+                    if (t.hierarchy.childCount > 0) t.hierarchy.ElementAt(0).style.color = new StyleColor(Th.Fm("#AEB6BF"));
+                }
+            }
+            TileNum(_caNum, s.Rec.CA);
+            TileNum(_paNum, s.Rec.PA);
+            if (_tileLogs < 30 && _tileLogged.Add(s.Index + "/" + s.Rec.CA + "/" + s.Rec.PA))
+            {
+                _tileLogs++;
+                Log.W($"staff profile tiles: {s.Name} CA {s.Rec.CA}, PA {s.Rec.PA} (index {s.Index})");
+            }
+        }
+
+        static void HideTiles()
+        {
+            if (Ui.Attached(_tiles) && _tiles.resolvedStyle.display != DisplayStyle.None)
+                _tiles.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+        }
+
+        /// The header's name row: the child of #report-player-full-header-max-body that holds the big name.
+        static VisualElement NameRow(VisualElement panel)
+        {
+            var body = Ui.Q(panel, "report-player-full-header-max-body", null);
+            if (body is null) return null;
+            int n = body.hierarchy.childCount;
+            for (int i = 0; i < n; i++)
+            {
+                var c = body.hierarchy.ElementAt(i);
+                if (c is null) continue;
+                if (!(Ui.Q(c, null, "fm-universe-20px") is null)) return c;
+            }
+            return null;
+        }
+
+        static void BuildTiles()
+        {
+            _tiles = new VisualElement { name = TilesName, pickingMode = PickingMode.Ignore };
+            Ui.Row(_tiles);
+            _tiles.style.marginLeft = new StyleLength(StyleKeyword.Auto);
+            _tiles.style.marginRight = new StyleLength(0f);
+            _tiles.style.flexShrink = new StyleFloat(0f);
+            _tiles.style.alignSelf = new StyleEnum<Align>(Align.Center);
+            _tiles.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);   // until the person is known
+            _caTile = ProfileBadge.Tile("CURRENT ABILITY", out _caNum, false, "capa-staff-ca");
+            _paTile = ProfileBadge.Tile("POTENTIAL ABILITY", out _paNum, false, "capa-staff-pa");
+            _caTile.pickingMode = PickingMode.Ignore;
+            _paTile.pickingMode = PickingMode.Ignore;
+            Ui.Margin(_paTile, 10f, 0f, 0f, 0f);
+            _tiles.Add(_caTile);
+            _tiles.Add(_paTile);
+            _tilesLight = Th.FmLight;
+        }
+
+        /// A tile's number in NFHub's tier colours (Th.FmTier); "–" in the caption colour when memory has none.
+        static void TileNum(Label l, int v)
+        {
+            string text = v > 0 ? v.ToString() : "–";
+            if (l.text != text) l.text = text;
+            var want = v > 0 ? Th.FmTier(v) : Th.Fm("#AEB6BF");
+            if (l.resolvedStyle.color != want) l.style.color = new StyleColor(want);
         }
 
         // ------------------------------------------------------------ attribute numbers (0.10.23)

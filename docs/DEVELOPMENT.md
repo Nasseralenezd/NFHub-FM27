@@ -869,6 +869,14 @@ database (about 50,000 in the Nov 2026 test save). Each mode keeps its own filte
   - `PreferredJob.JobString`, only for free agents (`IsUnemployed`). It is shown dimmed, as FM's
     profile shows it, and CLUB says "Free agent".
 
+- **Staff CA / PA tiles in the staff profile header (12 Dec 2026).** The user picked "Staff CA/PA tiles on FM's staff
+  profile header, like the CA/PA tiles on a player's profile". `StaffProfile.PaintTiles` puts two tiles (ProfileBadge's
+  `Tile`, not clickable, no "›") at the right end of the header's name row: the child of
+  `#report-player-full-header-max-body` that holds the big name (`fm-universe-20px`), with margin-left auto and no
+  shrinking (UI dumps of 5 and 11 Dec: that row is 1093 px wide, FM's name block uses 203 px). Shown only when NFHub's
+  staff index has the person under the header's name (`Staff.SameName`); hidden for the human manager and anyone NFHub
+  doesn't know. No name row (another header layout): no tiles, logged. Frames and captions are coloured again when FM's
+  paper is decided after the build. Setting: `ShowProfileBadge` (as the player tiles).
 - **Staff hover card and staff tables (12 Dec 2026).** The user, on Club > Staff > Coaching Team ("fix here number not showing", dump ui_235149):
   - *Hover card.* Hovering the small preview icon next to a staff member's name opens FM's card in the floating layer (`#FloatingElement` > FocusContentSection `.sitooltip-floating-element` > ... > `#NonPlayerAttributes`), not a `NonPlayerReport`. Its attribute rows are built like the profile's, so `StaffProfile.PaintAttrs(tile, person, "card")` paints them. The person: a person reference on the card's own bindings (the node, or its Person / Player / binding child), then up the bindings to the table row's item (the node under `Items`: there one child deeper too; never across to the list's other items, `Items.0` is someone else). Taken only when the name equals the card's header (`fm-universe-regular-18px`); else the person the same name's table row showed in the last 10 s (`TableColumns.StaffByRowName`). No job numbers on the card (its job column is too narrow).
   - *Staff tables.* FM's short headers (Att, Def, GK, Fit, Pos, Set, TCo, Tec, Yng) have hidden tooltips with the full names. A column whose tooltip is a `Staff.Attrs` label is an attribute column; "Pos" there is Possession and is never taken as the Position column (before, "CA – PA –" stood in the Possession cell). A row whose reference index is in the staff index (and not the player index) takes the staff path, never FM's player lookup: each staff miss there counted towards re-reading the whole player list (capa.log 11 Dec 23:51:12). The true 1-20 number is drawn over each word (label `capa-sattr` on the cell, FM's word hidden), and the true staff CA / PA in the CA / PA box at the right of the first attribute cell.

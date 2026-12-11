@@ -140,7 +140,9 @@ namespace FM27CAPA
             _badge.Add(_paTile);
         }
 
-        static VisualElement Tile(string caption, out Label num, bool clickable)
+        /// A CA / PA tile: caption (child 0) over the number (child 1). Shared with the staff profile header
+        /// (StaffProfile, 12 Dec 2026: not clickable, named by the caller).
+        internal static VisualElement Tile(string caption, out Label num, bool clickable, string name = null)
         {
             VisualElement t;
             if (clickable)
@@ -151,10 +153,10 @@ namespace FM27CAPA
                 b.add_clicked(act);
                 t = b;
             }
-            else t = new VisualElement { name = "capa-ca" };
+            else t = new VisualElement { name = name ?? "capa-ca" };
 
             Ui.Column(t);
-            Ui.Box(t, Th.Fm("#FFFFFF", clickable ? 0.09f : 0.05f), 6f, Th.Fm("#FFFFFF", clickable ? 0.28f : 0.12f), 1f);
+            TileFrame(t, clickable);
             Ui.Pad(t, 12f, 3f);
             Ui.Margin(t, 0f, 0f, 0f, 0f);
             t.style.minWidth = new StyleLength(138f);
@@ -169,6 +171,10 @@ namespace FM27CAPA
             t.Add(num);
             return t;
         }
+
+        /// A tile's frame in FM's colours (Th.Fm). StaffProfile sets it again when FM's paper is decided after the build.
+        internal static void TileFrame(VisualElement t, bool clickable)
+            => Ui.Box(t, Th.Fm("#FFFFFF", clickable ? 0.09f : 0.05f), 6f, Th.Fm("#FFFFFF", clickable ? 0.28f : 0.12f), 1f);
 
         /// The NEWGEN stamp of FM's profile: sky blue letters in a hairline box, as NFHub's (Th.Stamp), in FM's colours
         /// (Th.Fm: the same on dark paper, FM's blue and ink on light paper). Built hidden; Render shows and paints it.
