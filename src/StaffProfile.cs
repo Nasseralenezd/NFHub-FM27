@@ -297,8 +297,10 @@ namespace FM27CAPA
             for (int i = 0; i < names.Count; i++)
             {
                 var nameEl = names[i]?.TryCast<TextElement>();
-                var row = nameEl?.parent?.parent;   // the row's #container (a section header: its SIVisible)
-                if (nameEl is null || row is null) continue;
+                var row = nameEl?.parent?.parent;   // the row's #container
+                // a section header's name sits higher up ("Knowledge": its parent's parent is the whole right column,
+                // whose first badge is Adaptability's - the header took that row's number away again on every step)
+                if (nameEl is null || row is null || row.name != "container") continue;
                 var fm = (Ui.Q(row, "adjectives-badge", null) ?? Ui.Q(row, "attribute-value", null))?.TryCast<TextElement>();
                 var holder = fm?.parent;
                 if (fm is null || holder is null) continue;

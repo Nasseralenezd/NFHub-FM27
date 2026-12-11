@@ -8,32 +8,57 @@ using UnityEngine.UIElements;
 
 namespace FM27CAPA
 {
-    /// PLAYING TIME column (0.10.23; the user, on the CLUB list: "add playing time from the contract here"): the
-    /// playing time agreed in the player's contract (FM's AgreedPlayingTime: Star Player, Regular Starter, Squad
-    /// Player ...), asked from FM for the rows on screen, as CLUB and VALUE are. The property is looked up once on
-    /// FM's contract reference (capa.log "NFHub playing time"). Not sortable yet: FM's answers are compared with the
-    /// contract's bytes in memory (capa.log "NFHub playing time memory") to find where FM keeps it, so a later version
-    /// can sort and filter by it for every player.
-    /// FM's answer for FullContract.AgreedPlayingTime is a record (DynamicReference) { DisplayValue "Important Player",
-    /// SortValue 23 } (read through the MCPFM bridge, 11 Dec; the first build showed the record's type name
-    /// "SI.Bindable.DynamicReference" in every row). A player FM's scouts don't know answers "Scouting Required": shown
-    /// dim, and kept out of the memory comparison.
+    /// PLAYING TIME column (0.10.23; the user, on the CLUB list: "add playing time from the contract here", then "also i
+    /// can sort the playing time column"): the playing time agreed in the player's contract.
+    /// - Memory: the contract's byte +0x54 holds FM's code for it (PlayerInfo.PlayTime; 92 of 92 players agreed with FM's
+    ///   answers, 11 Dec 2026: 1 Star Player, 2 Important Player, 3 Regular Starter, 4 Squad Player, 7 Fringe Player,
+    ///   10 Breakthrough Prospect, 11 Future Prospect, 15 First-Choice Goalkeeper). So every player has it - also those
+    ///   FM's scouts don't know, for whom FM itself answers "Scouting Required" - and the column sorts the whole list.
+    /// - FM: FullContract.AgreedPlayingTime, asked for the rows on screen as CLUB and VALUE are, answers a record
+    ///   (DynamicReference) { DisplayValue "Important Player", SortValue 23 } (MCPFM bridge, 11 Dec). Its text wins on
+    ///   screen when FM shows one (memory may be a few minutes old); every answer teaches NFHub the code -> text pair
+    ///   and FM's order (SortValue) for that code, read from the same contract in memory. Codes nobody on screen has
+    ///   are asked in the background, for a player FM's scouts surely know (the manager's own club first, then the
+    ///   highest CA), so all codes get FM's own words.
+    /// - Sort: FM's own order (SortValue: Star Player 24 first ... Out On Loan 2); no contract or an unknown code last.
     static partial class Hub
     {
-        static string[] _ptPaths;                                              // FullContract.<property>, best first
-        static readonly Dictionary<int, string> _ptOf = new();                 // player index -> FM's text (this in-game date)
-        static readonly List<(int index, string text)> _ptPending = new();     // FM's answers for the memory comparison
-        static readonly Dictionary<int, (string text, byte[] bytes)> _ptSamples = new();
-        static int _ptAnswerLogs, _ptNullLogs, _ptCalibLogs, _ptCalibAt = 30;
+        static string[] _ptPaths;                                                  // FullContract.<property>
+        static readonly Dictionary<int, string> _ptOf = new();                     // player index -> FM's text (this in-game date)
+        static readonly List<(int index, string text, int sort)> _ptPending = new();   // FM's answers, put next to memory in PlayingTick
+        static int _ptAnswerLogs, _ptNullLogs, _ptChecks, _ptAgree, _ptMismatchLogs, _ptCheckLogAt = 50;
         static float _ptTick;
         static System.DateTime? _ptDate;
-        const int PtWindow = 0xB0, PtMaxSamples = 600;
+        const int PtContractLen = 0x58;
+
+        /// Code (contract +0x54) -> FM's text, from the 92 players compared on 11 Dec (capa.log "NFHub playing time memory").
+        static readonly Dictionary<int, string> PtSeed = new()
+        {
+            { 1, "Star Player" }, { 2, "Important Player" }, { 3, "Regular Starter" }, { 4, "Squad Player" },
+            { 7, "Fringe Player" }, { 10, "Breakthrough Prospect" }, { 11, "Future Prospect" }, { 15, "First-Choice Goalkeeper" },
+        };
+
+        /// FM's order (SortValue) for each text: FullContract.PossiblePlayingTimes of the Chelsea squad (MCPFM bridge, 11 Dec).
+        static readonly Dictionary<string, int> PtSortSeed = new(StringComparer.OrdinalIgnoreCase)
+        {
+            { "Star Player", 24 }, { "Important Player", 23 }, { "Regular Starter", 22 }, { "First-Choice Goalkeeper", 21 },
+            { "Squad Player", 20 }, { "Impact Sub", 19 }, { "Cup Goalkeeper", 17 }, { "Domestic Cup Goalkeeper", 16 },
+            { "Continental Cup Goalkeeper", 15 }, { "Fringe Player", 13 }, { "Backup", 11 }, { "Breakthrough Prospect", 10 },
+            { "Future Prospect", 9 }, { "Youngster", 7 }, { "Emergency Backup", 6 }, { "Surplus to Requirements", 3 },
+            { "Out On Loan", 2 },
+        };
+
+        // learned from FM's answers (kept across saves: the codes are FM's, not the save's)
+        static readonly Dictionary<int, Dictionary<string, int>> _ptLearned = new();   // code -> FM text -> answers
+        static readonly Dictionary<int, int> _ptSortByCode = new();                      // code -> FM's SortValue
+        static int _ptLearnVer;
+        static int[] _ptKeys;
+        static int _ptKeysVer = -1;
 
         /// Names FM may give the contract's playing time, best first (AgreedPlayingTime is in FM's metadata).
         static readonly string[] PtWanted = { "AgreedPlayingTimeText", "AgreedPlayingTimeString", "AgreedPlayingTimeName", "AgreedPlayingTime", "PlayingTime" };
 
-        /// The paths the column asks (at most two: a second answers when the first gives no text). Looked up once on
-        /// FM's contract reference; AgreedPlayingTime when it lists none of PtWanted.
+        /// The path the column asks, looked up once on FM's contract reference; AgreedPlayingTime when it lists none.
         static string[] PlayingPaths()
         {
             if (_ptPaths != null) return _ptPaths;
@@ -44,124 +69,168 @@ namespace FM27CAPA
                 var list = new Il2CppSystem.Collections.Generic.List<SI.Bindable.Reference.Core.PropertyID>();
                 FM.UI.ContractReference.GetPropertiesInternal(list);
                 var names = new HashSet<string>();
-                var about = new List<string>();
-                for (int i = 0; i < list.Count; i++)
-                {
-                    string n = Game.PN(list[i].ID);
-                    names.Add(n);
-                    if (n.IndexOf("Playing", StringComparison.OrdinalIgnoreCase) >= 0 || n.IndexOf("Squad", StringComparison.OrdinalIgnoreCase) >= 0
-                        || n.IndexOf("Status", StringComparison.OrdinalIgnoreCase) >= 0)
-                        about.Add(n);
-                }
+                for (int i = 0; i < list.Count; i++) names.Add(Game.PN(list[i].ID));
                 foreach (var w in PtWanted) if (names.Contains(w)) found.Add(w);
-                Log.W($"NFHub playing time: FM's contract reference has {list.Count} properties; about playing time / squad / status: {(about.Count == 0 ? "none" : string.Join(", ", about))}");
+                Log.W($"NFHub playing time: FM's contract reference has {list.Count} properties; asking {(found.Count == 0 ? "AgreedPlayingTime (none of the wanted names listed)" : found[0])}");
             }
             catch (Exception e) { Log.ErrOnce("NFHub playing time properties", e); }
             if (found.Count == 0) found.Add("AgreedPlayingTime");
-            _ptPaths = found.Take(1).Select(n => "FullContract." + n).ToArray();   // the description is a long sentence
-            Log.W($"NFHub playing time: the column asks FM for {string.Join(" (then ", _ptPaths)}{(_ptPaths.Length > 1 ? ")" : "")}");
+            _ptPaths = new[] { "FullContract." + found[0] };   // the description is a long sentence: not asked
             return _ptPaths;
         }
 
-        /// A playing time to show: a short text with letters (not a number, not a reference's dump).
+        /// A playing time to show: a short text with letters (not a number, not a reference's dump or type name).
         static bool PlayingUsable(string t) => t.Length > 0 && t.Length <= 32 && t.Any(char.IsLetter) && t.IndexOf('{') < 0 && t.IndexOf('=') < 0
             && !t.StartsWith("SI.", StringComparison.Ordinal) && t.IndexOf("Reference", StringComparison.Ordinal) < 0;
 
-        /// FM's text when its scouts don't know the player (no playing time shown): dim, not compared with memory.
-        static bool PlayingHidden(string t) => t.IndexOf("Scouting", StringComparison.OrdinalIgnoreCase) >= 0;
+        /// FM's text when its scouts don't know the player ("Scouting Required"): memory's text is shown instead.
+        static bool PlayingHidden(string t) => t != null && t.IndexOf("Scouting", StringComparison.OrdinalIgnoreCase) >= 0;
 
-        /// FM's text for a playing time answer: the record's DisplayValue (FM27), else the plain text.
-        static string PlayingText(TypedValue v, out string sort)
+        /// FM's text for a playing time answer: the record's DisplayValue (FM27), else the plain text; sort = its SortValue.
+        static string PlayingText(TypedValue v, out int sort)
         {
-            sort = "";
+            sort = -1;
             string text = null;
             try
             {
                 var dv = Game.RecordValue(v, "DisplayValue");
                 if (!(dv is null)) text = dv.AsString();
                 var sv = Game.RecordValue(v, "SortValue");
-                if (!(sv is null)) sort = sv.AsString() ?? "";
+                if (!(sv is null) && int.TryParse(sv.AsString(), out var s)) sort = s;
             }
             catch { }
             if (text is null) { try { text = v.AsString(); } catch { } }
             return text ?? "";
         }
 
-        /// The cell's text before FM answers: "–" without a contract (free agent), FM's earlier answer, or nothing.
+        /// FM's words for a code: what FM answered most for it, else the seed; null = not known yet.
+        static string PlayingTextOf(int code)
+        {
+            if (code <= 0) return null;
+            if (_ptLearned.TryGetValue(code, out var d) && d.Count > 0)
+            {
+                string best = null;
+                int n = -1;
+                foreach (var kv in d) if (kv.Value > n) { best = kv.Key; n = kv.Value; }
+                return best;
+            }
+            return PtSeed.TryGetValue(code, out var t) ? t : null;
+        }
+
+        /// The PLAYING TIME sort key: FM's order (SortValue, Star Player 24 highest); -1 = nothing to sort by (sorted last).
+        static int PlayKey(PlayerInfo p)
+        {
+            var k = _ptKeys;
+            return p.EndYear == 0 || p.PlayTime == 0 || k == null ? -1 : k[p.PlayTime];
+        }
+
+        /// The code -> sort key table, built again when FM taught NFHub something (before each sort; main thread).
+        static void EnsurePlayKeys()
+        {
+            if (_ptKeys != null && _ptKeysVer == _ptLearnVer) return;
+            var k = new int[256];
+            for (int c = 0; c < 256; c++)
+            {
+                string t = PlayingTextOf(c);
+                if (t == null) { k[c] = -1; continue; }
+                k[c] = _ptSortByCode.TryGetValue(c, out var s) ? s : PtSortSeed.TryGetValue(t, out s) ? s : 0;   // 0: known words, no order: after the rest
+            }
+            _ptKeys = k;
+            _ptKeysVer = _ptLearnVer;
+        }
+
+        /// The cell: "–" without a contract (free agent); FM's own text when it shows one; else memory's (also for a
+        /// player FM's scouts don't know); FM's "Scouting Required" only when memory's code has no words yet.
+        static string PlayingCell(PlayerInfo p, out bool dim)
+        {
+            dim = false;
+            if (p.EndYear == 0) { dim = true; return "–"; }
+            _ptOf.TryGetValue(p.Index, out var fm);
+            if (fm != null && !PlayingHidden(fm)) return fm;
+            var mem = PlayingTextOf(p.PlayTime);
+            if (mem != null) return mem;
+            if (fm != null) { dim = true; return fm; }
+            return "";
+        }
+
         static void PaintPlaying(RowUi row, PlayerInfo p)
         {
             if (row.Playing is null) return;
             PlayingDateCheck();   // a page painted on opening NFHub on a later date mustn't show the old date's answers
-            bool none = p.EndYear == 0;
-            string t = none ? "–" : _ptOf.TryGetValue(p.Index, out var known) ? known : "";
-            row.Playing.text = t;
-            row.Playing.style.color = new StyleColor(none || PlayingHidden(t) ? Dim : Txt);
+            PaintPlayingCell(row, p);
+        }
+
+        /// The cell for its player, without the date check (also inside FM's callback).
+        static void PaintPlayingCell(RowUi row, PlayerInfo p)
+        {
+            row.Playing.text = PlayingCell(p, out bool dim);
+            row.Playing.style.color = new StyleColor(dim ? Dim : Txt);
         }
 
         /// From FetchExtras (a row on screen): FM's playing time for the player. Free agents aren't asked.
         static void FetchPlaying(RowUi row, PlayerInfo p, int gen, TypedValue tv)
         {
             if (row.Playing is null || p.EndYear == 0) return;
-            var paths = PlayingPaths();
-            int shown = int.MaxValue;   // the rank of the path whose answer the cell shows
-            var missed = new HashSet<int>();   // paths that answered nothing to show
-            // every path answered without a text (contract ended since memory was read...): an earlier answer goes
-            void Missed(int rank)
+            string path = PlayingPaths()[0];
+            var key = Game.RequestRaw(tv, path, v =>
             {
-                missed.Add(rank);
-                if (missed.Count < paths.Length || shown != int.MaxValue || gen != _fetchGen) return;
-                _ptOf.Remove(p.Index);
-                if (IsOpen) row.Playing.text = "";
-            }
-            for (int k = 0; k < paths.Length; k++)
+                // inside FM's callback: fields and the cell only
+                string type = "";
+                try { type = v.DataType?.Name ?? ""; } catch { }
+                string raw = PlayingText(v, out int sort);
+                string text = Clean(raw).Trim();
+                bool ok = PlayingUsable(text);
+                if (_ptAnswerLogs < 12)
+                {
+                    _ptAnswerLogs++;
+                    Log.W($"NFHub playing time: {p.Name} {path}: {type} '{raw}'{(sort >= 0 ? " (sort " + sort + ")" : "")}, memory code {p.PlayTime} = '{PlayingTextOf(p.PlayTime) ?? "?"}'{(ok ? "" : " - not shown")}");
+                }
+                if (gen != _fetchGen) return;
+                if (!ok) { NoPlaying(row, p); return; }
+                _ptOf[p.Index] = text;
+                if (!PlayingHidden(text) && _ptPending.Count < 4000) _ptPending.Add((p.Index, text, sort));
+                if (IsOpen) PaintPlayingCell(row, p);
+            }, () =>
             {
-                int rank = k;
-                string path = paths[k];
-                var key = Game.RequestRaw(tv, path, v =>
-                {
-                    // inside FM's callback: fields and the cell only
-                    string type = "";
-                    try { type = v.DataType?.Name ?? ""; } catch { }
-                    string raw = PlayingText(v, out var sort);
-                    string text = Clean(raw).Trim();
-                    bool ok = PlayingUsable(text);
-                    if (_ptAnswerLogs < 12)
-                    {
-                        _ptAnswerLogs++;
-                        Log.W($"NFHub playing time: {p.Name} {path}: {type} '{raw}'{(sort.Length > 0 ? " (sort " + sort + ")" : "")}{(ok ? "" : " - not shown")}");
-                    }
-                    if (!ok) { Missed(rank); return; }
-                    if (rank > shown || gen != _fetchGen) return;
-                    shown = rank;
-                    bool hidden = PlayingHidden(text);
-                    _ptOf[p.Index] = text;
-                    if (!hidden) _ptPending.Add((p.Index, text));
-                    if (IsOpen) { row.Playing.text = text; row.Playing.style.color = new StyleColor(hidden ? Dim : Txt); }
-                }, () =>
-                {
-                    if (_ptNullLogs < 6) { _ptNullLogs++; Log.W($"NFHub playing time: {p.Name} {path}: no value"); }
-                    Missed(rank);
-                });
-                if (key.m_key != 0) _rowKeys.Add(key);
-            }
+                if (_ptNullLogs < 6) { _ptNullLogs++; Log.W($"NFHub playing time: {p.Name} {path}: no value"); }
+                if (gen == _fetchGen) NoPlaying(row, p);
+            });
+            if (key.m_key != 0) _rowKeys.Add(key);
         }
 
-        /// A new save: its players' answers and contracts aren't this one's.
+        /// FM has no playing time for him (no contract any more since memory was read): the cell empties.
+        static void NoPlaying(RowUi row, PlayerInfo p)
+        {
+            _ptOf.Remove(p.Index);
+            if (IsOpen) row.Playing.text = "";
+        }
+
+        /// A new save: its players' answers and contracts aren't this one's (FM's words for the codes are kept).
         static void ResetPlaying()
         {
-            ForgetPlayingAnswers();
+            _ptOf.Clear();
+            _ptPending.Clear();
+            ReleasePlayingLearn();
+            _ptAskedIdx.Clear();
+            Array.Clear(_ptTries, 0, _ptTries.Length);
+            _ptLearnAsks = 0;
+            _ptLearnGen++;
+            _ptCodesLogged = false;
             _ptDate = null;
-            _ptCalibLogs = _ptAnswerLogs = _ptNullLogs = 0;   // the next save's logs
+            _ptAnswerLogs = _ptNullLogs = _ptChecks = _ptAgree = _ptMismatchLogs = 0;
+            _ptCheckLogAt = 50;
         }
 
-        /// FM's answers dropped (a new save, or the reference self-test found FM answering for someone else). Plain
-        /// fields only: also called inside FM's callback.
+        /// The reference self-test found FM answering for someone else: every answer so far may be another player's,
+        /// and so may the words learned from them. Plain fields only: called inside FM's callback.
         static void ForgetPlayingAnswers()
         {
             _ptOf.Clear();
             _ptPending.Clear();
-            _ptSamples.Clear();
-            _ptCalibAt = 30;
+            _ptLearned.Clear();
+            _ptSortByCode.Clear();
+            _ptLearnGen++;
+            _ptLearnVer++;
         }
 
         /// Answers belong to the in-game date they were given on (contracts change): a new date drops them.
@@ -173,72 +242,157 @@ namespace FM27CAPA
             _ptDate = today;
         }
 
-        /// Once a second: answers learned before the in-game date moved are dropped (contracts change), and FM's new
-        /// answers are put next to the contract's bytes in memory, for the comparison.
+        /// Once a second (NFHub open): old answers dropped on a new date, FM's new answers put next to the contract in
+        /// memory (the code learned, the check logged), and FM asked about codes nobody on screen has.
         static void PlayingTick(float now)
         {
             if (now - _ptTick < 1f) return;
             _ptTick = now;
             PlayingDateCheck();
-            if (_ptPending.Count == 0) return;
+            PlayingLearnTick(now);
+            // answers wait for the reference self-test: if FM answered for someone else they're dropped with it
+            if (_ptPending.Count == 0 || !_selfTestOk) return;
             var batch = _ptPending.ToArray();
             _ptPending.Clear();
+            bool learned = false;
             try
             {
                 var pb = new byte[8];
-                var buf = new byte[PtWindow];
-                foreach (var (index, text) in batch)
+                var buf = new byte[PtContractLen];
+                foreach (var (index, text, sort) in batch)
                 {
-                    if (_ptSamples.Count >= PtMaxSamples && !_ptSamples.ContainsKey(index)) continue;
                     var p = MemReader.ByIndex(index);
                     if (p == null || p.Ptr == 0 || !MemReader.ReadMem(p.Ptr + 0xA8, pb, 8)) continue;
                     long c = BitConverter.ToInt64(pb, 0);
-                    if (c < 0x10000000 || (c & 7) != 0 || !MemReader.ReadMem(c, buf, PtWindow)) continue;
+                    if (c < 0x10000000 || (c & 7) != 0 || !MemReader.ReadMem(c, buf, PtContractLen)) continue;
                     if (BitConverter.ToInt64(buf, 8) != p.Ptr) continue;   // not his contract
-                    _ptSamples[index] = (text, (byte[])buf.Clone());
+                    int code = buf[MemReader.OffPlayTime];
+                    if (code == 0) continue;
+                    p.PlayTime = (byte)code;   // the freshest read
+                    string before = PlayingTextOf(code);
+                    if (before != null)
+                    {
+                        _ptChecks++;
+                        if (string.Equals(before, text, StringComparison.OrdinalIgnoreCase)) _ptAgree++;
+                        else if (_ptMismatchLogs++ < 10) Log.W($"NFHub playing time check: {p.Name} - FM says '{text}', memory's code {code} = '{before}'");
+                    }
+                    if (!_ptLearned.TryGetValue(code, out var d)) _ptLearned[code] = d = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                    d.TryGetValue(text, out int n);
+                    d[text] = n + 1;
+                    if (n == 0)
+                    {
+                        learned = true;
+                        if (before == null || !string.Equals(before, text, StringComparison.OrdinalIgnoreCase))
+                            Log.W($"NFHub playing time: code {code} = '{text}' (FM's order {sort}; from {p.Name})");
+                    }
+                    if (sort >= 0 && (!_ptSortByCode.TryGetValue(code, out var os) || os != sort)) { _ptSortByCode[code] = sort; learned = true; }
                 }
             }
-            catch (Exception e) { Log.ErrOnce("NFHub playing time samples", e); }
-            if (_ptSamples.Count >= _ptCalibAt && _ptCalibLogs < 5)
+            catch (Exception e) { Log.ErrOnce("NFHub playing time memory", e); }
+            if (_ptChecks >= _ptCheckLogAt)
             {
-                _ptCalibLogs++;
-                _ptCalibAt = _ptSamples.Count * 2;
-                CalibratePlaying();
+                Log.W($"NFHub playing time check: {_ptAgree} of {_ptChecks} FM answers agree with memory's playing time");
+                _ptCheckLogAt *= 4;
+            }
+            if (learned)
+            {
+                _ptLearnVer++;
+                RepaintPlayingRows();
+                if (_sort == SortKey.Playing && !_staffMode) _autoDirty = true;   // the order may have changed
             }
         }
 
-        /// Which contract byte (or half byte) holds the playing time: one value per FM text, different texts on
-        /// different values, for at least 90% of the players compared. Logged with the text -> value table.
-        static void CalibratePlaying()
+        /// The playing time cells of the page on screen, again (FM taught NFHub words for a code).
+        static void RepaintPlayingRows()
         {
-            try
+            if (!IsOpen || _staffMode || DetailOpen) return;
+            int start = _page * PageSize;
+            for (int i = 0; i < _rows.Count && i < PageSize; i++)
             {
-                var samples = _ptSamples.Values.ToList();
-                int n = samples.Count;
-                int texts = samples.Select(s => s.text).Distinct().Count();
-                if (texts < 3)
-                {
-                    Log.W($"NFHub playing time memory: {n} players compared, only {texts} different playing time(s) so far - not enough to tell the byte");
-                    return;
-                }
-                var res = new List<(double score, string line)>();
-                for (int o = 0x18; o < PtWindow; o++)
-                    for (int mode = 0; mode < 3; mode++)   // the byte, its low 4 bits, its high 4 bits
-                    {
-                        int at = o, m = mode;
-                        int Val(byte[] b) => m == 0 ? b[at] : m == 1 ? b[at] & 15 : b[at] >> 4;
-                        var byText = samples.GroupBy(s => s.text)
-                            .ToDictionary(g => g.Key, g => g.GroupBy(s => Val(s.bytes)).OrderByDescending(x => x.Count()).First());
-                        if (byText.Values.Select(g => g.Key).Distinct().Count() < byText.Count) continue;   // two texts on one value
-                        int agree = byText.Values.Sum(g => g.Count());
-                        if (agree < 0.9 * n) continue;
-                        string map = string.Join(", ", byText.OrderBy(kv => kv.Value.Key).Select(kv => $"{kv.Key}={kv.Value.Key}"));
-                        res.Add((agree / (double)n, $"+0x{o:X2}{(m == 1 ? " low 4 bits" : m == 2 ? " high 4 bits" : "")}: {agree} of {n} agree ({map})"));
-                    }
-                Log.W($"NFHub playing time memory: {n} players compared, {texts} different playing times; contract bytes matching FM's answers: "
-                      + (res.Count == 0 ? "none" : string.Join(" | ", res.OrderByDescending(r => r.score).Take(6).Select(r => r.line))));
+                int k = start + i;
+                if (k >= _results.Count) break;
+                if (!(_rows[i].Playing is null)) PaintPlayingCell(_rows[i], _results[k]);
             }
-            catch (Exception e) { Log.ErrOnce("NFHub playing time memory", e); }
+        }
+
+        // ------------------------------------------------------------ codes nobody on screen has
+
+        static readonly HashSet<int> _ptAskedIdx = new();
+        static readonly int[] _ptTries = new int[256];
+        static readonly List<(Bindings.Key key, float at)> _ptLearnKeys = new();
+        static int _ptLearnAsks, _ptLearnGen, _ptLearnLogs;
+        static float _ptLearnAt;
+        static bool _ptCodesLogged;
+        const int PtLearnMax = 150, PtTriesPerCode = 8;
+
+        /// Every 2 s: the codes in memory without FM's words, each asked for the player FM most surely knows. Requests are
+        /// released here after 6 s (not in FM's callbacks).
+        static void PlayingLearnTick(float now)
+        {
+            for (int i = _ptLearnKeys.Count - 1; i >= 0; i--)
+                if (now - _ptLearnKeys[i].at > 6f) { Game.Release(_ptLearnKeys[i].key); _ptLearnKeys.RemoveAt(i); }
+            if (now - _ptLearnAt < 2f) return;
+            _ptLearnAt = now;
+            var all = MemReader.All;
+            if (all == null || _staffMode) return;
+            var count = new int[256];
+            foreach (var p in all) if (p.EndYear != 0 && p.PlayTime != 0) count[p.PlayTime]++;
+            if (!_ptCodesLogged)
+            {
+                _ptCodesLogged = true;
+                var parts = new List<string>();
+                for (int c = 1; c < 256; c++) if (count[c] > 0) parts.Add($"{c} {PlayingTextOf(c) ?? "?"} ({count[c]})");
+                Log.W("NFHub playing time memory codes (code, words, players): " + string.Join(", ", parts));
+            }
+            if (_ptLearnAsks >= PtLearnMax || !Game.CanMakeReferences || !_selfTestOk) return;
+            var best = new PlayerInfo[256];
+            foreach (var p in all)
+            {
+                int c = p.PlayTime;
+                if (c == 0 || p.EndYear == 0 || _ptTries[c] >= PtTriesPerCode || _ptAskedIdx.Contains(p.Index) || PlayingTextOf(c) != null) continue;
+                var b = best[c];
+                if (b == null || KnownBetter(p, b)) best[c] = p;
+            }
+            int asked = 0, gen = _ptLearnGen;
+            string path = PlayingPaths()[0];
+            for (int c = 1; c < 256 && asked < 4; c++)
+            {
+                var p = best[c];
+                if (p == null) continue;
+                var tv = Game.MakePersonValue(p.Index);
+                if (tv is null) continue;
+                _ptAskedIdx.Add(p.Index);
+                _ptTries[c]++;
+                _ptLearnAsks++;
+                asked++;
+                int idx = p.Index, code = c;
+                if (_ptLearnLogs++ < 20) Log.W($"NFHub playing time: asking FM about {p.Name} for code {code} ({count[code]} players have it)");
+                var key = Game.RequestRaw(tv, path, v =>
+                {
+                    // inside FM's callback: fields only
+                    if (gen != _ptLearnGen) return;
+                    string text = Clean(PlayingText(v, out int sort)).Trim();
+                    if (!PlayingUsable(text) || PlayingHidden(text) || _ptPending.Count >= 4000) return;
+                    _ptPending.Add((idx, text, sort));
+                });
+                if (key.m_key != 0) _ptLearnKeys.Add((key, now));
+            }
+        }
+
+        /// Whom FM's scouts more surely know: the manager's own club's player, then the higher CA.
+        static bool KnownBetter(PlayerInfo a, PlayerInfo b)
+        {
+            bool oa = _myClub >= 0 && (a.Club == _myClub || a.ContractClub == _myClub);
+            bool ob = _myClub >= 0 && (b.Club == _myClub || b.ContractClub == _myClub);
+            if (oa != ob) return oa;
+            return a.Rec != null && b.Rec != null && a.Rec.CA > b.Rec.CA;
+        }
+
+        /// The background requests (NFHub closing, another save).
+        static void ReleasePlayingLearn()
+        {
+            foreach (var (key, _) in _ptLearnKeys) Game.Release(key);
+            _ptLearnKeys.Clear();
         }
     }
 }

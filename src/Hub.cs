@@ -48,7 +48,7 @@ namespace FM27CAPA
             public bool JobMatch = true;           // with a Role: only people whose job is that job (or who want it, as free agents)
         }
 
-        enum SortKey { Name, Age, CA, PA, FmPa, Growth, Role, Contract, Pos, Club, Nation, Value, PlayerRole }   // Role: staff jobs; PlayerRole: the role search (0.10.23)
+        enum SortKey { Name, Age, CA, PA, FmPa, Growth, Role, Contract, Pos, Club, Nation, Value, PlayerRole, Playing }   // Role: staff jobs; PlayerRole: the role search, Playing: PLAYING TIME (0.10.23)
 
         class RowUi
         {
@@ -173,6 +173,7 @@ namespace FM27CAPA
             ReleaseBoardAsks();   // the board check's requests in flight (its answers so far stay cached)
             ReleaseValueAsks();   // the VALUE sort's too (asked again on the next open)
             ReleaseNewgenAsks();   // 0.10.22 check: the rest is asked on the next open
+            ReleasePlayingLearn();   // 0.10.23: PLAYING TIME's background questions (asked again on the next open)
             if (_selfTestAt > 0) { _selfTested = false; _selfTestAt = -1; }   // cancelled unanswered: run it again on the next page
             ForgetTeam();   // asked again on the next open (the manager may have moved)
             StopNationAsk();   // 0.10.19: a nation lookup in flight is asked again on the next open
@@ -443,7 +444,7 @@ namespace FM27CAPA
                 // data changes re-run the query but keep the page; filter changes go back to page 1
                 if (!ReferenceEquals(MemReader.All, _queriedAll)) _autoDirty = true;
                 if (_staffMode && !ReferenceEquals(MemReader.Staff, _queriedStaff)) _autoDirty = true;
-                if (MemReader.ListedStamp != _listedAtQuery && (F.LoanListed || F.TransferListed) && !_staffMode) _autoDirty = true;   // listings read again
+                if (MemReader.ListedStamp != _listedAtQuery && (F.LoanListed || F.TransferListed || _sort == SortKey.Playing) && !_staffMode) _autoDirty = true;   // listings read again
                 if (GameDate.Today != _dateAtQuery) _autoDirty = true;      // ages became available or moved on (age filter, growth from 28)
                 if (Game.CanMakeReferences != _refsAtRender && !_dirty && !_autoDirty) RenderPage(); // club/nation/value on or off
                 if ((_dirty || _autoDirty) && now >= _nextQuery)
@@ -689,6 +690,7 @@ namespace FM27CAPA
             int Grow(PlayerInfo p) => grow != null && grow.TryGetValue(p, out var g) ? g : Model.GrowthRoom(p.Rec.CA, p.Rec.PA, GameDate.AgeOf(p.Rec));
             var sort = _sort;
             EnsureRanks();   // club / nation A-Z places, once per club / nation list
+            if (sort == SortKey.Playing) EnsurePlayKeys();   // 0.10.23: FM's order for each playing time code
             Comparison<PlayerInfo> c = sort switch
             {
                 SortKey.Contract => (a, b) => ContractKey(a).CompareTo(ContractKey(b)),
@@ -702,6 +704,7 @@ namespace FM27CAPA
                 SortKey.Nation => (a, b) => NationRank(a.Nation).CompareTo(NationRank(b.Nation)),
                 SortKey.Value => (a, b) => ValueKey(a).CompareTo(ValueKey(b)),
                 SortKey.PlayerRole => (a, b) => a.RoleScore.CompareTo(b.RoleScore),   // 0.10.23: the score, not the rounded ability (fewer ties)
+                SortKey.Playing => (a, b) => PlayKey(a).CompareTo(PlayKey(b)),   // 0.10.23: FM's order, Star Player highest
                 _ => (a, b) => a.Rec.PA.CompareTo(b.Rec.PA),
             };
             return (a, b) =>
@@ -731,6 +734,7 @@ namespace FM27CAPA
             SortKey.Nation => NationRank(p.Nation) == int.MaxValue,
             SortKey.Value => ValueKey(p) < 0,
             SortKey.PlayerRole => p.RoleScore < 0,
+            SortKey.Playing => PlayKey(p) < 0,   // free agent, or a code FM hasn't named yet
             _ => false,
         };
 
@@ -793,7 +797,7 @@ namespace FM27CAPA
         /// their job and club come from FM row by row (nothing to sort the whole list by).
         static bool SortableNow(SortKey key) =>
             key == SortKey.PlayerRole ? !_staffMode && F.RolePhase >= 0   // 0.10.23: ROLE sorts while a role is picked
-            : !_staffMode || !(key is SortKey.Pos or SortKey.Club or SortKey.Value or SortKey.FmPa or SortKey.Contract);
+            : !_staffMode || !(key is SortKey.Pos or SortKey.Club or SortKey.Value or SortKey.FmPa or SortKey.Contract or SortKey.Playing);
 
         /// The first click on a header: A-Z for names, clubs, nations, positions (goalkeepers first), the soonest contract
         /// end first; highest first for the rest.
@@ -1878,7 +1882,7 @@ namespace FM27CAPA
             ("CLUB", 260f, SortKey.Club), ("NATION", 180f, SortKey.Nation), ("CA", 70f, SortKey.CA), ("PA", 70f, SortKey.PA),
             ("ROLE", 136f, SortKey.PlayerRole),   // 0.10.23: shown while a role is picked (SyncRoleColumn)
             ("FM PA", 76f, SortKey.FmPa), ("+/-", 60f, SortKey.Growth), ("CONTRACT", 104f, SortKey.Contract),
-            ("PLAYING TIME", 160f, null),   // 0.10.23: the contract's agreed playing time, asked from FM (HubPlaying); not sorted yet
+            ("PLAYING TIME", 160f, SortKey.Playing),   // 0.10.23: the contract's agreed playing time, asked from FM (HubPlaying); not sorted yet
             ("VALUE", 180f, SortKey.Value),
         };
         static VisualElement _hdrFmPa, _hdrContract;   // players only (staff: no FM estimate; contracts not read)

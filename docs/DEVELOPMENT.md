@@ -726,10 +726,26 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     playing time": the first 12 answers with type and sort value). Players FM's scouts don't know answer "Scouting
     Required": shown dim, not compared with memory.
   - Free agents (no contract in memory) show "–" and aren't asked. Answers are kept per player for the in-game date.
-  - Not sortable yet. Each answer is put next to the contract's first 0xB0 bytes in memory (P+0xA8, checked
-    against [C+8] = P), and `CalibratePlaying` logs every byte (or half byte) that gives one value per FM text and
-    different values to different texts for 90%+ of the players ("NFHub playing time memory"). Once that names
-    one byte, a later version can read it for every player and sort and filter by it.
+  - Memory: the second build compared each answer with the contract's first 0xB0 bytes (P+0xA8, [C+8] = P) and
+    found the byte: **contract +0x54** = FM's code, 92 of 92 players (1 Star Player, 2 Important Player, 3 Regular
+    Starter, 4 Squad Player, 7 Fringe Player, 10 Breakthrough Prospect, 11 Future Prospect, 15 First-Choice
+    Goalkeeper). `PlayerInfo.PlayTime` reads it with the contract (MemIndex `ReadContract`, and again with the
+    listings pass `RefreshListedIfOlderThan`, so renewals show within a minute of opening NFHub).
+  - The cell: FM's own text when it shows one; else memory's words for the code (players FM's scouts don't know,
+    for whom FM answers "Scouting Required" - the user marked those in red); "Scouting Required" (dim) only while
+    the code has no words yet. Code -> words: a seed of the 8 codes above, then every FM answer teaches the pair
+    (`_ptLearned`, majority per code) and FM's order (`SortValue`, per code), read from the same contract in
+    memory in `PlayingTick` after the reference self-test passed (a failed self-test drops them all). Codes in
+    memory nobody on screen has are asked in the background (`PlayingLearnTick`: per code the manager's own
+    player first, then the highest CA; 4 asks every 2 s, at most 8 players per code and 150 per save; keys
+    released after 6 s, on close and on a new save). capa.log: "NFHub playing time memory codes" (every code
+    with its players), "code N = ..." (learned), "NFHub playing time check: a of n FM answers agree".
+  - Sort (the user: "also i can sort the playing time column"): `SortKey.Playing`, FM's order (`SortValue` per
+    code, else `PtSortSeed` by words: Star Player 24, Important 23, Regular Starter 22, First-Choice Goalkeeper 21,
+    Squad Player 20, Impact Sub 19, Cup / Domestic / Continental Cup Goalkeeper 17 / 16 / 15, Fringe Player 13,
+    Backup 11, Breakthrough Prospect 10, Future Prospect 9, Youngster 7, Emergency Backup 6, Surplus to
+    Requirements 3, Out On Loan 2 - `FullContract.PossiblePlayingTimes` of the Chelsea squad via the bridge); highest
+    first; free agents and codes without words last.
 - **History probe (0.10.23, log only).** For risers / fallers: FM's person property `AbilityProgressHistory` (what
   its Development tab draws) answered an empty list for all 11 players of the 11 Dec run, own Chelsea players
   too; `ProgressionFactor` answers 2-5, `DebugProgressObservations` nothing, `CanViewPlayerDevelopment` never.
@@ -738,7 +754,12 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   needs only `human` and stays empty for all 39 Chelsea players even with human + team. FM's Development graph is the
   `trainingProgressReport` type (`AbilityGraphDataRecent` / `Full`, `AbilityProgression`, `ProgressionSummary`) at
   `PlayerTraining.ProgressReport`, which waits for the contexts `Judge` and `RoleMask` (bridge `/schema?type=playertraining`).
-  Probe 3 asks it with Judge = the manager (role panel's `_humanIndex`) and RoleMask 0 / all bits / none.
+  Probe 3 asked it with Judge = the manager and RoleMask 0 / all bits / none: no answer (it also needs human +
+  team). Through the bridge with Judge, RoleMask and human + team it answers, for the own squad only:
+  `Available` false and both graph lists empty for all 39 players; `AbilityProgression` -1..2 with
+  `ProgressionSummary` ("Has improved over the last three months."), a coach's 3-month verdict, not numbers.
+  So FM keeps no usable CA history for the database; risers / fallers need NFHub's own snapshots. The probes were
+  removed again (same version).
 
 ### Staff search
 
@@ -789,6 +810,9 @@ database (about 50,000 in the Nov 2026 test save). Each mode keeps its own filte
   text isn't changed: SIText styles its text asynchronously (m_preStyledText, m_onStylingRequestComplete) and would
   put the word back. Rows are recycled, so every row is checked again 3 times a second. capa.log "staff attribute
   numbers" lists each person's words and values once, and which values each word went with so far (FM's bands).
+  Only rows whose name's parent's parent is `#container` count: a section header's ("Knowledge") is the whole
+  right column, whose first badge is Adaptability's, and took that number away again on every step (11 Dec
+  screenshot: Adaptability alone still "Very Good").
 - Columns: JOB, CLUB, NATION (from FM for the visible rows), CA, PA, +/-, and BEST AT (the
   two best role ratings) or ROLE RATING once a role is picked.
 - JOB is FM's job title, the line under the name on FM's staff profile. It is the first real one of:

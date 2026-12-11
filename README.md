@@ -55,7 +55,8 @@ The mod only **reads** the game. It never writes to memory and never changes you
   listed, Loan listed, Pro youngsters, Reliable. Staff: Best managers, Top coaches, Top scouts, Young talents.
 - **Sort any column:** name, age, position, club, nation, CA, PA, FM's own PA estimate, growth, contract, value.
 - **PLAYING TIME:** the playing time agreed in each player's contract (Star Player, Regular Starter, Squad Player…),
-  from FM, for the rows on screen.
+  read from memory for every player, also those FM's scouts don't know yet (FM shows "Scouting Required"), in
+  FM's own words. Click the header to sort by it, in FM's order (Star Player first).
 - **FM underrates:** players whose true PA is well above what FM's scouts believe.
 - **Player detail:** attributes, position pitch, FM's role ratings, contract, personality, and the photo from
   your face pack. Click the name to open FM's own profile.

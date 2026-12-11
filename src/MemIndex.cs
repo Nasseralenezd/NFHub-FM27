@@ -26,6 +26,11 @@ namespace FM27CAPA
         /// the Napoli squad (5 Dec 2026). 0 = none or no contract.
         public byte Listed;
         public const byte ListedTransfer = 1, ListedLoan = 2;
+        /// The playing time agreed in his contract (C+0x54, 0.10.23): FM's code, 1 Star Player, 2 Important Player,
+        /// 3 Regular Starter, 4 Squad Player, 7 Fringe Player, 10 Breakthrough Prospect, 11 Future Prospect,
+        /// 15 First-Choice Goalkeeper (92 of 92 players agreed with FM's AgreedPlayingTime, 11 Dec 2026; other codes
+        /// are learned from FM's answers, Hub.PlayingTextOf). 0 = no contract. Read again with the listings.
+        public byte PlayTime;
         /// The 8 hidden personality values (Personality.Names order, 1-20) packed one per byte, value i in byte i;
         /// 0 = not known (not all 8 looked like 1-20). Read with the person record when the list is built (0.9.22),
         /// so they are the values at save load (the player detail reads them fresh).
@@ -135,6 +140,7 @@ namespace FM27CAPA
         /// Matches FM's FullContract.EndDateDescription for Haaland, Foden, Messi, Yamal, Nico Paz, Ahanor,
         /// Ronaldinho; capa.log "NFHub contract check" compares every detail opened.
         const int OffContract = 0xA8, ContractLen = 0x58, OffListed = 0x57;
+        internal const int OffPlayTime = 0x54;   // the agreed playing time's code (PlayerInfo.PlayTime)
 
         /// The 8 personality values at rec[at..at+7] (person +0x70, see Personality), one per byte; 0 unless all are 1-20.
         static ulong PackPersonality(byte[] rec, int at)
@@ -155,6 +161,7 @@ namespace FM27CAPA
             if (c < 0x10000000 || (c & 7) != 0 || !Read(c, buf, ContractLen)) return 0;
             if (BitConverter.ToInt64(buf, 8) != p) return 0;   // not this player's contract
             info.Listed = (byte)(buf[OffListed] & (PlayerInfo.ListedTransfer | PlayerInfo.ListedLoan));
+            info.PlayTime = buf[OffPlayTime];
             long team = BitConverter.ToInt64(buf, 0x10);
             int d = BitConverter.ToInt16(buf, 0x48), y = BitConverter.ToInt16(buf, 0x4A);
             if (y == 1900) { info.EndYear = -1; return team; }   // a contract without an end date
@@ -645,20 +652,24 @@ namespace FM27CAPA
                 try
                 {
                     var buf = new byte[ContractLen];
-                    int changed = 0, loan = 0, transfer = 0;
+                    int changed = 0, loan = 0, transfer = 0, ptChanged = 0;
                     foreach (var p in all)
                     {
                         long c = ReadI64(p.Ptr + OffContract);
-                        byte v = 0;
+                        byte v = 0, pt = 0;
                         if (c >= 0x10000000 && (c & 7) == 0 && Read(c, buf, ContractLen) && BitConverter.ToInt64(buf, 8) == p.Ptr)
+                        {
                             v = (byte)(buf[OffListed] & (PlayerInfo.ListedTransfer | PlayerInfo.ListedLoan));
+                            pt = buf[OffPlayTime];
+                        }
                         if (v != p.Listed) { p.Listed = v; changed++; }
+                        if (pt != p.PlayTime) { p.PlayTime = pt; ptChanged++; }   // 0.10.23: playing times change too
                         if ((v & PlayerInfo.ListedLoan) != 0) loan++;
                         if ((v & PlayerInfo.ListedTransfer) != 0) transfer++;
                     }
                     ListedStamp++;
-                    if (_listedLogs++ < 10 || changed > 0)
-                        Q($"mem: listings read again in {(DateTime.UtcNow - t0).TotalMilliseconds:0} ms: {transfer} transfer listed, {loan} listed for loan, {changed} changed");
+                    if (_listedLogs++ < 10 || changed > 0 || ptChanged > 0)
+                        Q($"mem: listings read again in {(DateTime.UtcNow - t0).TotalMilliseconds:0} ms: {transfer} transfer listed, {loan} listed for loan, {changed} changed; {ptChanged} playing times changed");
                 }
                 catch (Exception e) { Q("mem: listings re-read failed: " + e.Message); }
                 finally { _listedBusy = false; }
