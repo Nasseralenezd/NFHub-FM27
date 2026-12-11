@@ -715,6 +715,24 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   Outside a screen that lookup throws inside FM's data update and FM shuts down (seen in
   0.5.0 and 0.5.1).
 
+- **PLAYING TIME (0.10.23, `src/HubPlaying.cs`).** The user, on the CLUB list: "add playing time from the contract
+  here". A column between CONTRACT and VALUE (players and CLUB modes) with the playing time agreed in the player's
+  contract, asked from FM for the rows on screen like CLUB and VALUE:
+  - FM's `contract` reference (schema.tsv, 129 properties) has `AgreedPlayingTime` and `AgreedPlayingTimeDescription`
+    (no ...Text / ...String). `PlayingPaths` lists the reference's properties once (`ContractReference.GetPropertiesInternal`,
+    logged) and asks `FullContract.AgreedPlayingTime`, then `FullContract.AgreedPlayingTimeDescription`; the cell shows
+    the first short text with letters (capa.log "NFHub playing time": the first 12 answers with their data type).
+  - Free agents (no contract in memory) show "–" and aren't asked. Answers are kept per player for the in-game date.
+  - Not sortable yet. Each answer is put next to the contract's first 0xB0 bytes in memory (P+0xA8, checked
+    against [C+8] = P), and `CalibratePlaying` logs every byte (or half byte) that gives one value per FM text and
+    different values to different texts for 90%+ of the players ("NFHub playing time memory"). Once that names
+    one byte, a later version can read it for every player and sort and filter by it.
+- **History probe (0.10.23, log only).** For risers / fallers: FM's person property `AbilityProgressHistory` (what
+  its Development tab draws) answered an empty list for all 11 players of the 11 Dec run, own Chelsea players
+  too; `ProgressionFactor` answers 2-5, `DebugProgressObservations` nothing, `CanViewPlayerDevelopment` never.
+  Probe 2 logs the context values `PersonReference.GetContextsInternal` declares for them (the role table as a
+  control) and asks again with `team` where declared.
+
 ### Staff search
 
 The **STAFF** button in the top bar switches the search to every staff member in the
@@ -754,6 +772,14 @@ database (about 50,000 in the Nov 2026 test save). Each mode keeps its own filte
   job counts only once FM has answered that the person has no club and no national job; a missing
   answer leaves the job unknown, and he stays listed.
 - Presets: Best managers, Top coaches, Top scouts, Young talents (age ≤ 40, PA 150+), Reset.
+- **FM's staff profile: numbers, not words (0.10.23, `StaffProfile.PaintAttrs`, config `StaffAttributeNumbers`).**
+  FM27 (since the 9 Dec update at least; the 5 Dec UI dump had numbers) shows staff attributes as words (Good,
+  Competent, Reasonable…) in each row's SIText `#attribute-value`, coloured by a `coaching-rating-*` class. Where
+  the text is a word and `#attribute-name` is one of `Staff.Attrs` (by its Label), FM's text is hidden and the
+  memory value (1-20) is drawn in its place, right-aligned, in FM's resolved colour and size for that row. FM's
+  text isn't changed: SIText styles its text asynchronously (m_preStyledText, m_onStylingRequestComplete) and would
+  put the word back. Rows are recycled, so every row is checked again 3 times a second. capa.log "staff attribute
+  numbers" lists each person's words and values once, and which values each word went with so far (FM's bands).
 - Columns: JOB, CLUB, NATION (from FM for the visible rows), CA, PA, +/-, and BEST AT (the
   two best role ratings) or ROLE RATING once a role is picked.
 - JOB is FM's job title, the line under the name on FM's staff profile. It is the first real one of:

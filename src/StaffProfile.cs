@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using SI.Bindable;
 using SI.Core;
 using UnityEngine;
@@ -64,6 +65,7 @@ namespace FM27CAPA
             }
             if (Plugin.ShowHub.Value) EnsureButton(panel);
             if (Plugin.RoleNumbersInProfile.Value) PaintJobs(panel);
+            if (Plugin.StaffAttributeNumbers.Value) PaintAttrs(panel);
         }
 
         /// The staff profile on screen (the top one), or null.
@@ -263,6 +265,95 @@ namespace FM27CAPA
                 Hub.OpenOnStaff(_s, _name);
             }
             catch (Exception e) { Log.Err("NFHub button (staff)", e); }
+        }
+
+        // ------------------------------------------------------------ attribute numbers (0.10.23)
+        //
+        // The user, on Calum McFarlane's profile (11 Dec 2026): "numbers, not words". FM27 shows a staff member's
+        // attributes as words (Good, Competent, Reasonable...) in each row's SIText #attribute-value (the 5 Dec UI dump
+        // had numbers there, with the same coaching-rating-* colour classes). Where FM shows a word, FM's text is hidden
+        // and NFHub's true 1-20 value from memory (Staff.Attrs, by the row's #attribute-name) is drawn in its place,
+        // right-aligned, in FM's colour for the row. FM's text itself isn't changed (SIText styles text asynchronously
+        // and would put the word back). A row FM shows as a number, or an attribute NFHub doesn't read, stays FM's.
+
+        const string AttrNumName = "capa-attrnum";
+        static Dictionary<string, StaffAttr> _byLabel;
+        static readonly HashSet<string> _attrLogged = new();
+        static readonly Dictionary<string, (int lo, int hi, int n)> _wordBands = new();   // FM's word -> NFHub's values seen with it
+        static int _attrPersonLogs, _attrUnknownLogs, _bandLogs;
+
+        static void PaintAttrs(VisualElement panel)
+        {
+            _byLabel ??= Staff.Attrs.ToDictionary(a => a.Label, StringComparer.OrdinalIgnoreCase);
+            var vals = UQueryExtensions.Query(panel, "attribute-value", null).ToList();
+            var s = _s;
+            var seen = new List<string>();
+            for (int i = 0; i < vals.Count; i++)
+            {
+                var fm = vals[i]?.TryCast<TextElement>();
+                var holder = fm?.parent;
+                if (fm is null || holder is null) continue;
+                string word = Ui.StripTags(fm.text ?? "").Trim();
+                var row = holder.parent;
+                string title = row is null ? "" : Ui.StripTags(Ui.Q(row, "attribute-name", null)?.TryCast<TextElement>()?.text ?? "").Trim();
+                bool isWord = word.Length > 0 && !word.All(char.IsDigit);
+                StaffAttr a = null;
+                bool known = isWord && _byLabel.TryGetValue(title, out a);
+                int v = known && s != null ? s.Rec.Get(a.Key) : 0;
+                bool show = known && v >= 1 && v <= 20;
+                var l = Ui.Q(holder, AttrNumName, null)?.TryCast<Label>();
+                if (!show)
+                {
+                    if (!(l is null) && l.text.Length > 0)
+                    {
+                        l.text = "";
+                        fm.style.visibility = new StyleEnum<Visibility>(StyleKeyword.Null);
+                    }
+                    if (s != null && isWord && !known && title.Length > 0 && _attrUnknownLogs < 10 && _attrLogged.Add("?" + title))
+                    {
+                        _attrUnknownLogs++;
+                        Log.W($"staff attribute numbers: '{title}' ({word}) isn't an attribute NFHub reads - FM's word stays");
+                    }
+                    continue;
+                }
+                if (l is null)
+                {
+                    l = Ui.Text("", 14f, Color.white, true);
+                    l.name = AttrNumName;
+                    l.pickingMode = PickingMode.Ignore;
+                    Ui.Absolute(l, right: 0f, top: 0f, bottom: 0f);
+                    l.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleRight);
+                    l.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
+                    holder.Add(l);
+                }
+                string text = v.ToString();
+                if (l.text != text) l.text = text;
+                try
+                {
+                    var rs = fm.resolvedStyle;   // FM's colour for the row (its band) and its text size
+                    if (l.resolvedStyle.color != rs.color) l.style.color = new StyleColor(rs.color);
+                    if (rs.fontSize > 0 && Math.Abs(l.resolvedStyle.fontSize - rs.fontSize) > 0.1f) l.style.fontSize = new StyleLength(rs.fontSize);
+                }
+                catch { }
+                if (fm.resolvedStyle.visibility != Visibility.Hidden) fm.style.visibility = new StyleEnum<Visibility>(Visibility.Hidden);
+                if (_attrLogged.Add(s.Index + "/" + a.Key))
+                {
+                    seen.Add($"{a.Label} {word}={v}");
+                    _wordBands.TryGetValue(word, out var b);
+                    _wordBands[word] = b.n == 0 ? (v, v, 1) : (Math.Min(b.lo, v), Math.Max(b.hi, v), b.n + 1);
+                }
+            }
+            if (seen.Count > 0 && _attrPersonLogs < 40)
+            {
+                _attrPersonLogs++;
+                Log.W($"staff attribute numbers: {s.Name}: " + string.Join(", ", seen));
+                if (_bandLogs < 12 && (_attrPersonLogs <= 3 || _attrPersonLogs % 5 == 0))
+                {
+                    _bandLogs++;
+                    Log.W("staff attribute numbers: FM's words against NFHub's values so far: "
+                          + string.Join(", ", _wordBands.OrderBy(kv => kv.Value.lo).Select(kv => $"{kv.Key} {(kv.Value.lo == kv.Value.hi ? kv.Value.lo.ToString() : kv.Value.lo + "-" + kv.Value.hi)} ({kv.Value.n})")));
+                }
+            }
         }
 
         // ------------------------------------------------------------ job ratings

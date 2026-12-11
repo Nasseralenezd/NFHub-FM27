@@ -53,7 +53,7 @@ namespace FM27CAPA
         class RowUi
         {
             public VisualElement Box;
-            public Label Name, Age, Pos, Club, Nation, CA, PA, FmPa, Growth, Contract, Value;
+            public Label Name, Age, Pos, Club, Nation, CA, PA, FmPa, Growth, Contract, Playing, Value;   // Playing: PLAYING TIME (0.10.23)
             public VisualElement CaBar, PaBar;   // Skin: the 3px value bars under CA / PA (null in Classic)
             public Label Ng;                     // the N stamp after a newgen's name (0.10.22; hidden for staff)
             public VisualElement RoleBox, RoleBar;   // 0.10.23: the ROLE cell (shown while a role is picked) and its Skin value bar
@@ -191,6 +191,7 @@ namespace FM27CAPA
             ResetJobDiagnostics();
             ResetBoard();   // who sits on a board is per save
             ResetValues();  // and FM's values
+            ResetPlaying();   // and the contracts' playing times (0.10.23)
             ResetLabelCheck();
             ResetOwnCheck();   // NFHub's role numbers are checked against FM's own again (0.10.19)
             ForgetListNumbers();   // 0.10.23: and the role list's ≈ numbers are worked out again
@@ -418,6 +419,7 @@ namespace FM27CAPA
                 RoleCellsTick(now);   // 0.10.23: the ROLE column's ≈ numbers follow the team, FM's date and the check
                 BoardTick(now);   // staff mode: who on the next pages sits on a board (they drop out of the list)
                 ValueTick(now);   // VALUE sort: FM's values for the whole list, then the list sorted by them
+                PlayingTick(now);   // 0.10.23: PLAYING TIME answers against the contract in memory
                 NewgenTick(now);   // 0.10.22 check: FM's "Regenerated" for a sample, for diag/newgen_check_*.tsv
                 UpdateNoteTick();   // 0.10.9: the update check's word in the top bar
                 ClubTick(now);    // CLUB mode: which club the manager runs
@@ -849,6 +851,7 @@ namespace FM27CAPA
                 bool soon = end.HasValue && GameDate.Today.HasValue && end.Value <= GameDate.Today.Value.AddMonths(12);
                 row.Contract.style.color = new StyleColor(!end.HasValue ? Dim : soon ? Th.Hex("#F0A04B") : Txt);
                 row.Club.text = ""; row.Value.text = CachedValueText(p) ?? "";   // FM's value if a VALUE sort or an earlier page asked it
+                PaintPlaying(row, p);   // 0.10.23: the contract's playing time, FM's earlier answer until it answers again
                 row.Nation.text = MemReader.NationById(p.Nation)?.Adj ?? "";   // from memory (no FM request)
                 row.Pos.style.color = new StyleColor(Txt); row.Club.style.color = new StyleColor(Txt);   // staff mode dims some
                 var club = MemReader.ClubById(p.Club);   // from memory; FM's answer replaces it if it differs (loans?)
@@ -1085,6 +1088,8 @@ namespace FM27CAPA
             // logging only, for the first 400 players, to tune its rules (0.10.23: hot heads tuned from these lines)
             if (_listMediaChecks < 400 && p.Pers != 0 && !_listMediaChecked.Contains(p.Index))
                 Req("MediaHandling", s => NoteListMedia(p, s));
+
+            FetchPlaying(row, p, gen, tv);   // 0.10.23: PLAYING TIME (HubPlaying)
 
             if (selfTest) StartSelfTest(tv, p.Name, p.Last, p.Search);
         }
@@ -1811,7 +1816,8 @@ namespace FM27CAPA
             // FM's potential estimate and the contract end: players only
             Show(_hdrFmPa, !_staffMode);
             Show(_hdrContract, !_staffMode);
-            foreach (var r in _rows) { Show(r.FmPa, !_staffMode); Show(r.Contract, !_staffMode); }
+            Show(HdrCell("PLAYING TIME"), !_staffMode);   // 0.10.23: players only
+            foreach (var r in _rows) { Show(r.FmPa, !_staffMode); Show(r.Contract, !_staffMode); Show(r.Playing, !_staffMode); }
             SyncRoleColumn();   // 0.10.23: ROLE while a role is picked (players)
             PaintSortHeaders();   // the titles of the mode (JOB, BEST AT / ROLE RATING) and its sort
         }
@@ -1866,7 +1872,9 @@ namespace FM27CAPA
             ("NAME", 330f, SortKey.Name), ("AGE", 64f, SortKey.Age), ("POSITION", 190f, SortKey.Pos),
             ("CLUB", 260f, SortKey.Club), ("NATION", 180f, SortKey.Nation), ("CA", 70f, SortKey.CA), ("PA", 70f, SortKey.PA),
             ("ROLE", 136f, SortKey.PlayerRole),   // 0.10.23: shown while a role is picked (SyncRoleColumn)
-            ("FM PA", 76f, SortKey.FmPa), ("+/-", 60f, SortKey.Growth), ("CONTRACT", 104f, SortKey.Contract), ("VALUE", 230f, SortKey.Value),
+            ("FM PA", 76f, SortKey.FmPa), ("+/-", 60f, SortKey.Growth), ("CONTRACT", 104f, SortKey.Contract),
+            ("PLAYING TIME", 160f, null),   // 0.10.23: the contract's agreed playing time, asked from FM (HubPlaying); not sorted yet
+            ("VALUE", 180f, SortKey.Value),
         };
         static VisualElement _hdrFmPa, _hdrContract;   // players only (staff: no FM estimate; contracts not read)
         static readonly Dictionary<string, VisualElement> _hdrCells = new();   // each column's header cell, by its Cols title (widths per mode)
@@ -2018,6 +2026,8 @@ namespace FM27CAPA
             row.FmPa = Cell("FM PA");
             row.Growth = Cell("+/-");
             row.Contract = Cell("CONTRACT");
+            row.Playing = Cell("PLAYING TIME");
+            row.Playing.style.textOverflow = new StyleEnum<TextOverflow>(TextOverflow.Ellipsis);
             row.Value = Cell("VALUE");
             _rows.Add(row);
             _rowsBox.Add(box);

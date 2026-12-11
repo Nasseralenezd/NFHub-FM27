@@ -35,6 +35,8 @@ The mod only **reads** the game. It never writes to memory and never changes you
   estimate. Sorting by **Ability** or **Potential** orders the rows by the true values.
 - **Role and position numbers:** FM's role stars get their number (20 = 5 stars), and FM's pitch dots on the
   profile, the player card and the Training screen show position ratings 1–20.
+- **Staff attribute numbers:** where FM's staff profile shows an attribute as a word (Good, Competent…), you see its
+  true 1–20 value instead, in FM's colour for it.
 
 ### 🔍 NFHub search
 | Mode | What it searches |
@@ -52,6 +54,8 @@ The mod only **reads** the game. It never writes to memory and never changes you
 - **Presets** in one click: Wonderkids, Hidden gems, Best now, FM underrates, Two-footed, Contract ending, Transfer
   listed, Loan listed, Pro youngsters, Reliable. Staff: Best managers, Top coaches, Top scouts, Young talents.
 - **Sort any column:** name, age, position, club, nation, CA, PA, FM's own PA estimate, growth, contract, value.
+- **PLAYING TIME:** the playing time agreed in each player's contract (Star Player, Regular Starter, Squad Player…),
+  from FM, for the rows on screen.
 - **FM underrates:** players whose true PA is well above what FM's scouts believe.
 - **Player detail:** attributes, position pitch, FM's role ratings, contract, personality, and the photo from
   your face pack. Click the name to open FM's own profile.
@@ -133,6 +137,7 @@ closed. NFHub's own buttons (ROWS, MEN / WOMEN / ALL, Look) save their choice he
 | **HubRoleRatings** | FM's role ratings in the player detail | `true` |
 | **RoleNumbersInProfile** | Numbers next to the stars of FM's role table | `true` |
 | **PositionNumbersInProfile** | Position numbers on FM's pitch dots | `true` |
+| **StaffAttributeNumbers** | True 1–20 numbers in place of the words on FM's staff profile | `true` |
 | **FacepackFolder** | Your face pack folder(s), separated by `;`. Empty: found by itself | *(empty)* |
 | **RereadListMinutes** | `0`: read the player list once per save load. A number: read it again when it is that many minutes old | `0` |
 | **HubLook** | `Skin` (fits Jonukas Skin Enhanced) or `Classic` | `Skin` |

@@ -15,7 +15,7 @@ namespace FM27CAPA
         public const string GUID = "local.fm27.capa";
         public const string VERSION = "0.10.21";
 
-        public static ConfigEntry<bool> CheckForUpdates, ShowProfileBadge, ShowInTables, UseAbilityColumns, SortByTrueValues, ShowHub, OpenProfileFromHub, HideBoardInStaffSearch, HubRoleRatings, RoleNumbersInProfile, PositionNumbersInProfile, LogChannels;
+        public static ConfigEntry<bool> CheckForUpdates, ShowProfileBadge, ShowInTables, UseAbilityColumns, SortByTrueValues, ShowHub, OpenProfileFromHub, HideBoardInStaffSearch, HubRoleRatings, RoleNumbersInProfile, PositionNumbersInProfile, StaffAttributeNumbers, LogChannels;
         public static ConfigEntry<string> FacepackFolder, HubLook, CaPaColours, SkinPalette, HubGender, RoleModelAcceptedBuild, DateOrder;
         public static ConfigEntry<int> HubRowsPerPage, RereadListMinutes;
 
@@ -67,6 +67,9 @@ namespace FM27CAPA
                 "Show FM's role ratings (in and out of possession, best first) in the NFHub player detail. Off: nothing is asked.");
             RoleNumbersInProfile = Config.Bind("General", "RoleNumbersInProfile", true,
                 "Show FM's number (20 = 5 stars) next to the stars of FM's own role table on a player's profile, and NFHub's own (blue) where FM shows no roles (needs ShowProfileBadge).");
+            // 0.10.23 (the user, on a staff profile: "numbers, not words")
+            StaffAttributeNumbers = Config.Bind("General", "StaffAttributeNumbers", true,
+                "On FM's staff profile, where FM shows a staff attribute as a word (Good, Competent, Reasonable...), show its true 1-20 value from memory instead, in FM's colour for that row.");
             PositionNumbersInProfile = Config.Bind("General", "PositionNumbersInProfile", true,
                 "Write the player's position numbers (1-20, as on NFHub's pitch) on the dots of FM's own pitch on a player's profile (needs ShowProfileBadge), and on a small pitch over the mini pitch of FM's player card.");
             // 0.10.0: NFHub fits the skin (Jonukas Skin Enhanced, Dark Paper); "Classic" is the look of 0.9.22
