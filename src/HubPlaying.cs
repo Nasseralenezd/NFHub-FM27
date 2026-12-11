@@ -23,9 +23,11 @@ namespace FM27CAPA
     /// - Loans: FM answers "Out On Loan" for a loaned-out player (Maxence Lacroix, Chelsea squad via the bridge) while
     ///   memory's contract is the parent club's (its code is his agreed time there): a loanee shows FM's "Out On Loan"
     ///   and sorts with it; his answers teach nothing.
-    /// - Learning (review of 943f9a7): one vote per player, never against the 8 verified codes (a disagreeing answer is
-    ///   only logged), and FM's order for a code only from an answer with the code's own words - so one odd answer can't
-    ///   rename a code for thousands of players, nor flip its order and re-sort the list every second.
+    /// - Learning (reviews of 943f9a7, a9e078d): every player votes once for the words he answered (agreeing or not),
+    ///   a code takes the words most players answered (a tie keeps the current ones), the 8 verified codes never take
+    ///   other words (a disagreeing answer is only logged); FM's order is kept per words (first answer), so it always
+    ///   follows the code's words - one or two odd answers can't rename a code for thousands of players, nor flip its
+    ///   order and re-sort the list every second.
     /// - Sort: FM's own order (SortValue: Star Player 24 first ... Out On Loan 2); no contract or an unknown code last.
     static partial class Hub
     {
@@ -55,8 +57,9 @@ namespace FM27CAPA
         };
 
         // learned from FM's answers (kept across saves: the codes are FM's, not the save's)
-        static readonly Dictionary<int, Dictionary<string, int>> _ptLearned = new();   // code -> FM text -> answers
-        static readonly Dictionary<int, int> _ptSortByCode = new();                      // code -> FM's SortValue
+        static readonly Dictionary<int, Dictionary<string, int>> _ptLearned = new();   // code -> FM text -> players who answered it
+        static readonly Dictionary<int, string> _ptWordsOf = new();                      // code -> its learned words (other words need more votes)
+        static readonly Dictionary<string, int> _ptSortByText = new(StringComparer.OrdinalIgnoreCase);   // FM's words -> its SortValue
         static int _ptLearnVer;
         static int[] _ptKeys;
         static int _ptKeysVer = -1;
@@ -117,13 +120,7 @@ namespace FM27CAPA
         static string PlayingTextOf(int code)
         {
             if (code <= 0) return null;
-            if (_ptLearned.TryGetValue(code, out var d) && d.Count > 0)
-            {
-                string best = null;
-                int n = -1;
-                foreach (var kv in d) if (kv.Value > n) { best = kv.Key; n = kv.Value; }
-                return best;
-            }
+            if (_ptWordsOf.TryGetValue(code, out var w)) return w;
             return PtSeed.TryGetValue(code, out var t) ? t : null;
         }
 
@@ -154,7 +151,7 @@ namespace FM27CAPA
             {
                 string t = PlayingTextOf(c);
                 if (t == null) { k[c] = -1; continue; }
-                k[c] = _ptSortByCode.TryGetValue(c, out var s) ? s : PtSortSeed.TryGetValue(t, out s) ? s : 0;   // 0: known words, no order: after the rest
+                k[c] = _ptSortByText.TryGetValue(t, out var s) ? s : PtSortSeed.TryGetValue(t, out s) ? s : 0;   // 0: known words, no order: after the rest
             }
             _ptKeys = k;
             _ptKeysVer = _ptLearnVer;
@@ -238,6 +235,8 @@ namespace FM27CAPA
             _ptLearnAsks = 0;
             _ptLearnGen++;
             _ptCodesLogged = false;
+            _ptAllNamed = false;   // the new save's codes are looked at at once
+            _ptLearnAt = 0f;
             _ptDate = null;
             _ptAnswerLogs = _ptNullLogs = _ptChecks = _ptAgree = _ptMismatchLogs = 0;
             _ptCheckLogAt = 50;
@@ -250,7 +249,9 @@ namespace FM27CAPA
             _ptOf.Clear();
             _ptPending.Clear();
             _ptLearned.Clear();
-            _ptSortByCode.Clear();
+            _ptWordsOf.Clear();
+            _ptSortByText.Clear();
+            _ptAllNamed = false;
             _ptVoters.Clear();
             _ptLearnGen++;
             _ptLearnVer++;
@@ -295,18 +296,24 @@ namespace FM27CAPA
                     p.PlayTime = (byte)code;   // the freshest read
                     string before = PlayingTextOf(code);
                     bool agrees = before != null && string.Equals(before, text, StringComparison.OrdinalIgnoreCase);
-                    if (before != null && _ptVoters.Add(index + "|" + code + "|check"))
+                    // each player is checked once (also the one whose answer named a code: his later answers aren't checks)
+                    if (_ptVoters.Add(index + "|" + code + "|check") && before != null)
                     {
                         _ptChecks++;   // each player once
                         if (agrees) _ptAgree++;
                         else if (_ptMismatchLogs++ < 10) Log.W($"NFHub playing time check: {p.Name} - FM says '{text}', memory's code {code} = '{before}'");
                     }
                     // the 8 verified codes keep their words; any other code takes the words most players answered
-                    if (!agrees && !PtSeed.ContainsKey(code) && _ptVoters.Add(index + "|" + code + "|" + text))
+                    // (every player votes once, agreeing or not; PlayingTextOf keeps the current words on a tie)
+                    if (!PtSeed.ContainsKey(code) && _ptVoters.Add(index + "|" + code + "|" + text))
                     {
                         if (!_ptLearned.TryGetValue(code, out var d)) _ptLearned[code] = d = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                         d.TryGetValue(text, out int n);
                         d[text] = n + 1;
+                        // other words replace the code's words only with more players behind them (a tie keeps them)
+                        _ptWordsOf.TryGetValue(code, out var cur);
+                        int curVotes = cur != null && d.TryGetValue(cur, out var cv) ? cv : -1;
+                        if (cur == null || n + 1 > curVotes) _ptWordsOf[code] = text;
                         string now2 = PlayingTextOf(code);
                         if (!string.Equals(now2, before, StringComparison.OrdinalIgnoreCase))
                         {
@@ -314,10 +321,10 @@ namespace FM27CAPA
                             Log.W($"NFHub playing time: code {code} = '{now2}' (FM's order {sort}; from {p.Name})");
                         }
                     }
-                    // FM's order for the code: the first answer with the code's own words
-                    if (sort >= 0 && !_ptSortByCode.ContainsKey(code) && string.Equals(PlayingTextOf(code), text, StringComparison.OrdinalIgnoreCase))
+                    // FM's order for these words: the first answer with them (the code's order follows its words)
+                    if (sort >= 0 && !_ptSortByText.ContainsKey(text))
                     {
-                        _ptSortByCode[code] = sort;
+                        _ptSortByText[text] = sort;
                         if (!PtSortSeed.TryGetValue(text, out var ss) || ss != sort) learned = true;   // the order may change
                     }
                 }
@@ -356,7 +363,7 @@ namespace FM27CAPA
         static readonly List<(Bindings.Key key, float at)> _ptLearnKeys = new();
         static int _ptLearnAsks, _ptLearnGen, _ptLearnLogs;
         static float _ptLearnAt;
-        static bool _ptCodesLogged, _ptAllNamed;
+        static bool _ptCodesLogged, _ptAllNamed, _ptLearnWait;
         const int PtLearnMax = 150, PtTriesPerCode = 8;
 
         /// Every 2 s: the codes in memory without FM's words, each asked for the player FM most surely knows. Requests are
@@ -365,7 +372,7 @@ namespace FM27CAPA
         {
             for (int i = _ptLearnKeys.Count - 1; i >= 0; i--)
                 if (now - _ptLearnKeys[i].at > 6f) { Game.Release(_ptLearnKeys[i].key); _ptLearnKeys.RemoveAt(i); }
-            if (now - _ptLearnAt < (_ptAllNamed ? 30f : 2f)) return;   // every code named: only a rare look (new codes)
+            if (now - _ptLearnAt < (_ptAllNamed ? 30f : _ptLearnWait ? 5f : 2f)) return;   // nothing to ask: a rare look (new codes)
             _ptLearnAt = now;
             var all = MemReader.All;
             if (all == null || _staffMode) return;
@@ -382,8 +389,11 @@ namespace FM27CAPA
             var need = new bool[256];
             bool any = false;
             for (int c = 1; c < 256; c++) if (count[c] > 0 && _ptTries[c] < PtTriesPerCode && PlayingTextOf(c) == null) { need[c] = true; any = true; }
-            _ptAllNamed = !any;
-            if (!any || _ptLearnAsks >= PtLearnMax || !Game.CanMakeReferences || !_selfTestOk) return;
+            // nothing to ask: no code without words, or the save's asks used up -> a look every 30 s; waiting for FM's
+            // references or the self-test -> every 5 s
+            _ptAllNamed = !any || _ptLearnAsks >= PtLearnMax;
+            _ptLearnWait = !Game.CanMakeReferences || !_selfTestOk;
+            if (_ptAllNamed || _ptLearnWait) return;
             var best = new PlayerInfo[256];
             foreach (var p in all)
             {
@@ -392,6 +402,7 @@ namespace FM27CAPA
                 var b = best[c];
                 if (b == null || KnownBetter(p, b)) best[c] = p;
             }
+            for (int c = 1; c < 256; c++) if (need[c] && best[c] == null) _ptTries[c] = PtTriesPerCode;   // nobody left to ask for it
             int asked = 0, gen = _ptLearnGen;
             string path = PlayingPaths()[0];
             for (int c = 1; c < 256 && asked < 4; c++)
