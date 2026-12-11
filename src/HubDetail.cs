@@ -336,12 +336,77 @@ namespace FM27CAPA
             // 0.10.23 probe (log only, for risers / fallers): what FM keeps of the player's ability over time - the
             // property its Development tab draws, and the progression values next to it. First 12 pages.
             if (_progressProbePages++ < 12)
+            {
+                LogProgressContexts();
                 foreach (var path in ProgressProbePaths)
                 {
                     string pth = path;
                     var pk = Game.RequestRaw(tv, pth, v => { if (Live()) NoteProgressProbe(p, pth, v); }, () => { if (Live()) NoteProgressProbe(p, pth, null); });
                     if (pk.m_key != 0) _detailKeys.Add(pk);
+                    // probe 2: the same with the context values FM's person reference declares for it (as the role table
+                    // gets them: on a scope node above the person). "human" is found at FM's root; "team" = the manager's
+                    // team (the role panel's); any other context can't be given and is logged as missing.
+                    if (!_progressCtx.TryGetValue(pth, out var need) || need.Count == 0) continue;
+                    var ctx = new List<(string, TypedValue)>();
+                    var missing = new List<string>();
+                    foreach (var c in need)
+                    {
+                        if (c.Equals("human", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (c.Equals("team", StringComparison.OrdinalIgnoreCase) && !(_teamTv is null)) ctx.Add((c, TypedValue.CreateCopyFrom(_teamTv)));
+                        else missing.Add(c);
+                    }
+                    string label = pth + " with " + (ctx.Count == 0 ? "no context given" : string.Join("+", ctx.Select(x => x.Item1))) + (missing.Count > 0 ? " (missing " + string.Join(", ", missing) + ")" : "");
+                    if (ctx.Count == 0) continue;   // nothing more to give than the plain request already had
+                    var ck = Game.RequestWithContext(tv, pth, ctx.ToArray(), v => { if (Live()) NoteProgressProbe(p, label, v); });
+                    if (ck.m_key != 0) _detailKeys.Add(ck);
                 }
+            }
+        }
+
+        static readonly Dictionary<string, List<string>> _progressCtx = new();
+        static bool _progressCtxDone;
+
+        /// Probe 2 (log only, once): the context values FM's person reference declares for the progress properties
+        /// (PersonReference.GetContextsInternal, the list FM's bindings read), and for the role table as a control
+        /// (known: human, PositionMask, InPossession, team), plus every other property named ...History / ...Progress...
+        static void LogProgressContexts()
+        {
+            if (_progressCtxDone) return;
+            _progressCtxDone = true;
+            try
+            {
+                Game.LoadNames();
+                var names = new Dictionary<uint, string>();
+                try
+                {
+                    var cs = SI.Bindable.Reference.Core.ContextIdentifierSet.Instance;
+                    if (!(cs is null)) foreach (var kv in cs.m_idToInfo) if (kv.Value?.Name != null) names[kv.Key] = kv.Value.Name;
+                }
+                catch (Exception e) { Log.ErrOnce("NFHub progress contexts names", e); }
+                var props = new List<string>(ProgressProbePaths) { "PositionalAbilitiesRoleTable" };
+                foreach (var n in Game.PropNames.Values)
+                    if ((n.IndexOf("History", StringComparison.Ordinal) >= 0 || n.IndexOf("Progress", StringComparison.Ordinal) >= 0 || n.IndexOf("Development", StringComparison.Ordinal) >= 0) && !props.Contains(n))
+                        props.Add(n);
+                var parts = new List<string>();
+                foreach (var prop in props)
+                {
+                    if (!Game.PropIds.TryGetValue(prop, out uint id)) { parts.Add(prop + "=?"); continue; }
+                    var list = new Il2CppSystem.Collections.Generic.List<SI.Bindable.Reference.Core.ContextID>();
+                    try { FM.UI.PersonReference.GetContextsInternal(id, list); }
+                    catch (Exception e) { Log.ErrOnce("NFHub progress contexts " + prop, e); parts.Add(prop + "=error"); continue; }
+                    var got = new List<string>();
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        uint cid = list[i].ID;
+                        got.Add(names.TryGetValue(cid, out var cn) ? cn : "#" + cid.ToString("X"));
+                    }
+                    _progressCtx[prop] = got;
+                    if (got.Count > 0 || Array.IndexOf(ProgressProbePaths, prop) >= 0 || prop == "PositionalAbilitiesRoleTable")
+                        parts.Add(prop + "=[" + string.Join(", ", got) + "]");
+                }
+                Log.W($"NFHub progress probe: contexts FM's person reference declares ({names.Count} context names, {props.Count} properties checked; only those with contexts or asked for listed): " + string.Join("; ", parts));
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub progress contexts", e); }
         }
 
         static readonly string[] ProgressProbePaths = { "AbilityProgressHistory", "ProgressionFactor", "DebugProgressObservations", "CanViewPlayerDevelopment" };
