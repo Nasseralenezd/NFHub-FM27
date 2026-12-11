@@ -58,6 +58,7 @@ namespace FM27CAPA
             public Label Ng;                     // the N stamp after a newgen's name (0.10.22; hidden for staff)
             public VisualElement PlayingBox;     // PLAYING TIME's cell: the text, then the L stamp of a loanee (Ln)
             public Label Ln;
+            public bool LnMem, LnGone;           // L: memory's loan (PaintPlaying), FM's club says he's back (FetchExtras)
             public VisualElement RoleBox, RoleBar;   // 0.10.23: the ROLE cell (shown while a role is picked) and its Skin value bar
             public Label RoleAb, RolePos, RoleNum;   // role ability, where, NFHub's 1-20 number
         }
@@ -1072,6 +1073,8 @@ namespace FM27CAPA
                 string tail = "";
                 try { string f = Fold(fm); if (memClub != null && (f == memShort || f == memName)) tail = loanTail; } catch { }
                 row.Club.text = fm + tail;
+                // memory's loanee back at his club by FM's word: no L stamp either (unless FM says "Out On Loan")
+                if (memClub != null && tail.Length == 0) { row.LnGone = true; PaintLoanStamp(row, p); }
                 row.Club.style.color = new StyleColor(Txt);
             });
             {

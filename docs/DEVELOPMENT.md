@@ -724,7 +724,7 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     (DynamicReference) `{ DisplayValue "Important Player", SortValue 23 }` (MCPFM bridge `/player?props=...`, 11 Dec);
     the first build showed its type name "SI.Bindable.DynamicReference". The cell shows `DisplayValue` (capa.log "NFHub
     playing time": the first 12 answers with type and sort value). Players FM's scouts don't know answer "Scouting
-    Required": shown dim, not compared with memory.
+    Required": not compared with memory, memory's words shown instead (see "The cell" below).
   - Free agents (no contract in memory) show "–" and aren't asked. Answers are kept per player for the in-game date.
   - Memory: the second build compared each answer with the contract's first 0xB0 bytes (P+0xA8, [C+8] = P) and
     found the byte: **contract +0x54** = FM's code, 92 of 92 players (1 Star Player, 2 Important Player, 3 Regular
@@ -744,8 +744,10 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     agreeing or not; a code's words (`_ptWordsOf`) change only when other words have more players behind them (a
     tie keeps them); the 8 verified codes never take other words (a disagreeing answer is only logged). FM's order
     is kept per words (`_ptSortByText`, first answer), so a code's order always follows its words. Loans (after the user's tests, 11 Dec): a loanee
-    shows his own club's contract and an **L stamp** after it (`RowUi.Ln` in `RowUi.PlayingBox`, set in
-    `PaintPlaying` from memory's loan, `PlayingOnLoan`; the Skin legend explains it). The user: "what about his
+    shows his own club's contract and an **L stamp** after it (`RowUi.Ln` in `RowUi.PlayingBox`, `PaintLoanStamp`:
+    memory's loan (`PlayingOnLoan`, worked out in `PaintPlaying`), off when FM's live club says he's back (as CLUB drops
+    its tail), on when FM answers "Out On Loan" - memory's clubs are read with the list, once a month, so a loan the
+    manager made since shows only in FM's answer (review of 228615e); the Skin legend explains it). The user: "what about his
     contract playing time and if he is on loan put L tag next to his playtime same as newgen tag"; asked which of his
     two playing times, the user picked the contract over the loan deal. FM's profile shows Amar Dedić (Lyon, on loan
     from Newcastle) as "Squad Player", from his Newcastle contract. For the manager's own loaned-out players FM says
@@ -755,7 +757,7 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     (bridge `Club.PlayersOutOnLoan`, `LoanContract.AgreedPlayingTime`: Squad Player, Important Player, Important
     Player, Regular Starter, Squad Player); NFHub doesn't read the loan deal. So `PlayingHidden` treats "Out On Loan" as
     "Scouting Required": memory's words shown (dim FM text only while the code has no words), nothing learned, no
-    `_ptSortOf`, the row sorted by his code; the background asks skip loanees. History: the first build showed "Out On
+    `_ptSortOf`, the row sorted by his code; the background asks skip the manager's own loanees (all loanees while no club is known). History: the first build showed "Out On
     Loan" for every loanee and sorted him there; ef565357 (cd4bb71) showed FM's "Out On Loan" for the manager's own
     loanees and let it name only a code held only by loanees (`_ptLoanOnly`, gone). A row whose FM
     answer (shown) differs from memory's words sorts by FM's answer (`_ptSortOf`, at the words' order as other rows

@@ -182,11 +182,11 @@ namespace FM27CAPA
         {
             if (row.Playing is null) return;
             PlayingDateCheck();   // a page painted on opening NFHub on a later date mustn't show the old date's answers
+            // memory's loan for the L stamp, worked out here (OnLoan's club look-ups stay out of FM's callbacks); FM's club
+            // answer may yet say he's back (LnGone)
+            row.LnMem = p.EndYear != 0 && PlayingOnLoan(p);
+            row.LnGone = false;
             PaintPlayingCell(row, p);
-            // the L stamp after a loanee's playing time, as NAME's N (memory's loan: set on and off on every paint; not in
-            // FM's callbacks - an answer doesn't change it)
-            if (!(row.Ln is null))
-                row.Ln.style.display = new StyleEnum<DisplayStyle>(p.EndYear != 0 && PlayingOnLoan(p) ? DisplayStyle.Flex : DisplayStyle.None);
         }
 
         /// The cell for its player, without the date check (also inside FM's callback).
@@ -194,6 +194,19 @@ namespace FM27CAPA
         {
             row.Playing.text = PlayingCell(p, out bool dim);
             row.Playing.style.color = new StyleColor(dim ? Dim : Txt);
+            PaintLoanStamp(row, p);
+        }
+
+        /// The L stamp after a loanee's playing time, as NAME's N (the user, 11 Dec), set on and off: memory's loan unless
+        /// FM's live club says he's back (CLUB drops its "(loan from …)" then too), or FM's live "Out On Loan" - memory's
+        /// clubs are read with the list (a new in-game month), so a loan the manager made since shows only in FM's answer.
+        /// Fields and a style only: also inside FM's callbacks.
+        static void PaintLoanStamp(RowUi row, PlayerInfo p)
+        {
+            if (row.Ln is null) return;
+            bool fmLoan = _ptOf.TryGetValue(p.Index, out var fm) && string.Equals(fm, LoanWords, StringComparison.OrdinalIgnoreCase);
+            bool on = p.EndYear != 0 && ((row.LnMem && !row.LnGone) || fmLoan);
+            row.Ln.style.display = new StyleEnum<DisplayStyle>(on ? DisplayStyle.Flex : DisplayStyle.None);
         }
 
         /// From FetchExtras (a row on screen): FM's playing time for the player. Free agents aren't asked.
@@ -217,7 +230,8 @@ namespace FM27CAPA
                 if (gen != _fetchGen) return;
                 if (!ok) { NoPlaying(row, p); return; }
                 _ptOf[p.Index] = text;
-                if (!PlayingHidden(text) && _ptPending.Count < 4000) _ptPending.Add((p.Index, text, sort));
+                if (PlayingHidden(text)) _ptSortOf.Remove(p.Index);   // shows memory's words now: sorts by his code
+                else if (_ptPending.Count < 4000) _ptPending.Add((p.Index, text, sort));
                 if (IsOpen) PaintPlayingCell(row, p);
             }, () =>
             {
@@ -437,7 +451,9 @@ namespace FM27CAPA
             {
                 int c = p.PlayTime;
                 if (c == 0 || !need[c] || p.EndYear == 0 || _ptAskedIdx.Contains(p.Index)) continue;
-                if (PlayingOnLoan(p)) continue;   // the manager's own loanees answer "Out On Loan", not the code's words
+                // the manager's own loanees answer "Out On Loan", not the code's words (other clubs' loanees answer them;
+                // with no club known - a national team's manager - no loanee is asked)
+                if (PlayingOnLoan(p) && (_myClub < 0 || MemReader.ClubRoot(p.ContractClub) == MemReader.ClubRoot(_myClub))) continue;
                 var b = best[c];
                 if (b == null || KnownBetter(p, b)) best[c] = p;
             }
