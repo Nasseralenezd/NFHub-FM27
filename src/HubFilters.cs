@@ -902,6 +902,8 @@ namespace FM27CAPA
         static VisualElement BuildPositionsColumn()
         {
             var col = FilterColumn("POSITIONS", 450f);   // 0.10.23: wide enough for the role lines (user's pick, 11 Dec)
+            col.style.flexShrink = new StyleFloat(1f);    // a narrower screen: back to the old 330 before ATTRIBUTES runs off it
+            col.style.minWidth = new StyleLength(330f);
             _playerOnly.Add(col);
             // 0.10.23: scrolls when the screen is too short for the pitch and the role list (as BASICS)
             var posScroll = new ScrollView(ScrollViewMode.Vertical);

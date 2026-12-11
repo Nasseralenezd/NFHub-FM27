@@ -604,8 +604,10 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     - **Role search** (0.10.23, `src/HubRoleSearch.cs`): FILTERS has a ROLE part under POSITIONS. It lists FM's
       tactic roles by pitch line, in possession (49 buttons) or out of possession (39), and FIND knows them by name,
       line, position and older names ("inverted", "bpd", "f9"). Only the lines of the picked pitch positions show
-      (any number of them; none picked: a hint), plus the picked role's line so it can be unpicked; FIND typed shows
-      every line it matches. POSITIONS is 450 px wide for the lines (user's pick, 11 Dec). Picking a role keeps the players FM would rate in it
+      (any number of them; none picked: a hint), plus the picked role's line when no picked line holds it, so it can be
+      unpicked (9 in-possession roles sit on two lines, e.g. Wing-Back: the other line never pops in); FIND typed shows
+      every line it matches. POSITIONS is 450 px wide for the lines (user's pick, 11 Dec), down to 330 on a narrow
+      screen. Picking a role keeps the players FM would rate in it
       (position rating 12+ after FM's adjustments, at any position the role is played at; with pitch picks that carry
       the role, only those) and sorts them best first. The list gets a ROLE column with three parts:
       - **Role ability**: the role score without form ÷ 220, on the CA scale (`RoleModel.ScoreBest`, `Ability`).

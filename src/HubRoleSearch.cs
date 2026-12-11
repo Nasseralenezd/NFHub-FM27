@@ -555,9 +555,12 @@ namespace FM27CAPA
             int picked = 0;
             for (int i = 0; i < 15; i++) if (F.Pos[i]) picked |= 1 << i;
             bool any = false;
+            // the picked role's own line(s) only when no picked position's line shows it already: 9 in-possession roles
+            // are on two lines (Wing-Back: WING-BACK and FULL-BACK), and the other line popping in above would move the chip
+            bool roleSeen = F.RolePhase >= 0 && _roleLineBoxes.Any(l => l.phase == F.RolePhase && (l.mask & picked) != 0 && Array.IndexOf(l.bits, F.RoleBit) >= 0);
             foreach (var (box, ph, mask, bits) in _roleLineBoxes)
             {
-                bool on = q.Length > 0 || (mask & picked) != 0 || (F.RolePhase == ph && Array.IndexOf(bits, F.RoleBit) >= 0);
+                bool on = q.Length > 0 || (mask & picked) != 0 || (!roleSeen && F.RolePhase == ph && Array.IndexOf(bits, F.RoleBit) >= 0);
                 box.style.display = new StyleEnum<DisplayStyle>(on ? DisplayStyle.Flex : DisplayStyle.None);
                 if (on && ph == _rolePhaseShown) any = true;
             }
