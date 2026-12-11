@@ -26,6 +26,9 @@ namespace FM27CAPA
         static int _rolePhaseShown;                              // the picker shows in (0) or out of (1) possession roles
         static readonly VisualElement[] _rolePhaseBlocks = new VisualElement[2];
         static readonly List<string>[] _rolePhaseKeys = { new(), new() };   // FIND keys of each block's roles
+        // 0.10.23: the picker's pitch lines (title, roles): shown for the picked positions only (and the picked role's line)
+        static readonly List<(VisualElement box, int phase, int mask, int[] bits)> _roleLineBoxes = new();
+        static Label _roleLinesHint;
         static Label _roleNote, _roleOffNote;
         static VisualElement _roleMinBox;
         static int _roleQueryLogs, _lastLoggedRoleKey;
@@ -429,10 +432,11 @@ namespace FM27CAPA
 
         static void BuildRoleSearch(VisualElement c)
         {
+            _roleLineBoxes.Clear();
             var head = Th.Text("ROLE", 14f, Gold, true);
             Ui.Margin(head, 0f, 14f, 0f, 2f);
             c.Add(Searchable(head, "role tactic"));
-            var note = Th.Text("pick a role: the list keeps the players FM rates in it, best first. ROLE in the list = how good he is in it, on the CA scale", 11f, Dim);
+            var note = Th.Text("pick positions above, then a role: the list keeps the players FM rates in it, best first. ROLE in the list = how good he is in it, on the CA scale", 11f, Dim);
             note.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
             c.Add(Searchable(note, "role tactic"));
             _roleOffNote = Th.Text("Role search is off on this FM version: NFHub's role tables don't match it", 11f, Th.Hex("#F0A04B"));
@@ -524,25 +528,53 @@ namespace FM27CAPA
                         chips++;
                     }
                     _roleHeads.Add((gh, groupKeys));   // the line's title follows its roles: shown while any matches FIND
-                    block.Add(gh);
-                    block.Add(wrap);
+                    var line = new VisualElement();   // title + roles: shown while one of its positions is picked
+                    Ui.Column(line);
+                    line.Add(gh);
+                    line.Add(wrap);
+                    block.Add(line);
+                    _roleLineBoxes.Add((line, ph, lineMask, roles.Select(r => r.Bit).ToArray()));
                 }
                 roleList.Add(block);
             }
+            _roleLinesHint = Th.Text("pick one or more positions above: their roles show here", 11f, Dim);
+            _roleLinesHint.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
+            Ui.Margin(_roleLinesHint, 0f, 6f, 0f, 0f);
+            roleList.Add(_roleLinesHint);
+            _refreshers.Add(ShowRolePhases);   // a position picked or unpicked: its roles come and go
             Log.W($"NFHub role search: picker built, {_rolePhaseKeys[0].Count} in possession + {_rolePhaseKeys[1].Count} out of possession role buttons ({chips})");
             ShowRolePhases();
         }
 
-        /// FIND empty: the phase picked in the picker; FIND typed: each phase with a matching role.
+        /// FIND empty: the phase picked in the picker, with the roles of the picked positions only (and the line of the
+        /// picked role, so it can be unpicked); FIND typed: each phase with a matching role, every line (FIND narrows them).
         static void ShowRolePhases()
         {
             if (_rolePhaseBlocks[0] is null) return;
             string q = Fold((_filterSearch?.value ?? "").Trim());
+            int picked = 0;
+            for (int i = 0; i < 15; i++) if (F.Pos[i]) picked |= 1 << i;
+            bool any = false;
+            foreach (var (box, ph, mask, bits) in _roleLineBoxes)
+            {
+                bool on = q.Length > 0 || (mask & picked) != 0 || (F.RolePhase == ph && Array.IndexOf(bits, F.RoleBit) >= 0);
+                box.style.display = new StyleEnum<DisplayStyle>(on ? DisplayStyle.Flex : DisplayStyle.None);
+                if (on && ph == _rolePhaseShown) any = true;
+            }
             for (int ph = 0; ph < 2; ph++)
             {
                 bool on = q.Length == 0 ? ph == _rolePhaseShown : _rolePhaseKeys[ph].Any(k => k.Contains(q));
                 _rolePhaseBlocks[ph].style.display = new StyleEnum<DisplayStyle>(on ? DisplayStyle.Flex : DisplayStyle.None);
             }
+            if (_roleLinesHint is null) return;
+            bool hint = q.Length == 0 && !any;
+            if (hint)
+            {
+                var names = Enumerable.Range(0, 15).Where(i => F.Pos[i]).Select(i => MemReader.PosNames[i]);
+                _roleLinesHint.text = picked == 0 ? "pick one or more positions above: their roles show here"
+                    : $"no {(_rolePhaseShown == 0 ? "in" : "out of")} possession roles for {string.Join(" ", names)}";
+            }
+            _roleLinesHint.style.display = new StyleEnum<DisplayStyle>(hint ? DisplayStyle.Flex : DisplayStyle.None);
         }
     }
 }
