@@ -19,8 +19,10 @@ namespace FM27CAPA
     /// column ("Pos" there is Possession, not Position: such a column is never taken as the Position column). A row
     /// whose person is in NFHub's staff index (by the reference's index; never the player lookup, whose misses made
     /// NFHub re-read the whole player list) gets the true 1-20 number over each word, in NFHub's colours
-    /// (Th.FmStaffAttr), and the true staff CA / PA in a box at the right of the first attribute cell. Only where the
-    /// row's name is the person's and most of FM's words fit the values (Staff.WordFits); else FM's words stay.
+    /// (Th.FmStaffAttr). Only where the row's name is the person's and most of FM's words fit the values
+    /// (Staff.WordFits); else FM's words stay. No CA / PA box on staff rows (12 Dec 2026, the user on the Coaching Team
+    /// and a job advert's applicants: "can we remove this from here ... not looking good over here"); a box a recycled
+    /// row still has from a player is hidden.
     static class TableColumns
     {
         class TableInfo
@@ -56,7 +58,6 @@ namespace FM27CAPA
         static readonly HashSet<string> _staffLogged = new();
         static int _staffColLogs, _staffWarnLogs, _staffRowLogs;   // separate budgets: one busy table can't silence another
         static readonly IntPtr StaffMark = new IntPtr(-1);   // _rowCells: the row is painted as a staff row
-        const float StaffBoxRight = 22f;   // the staff CA / PA box: room before the next attribute column's number
         static float _next, _nextPrune;
         static int _tick;
 
@@ -264,7 +265,7 @@ namespace FM27CAPA
                 {
                     _staffColLogs++;
                     Log.W($"staff table: {ti.AttrCols.Count} attribute columns ({sig}); Name column {(ti.NameCol is null ? "not found" : "found")}" +
-                          "; staff rows get numbers for FM's words and CA / PA at the right of the first attribute cell");
+                          "; staff rows get numbers for FM's words");
                 }
             }
             bool tags = UseColumns && ti.Columns;
@@ -366,7 +367,7 @@ namespace FM27CAPA
             var staff = pv is null ? null : StaffOf(r);
             if (staff != null || (posCell is null && ti.AttrCols.Count > 0))
             {
-                ProcessStaffRow(row, ti, staff, posCell);
+                ProcessStaffRow(row, ti, staff);
                 return;
             }
             if (_staffRows.Remove(row.Pointer)) RestoreStaffCells(row);   // the row was a staff row (another view)
@@ -651,15 +652,15 @@ namespace FM27CAPA
             return MemReader.StaffByIndex(e.idx);
         }
 
-        /// A staff row: the true 1-20 number over each of FM's attribute words, and the true staff CA / PA at the right
-        /// of the first attribute cell (posCell: a staff member in a player table - there, in the Position cell). Only for
-        /// the person the row's name says and when most of FM's words fit the values; else FM's words, no box.
-        static void ProcessStaffRow(VisualElement row, TableInfo ti, StaffInfo s, VisualElement posCell)
+        /// A staff row: the true 1-20 number over each of FM's attribute words. Only for the person the row's name says
+        /// and when most of FM's words fit the values; else FM's words. No CA / PA box (12 Dec 2026, the user: "not looking
+        /// good over here"), also not for a staff member in a player table.
+        static void ProcessStaffRow(VisualElement row, TableInfo ti, StaffInfo s)
         {
             var rp = row.Pointer;
             var cells = new List<(VisualElement cell, StaffAttr a)>();
-            VisualElement nameCell = null, firstAttr = null;
-            float firstX = float.MaxValue, nx = ti.NameX + 4f;
+            VisualElement nameCell = null;
+            float nx = ti.NameX + 4f;
             int cc = row.hierarchy.childCount;
             for (int i = 0; i < cc; i++)
             {
@@ -670,12 +671,11 @@ namespace FM27CAPA
                 if (nameCell is null && nx >= l && nx < rr) nameCell = c;
                 StaffAttr a = null;
                 for (int k = 0; k < ti.AttrX.Length; k++) { float ax = ti.AttrX[k] + 4f; if (ax >= l && ax < rr) { a = ti.AttrCols[k].a; break; } }
-                if (a != null && l < firstX) { firstX = l; firstAttr = c; }
                 cells.Add((c, a));
             }
-            var boxCell = firstAttr ?? posCell;
-            // our labels left in other cells (another view, other columns): hidden, FM's content back
-            var now = (pos: boxCell?.Pointer ?? IntPtr.Zero, ab: StaffMark, po: StaffMark);
+            // our labels and boxes left in the row (another view, or the row showed a player before): hidden, FM's
+            // content back. No cell keeps a box.
+            var now = (pos: IntPtr.Zero, ab: StaffMark, po: StaffMark);
             if (!_rowCells.TryGetValue(rp, out var was) || was != now)
             {
                 CleanRow(row, now.pos, IntPtr.Zero, IntPtr.Zero);
@@ -722,7 +722,6 @@ namespace FM27CAPA
             }
             bool nums = trust && Plugin.StaffAttributeNumbers.Value;
             foreach (var (cell, a, badge, word, v) in vals) PaintStaffCell(cell, badge, nums && a != null && Staff.IsWord(word) && v >= 1 && v <= 20 ? v : 0);
-            if (!(boxCell is null)) PaintStaffBox(boxCell, trust ? s : null);
             // the name -> person map for FM's hover card: a name seen on two people (or on a row not trusted, -1) in
             // the last 10 s is no one's for 10 s
             if (shown.Length > 0)
@@ -780,33 +779,6 @@ namespace FM27CAPA
             }
             catch { }
             if (badge.resolvedStyle.visibility != Visibility.Hidden) badge.style.visibility = new StyleEnum<Visibility>(Visibility.Hidden);
-        }
-
-        /// The true staff CA / PA in a box at the right of the cell; null: no box.
-        static void PaintStaffBox(VisualElement cell, StaffInfo s)
-        {
-            var box = Child(cell, BoxName);
-            if (s == null) { Hide(box); return; }
-            if (box is null)
-            {
-                box = BuildBox(cell);
-                // the next column's number starts at its cell's left edge: 6 px (as in a Position cell) read as part of it
-                // (in game 12 Dec: "CA 160 / PA 165" right against Def's 6)
-                box.style.right = new StyleLength(StaffBoxRight);
-                StatBoxes++;
-            }
-            box.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
-            var bp = box.Pointer;
-            string id = "staff/" + s.Index;
-            int ver = MemReader.IndexVersion;
-            if (_boxState.TryGetValue(bp, out var st) && st.id == id && st.ver == ver) return;
-            if (box.hierarchy.childCount < 2) return;
-            var ca = box.hierarchy.ElementAt(0)?.TryCast<Label>();
-            var pa = box.hierarchy.ElementAt(1)?.TryCast<Label>();
-            if (ca is null || pa is null) return;
-            Set(ca, "CA", s.Rec.CA);
-            Set(pa, "PA", s.Rec.PA);
-            _boxState[bp] = (id, ver);
         }
 
         /// FM's words back in every cell of a row that was a staff row (the view dropped its attribute columns).

@@ -28,7 +28,7 @@ namespace FM27CAPA
             ShowProfileBadge = Config.Bind("General", "ShowProfileBadge", true,
                 "Show Current/Potential Ability tiles in the player profile header, and the true staff CA/PA tiles in the staff profile header.");
             ShowInTables = Config.Bind("General", "ShowInTables", true,
-                "Show CA/PA next to the Position column in player tables (scouting, shortlists, squad...), and the true staff CA/PA in FM's staff tables (Club > Staff: at the right of the first attribute column).");
+                "Show CA/PA next to the Position column in player tables (scouting, shortlists, squad...), and NFHub's numbers for FM's words in FM's staff tables (Club > Staff, job applicants...).");
             UseAbilityColumns = Config.Bind("General", "UseAbilityColumns", true,
                 "In tables with FM's Ability and Potential columns (e.g. the Player Database), show the true CA and PA there " +
                 "(a table with only an Ability column, e.g. the National Shortlist, shows CA / PA together in it) " +
