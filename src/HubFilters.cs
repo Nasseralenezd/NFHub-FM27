@@ -576,7 +576,9 @@ namespace FM27CAPA
             return row;
         }
 
-        static VisualElement LabeledChoices(string label, string[] options, Func<int> get, Action<int> set, float chipWidth = -1f)
+        /// fill (0.10.23): the buttons share the row evenly (chipWidth is the least each gets) and wrap only when even that
+        /// doesn't fit - for a short row that has to stay on one line in a narrow column ("Stars at least").
+        static VisualElement LabeledChoices(string label, string[] options, Func<int> get, Action<int> set, float chipWidth = -1f, bool fill = false)
         {
             var box = new VisualElement();
             Ui.Column(box);
@@ -590,8 +592,16 @@ namespace FM27CAPA
             {
                 int oi = i;
                 Button chip = null;
-                chip = Btn(options[i], () => { set(oi); FiltersChanged(label); }, chipWidth, 12f);
-                Ui.Margin(chip, 0f, 0f, 4f, 4f);
+                chip = Btn(options[i], () => { set(oi); FiltersChanged(label); }, fill ? -1f : chipWidth, 12f);
+                Ui.Margin(chip, 0f, 0f, i == options.Length - 1 && fill ? 0f : 4f, 4f);
+                if (fill)
+                {
+                    chip.style.flexGrow = new StyleFloat(1f);
+                    chip.style.flexShrink = new StyleFloat(0f);
+                    chip.style.flexBasis = new StyleLength(chipWidth);
+                    chip.style.paddingLeft = new StyleLength(2f);
+                    chip.style.paddingRight = new StyleLength(2f);
+                }
                 _refreshers.Add(() => PaintChip(chip, get() == oi));
                 row.Add(chip);
             }
@@ -1072,7 +1082,7 @@ namespace FM27CAPA
             });
             scroll.contentContainer.Add(_trainTrains);
             scroll.contentContainer.Add(Searchable(LabeledChoices("Stars at least (with a training picked)", new[] { "Any", "3", "3.5", "4", "4.5", "5" },
-                () => F.TrainMinHalves <= 0 ? 0 : Math.Max(1, Math.Min(5, F.TrainMinHalves - 5)), v => F.TrainMinHalves = v == 0 ? 0 : v + 5, 44f),
+                () => F.TrainMinHalves <= 0 ? 0 : Math.Max(1, Math.Min(5, F.TrainMinHalves - 5)), v => F.TrainMinHalves = v == 0 ? 0 : v + 5, 30f, true),
                 "training stars at least minimum coach"));
             return c;
         }
