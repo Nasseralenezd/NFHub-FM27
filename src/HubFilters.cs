@@ -372,7 +372,7 @@ namespace FM27CAPA
                 if (f.Role != Staff.Role.Any)
                     l.Add(((f.JobMatch ? "Job: " : "Rated as: ") + Staff.RoleName(f.Role), () => { F.Role = Staff.Role.Any; FixStaffSort(); }));
                 if (f.Train != Staff.Train.None)   // 0.10.23: TRAINING ROLES
-                    l.Add(("Training: " + Staff.TrainName(f.Train) + (f.TrainMinHalves > 0 ? $", {f.TrainMinHalves / 2.0:0.#}+ stars" : ""),
+                    l.Add(("Training: " + Staff.TrainName(f.Train) + (f.TrainMinHalves > 0 ? ", " + (f.TrainMinHalves / 2.0).ToString("0.#", System.Globalization.CultureInfo.InvariantCulture) + "+ stars" : ""),
                         () => { F.Train = Staff.Train.None; F.TrainMinHalves = 0; FixStaffSort(); }));
             }
             if (f.Nations.Count > 0 && f.Nations.Count <= 3)
@@ -1018,8 +1018,8 @@ namespace FM27CAPA
         static VisualElement BuildTrainColumn()
         {
             var c = FilterColumn("TRAINING ROLES", 280f);
-            c.style.flexShrink = new StyleFloat(1f);   // gives way before ATTRIBUTES runs off a narrow screen
-            c.style.minWidth = new StyleLength(220f);
+            c.style.flexShrink = new StyleFloat(1f);   // gives way before ATTRIBUTES runs off a narrow screen: down to one
+            c.style.minWidth = new StyleLength(140f);   // button a line (116 + margin), so staff fits where it fit before
             _staffOnly.Add(c);
             var note = Th.Text("pick a training: coaches best first, with FM's stars for it as NFHub works them out (a coach given only that training; FM gives fewer to a coach with more) and the 1-20 number behind them", 11f, Dim);
             note.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
@@ -1045,7 +1045,7 @@ namespace FM27CAPA
                     {
                         F.Train = F.Train == t ? Staff.Train.None : t;
                         if (F.Train != Staff.Train.None) SetSort(SortKey.Training, true);
-                        else FixStaffSort();
+                        else { F.TrainMinHalves = 0; FixStaffSort(); }   // as the chip-row x: unpick leaves no star floor behind
                         _logQuery = "training " + (F.Train == Staff.Train.None ? "off" : Staff.TrainName(F.Train));
                         FiltersChanged("training");
                     }, 116f, 12f);

@@ -830,7 +830,9 @@ database (about 50,000 in the Nov 2026 test save). Each mode keeps its own filte
   `Th.ShowStars`: NFHub draws its own star pictures, white 32px textures tinted FM's gold, because FM's
   `fm-star-rating-star` classes belong to FM's star control and aren't sure to reach NFHub) and the header reads
   "TRAINING: <category>". A job pick stays a filter; the last of the two picked decides the sort (`FixStaffSort` when
-  one goes). "Stars at least" (`Filters.TrainMinHalves`) keeps 3-5 star coaches. The staff page has a TRAINING box
+  one goes): with the job last the header reads "ROLE RATING · <short> STARS" and the job's number comes first. Unpicking a
+  training clears its star floor too (both ways: its button and the chip's x). The column shrinks to one button a line
+  (min 140 px) so the staff filter screen fits where it fitted before. "Stars at least" (`Filters.TrainMinHalves`) keeps 3-5 star coaches. The staff page has a TRAINING box
   (all nine, best first).
   - The formula: FMRTE 27.0.1's, as the FM27 live editor copies it (github.com/Jackhamerp24/Football-Manager-27-Editor,
     TrainingRatings.cs): main coaching area x6 + second x3 (Possession x3 with Tactical / Technical x6), one-area

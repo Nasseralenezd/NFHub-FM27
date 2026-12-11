@@ -104,7 +104,7 @@ namespace FM27CAPA
             if (_logQuery != null)
             {
                 string train = F.Train == Staff.Train.None ? "" : $", training {F.Train}" + (F.TrainMinHalves > 0 ? $" {F.TrainMinHalves / 2.0:0.#}+ stars" : "")
-                    + (res.Count > 0 ? $", top {res[0].Name} {Staff.TrainScore(res[0].Rec, F.Train):0.0} = {Staff.TrainStars(res[0].Rec, F.Train):0.#} stars" : "");
+                    + (res.Count > 0 && _sort == SortKey.Training ? $", top {res[0].Name} {Staff.TrainScore(res[0].Rec, F.Train):0.0} = {Staff.TrainStars(res[0].Rec, F.Train):0.#} stars" : "");
                 Log.W($"NFHub staff {_logQuery}: {res.Count} matches (role {F.Role}{train}, sort {_sort}, age {F.AgeMin}-{F.AgeMax}, CA {F.CaMin}-{F.CaMax}, PA {F.PaMin}-{F.PaMax}; {DescribeFilters()})");
                 _logQuery = null;
             }
@@ -144,13 +144,14 @@ namespace FM27CAPA
         }
 
         /// The last column: the chosen role's rating, or the two roles this person rates best in. With a training
-        /// category (0.10.23) the stars come first (Th.ShowStars) and the text is the category's 1-20 score, then the job's.
+        /// category (0.10.23) the stars come first (Th.ShowStars), then the sort's number: the category's 1-20 score, or the job's
+        /// rating when the job was picked last (the header says which).
         static string RoleText(StaffRecord r)
         {
-            string job = F.Role != Staff.Role.Any ? $"{Staff.RoleName(F.Role)} {Staff.Rating(r, F.Role):0.0}" : null;
+            string job = F.Role != Staff.Role.Any ? Staff.RoleName(F.Role) + " " + Staff.Rating(r, F.Role).ToString("0.0", CultureInfo.InvariantCulture) : null;
             if (F.Train == Staff.Train.None) return job ?? Staff.BestAt(r);
             string t = Staff.TrainScore(r, F.Train).ToString("0.0", CultureInfo.InvariantCulture);
-            return job == null ? t : t + "   ·   " + job;
+            return job == null ? t : _sort == SortKey.Role ? job + "   ·   " + t : t + "   ·   " + job;   // the sort's number first
         }
 
         // ------------------------------------------------------------ results page
@@ -590,7 +591,7 @@ namespace FM27CAPA
             var best = Staff.RoleDefs.Where(d => d.InBestAt).Select(d => (label: d.Label, score: Staff.Rating(r, d.Role), raw: Staff.Score(r, d.Role))).OrderByDescending(x => x.score).ThenByDescending(x => x.raw).First();
             // 0.10.15: the job in plain text, only the number in the attribute colour (as FM writes its attributes)
             _sBest.text = best.label;
-            _sBestNum.text = best.score.ToString("0.0");
+            _sBestNum.text = best.score.ToString("0.0", CultureInfo.InvariantCulture);
             _sBestNum.style.color = new StyleColor(Th.Attr(Staff.Round(best.score)));
             // role ratings: a box right of the attributes, rows like the attribute rows (name, number in its colour),
             // best first down the left column, then the right one
@@ -613,7 +614,7 @@ namespace FM27CAPA
                 row.style.height = new StyleLength(21f);
                 var name = Th.Text(label, 13f, Txt);
                 name.style.width = new StyleLength(196f);
-                var val = Th.Text(score.ToString("0.0"), 14f, Th.Attr(Staff.Round(score)), true);
+                var val = Th.Text(score.ToString("0.0", CultureInfo.InvariantCulture), 14f, Th.Attr(Staff.Round(score)), true);
                 val.style.width = new StyleLength(40f);
                 val.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleRight);
                 row.Add(name); row.Add(val);

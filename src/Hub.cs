@@ -2129,7 +2129,10 @@ namespace FM27CAPA
         {
             string t = Cols.First(c => c.sort == key).title;
             if (!_staffMode) return t;
-            if (key == SortKey.Value && F.Train != Staff.Train.None) return "TRAINING: " + Staff.TrainName(F.Train).ToUpperInvariant();   // 0.10.23
+            if (key == SortKey.Value && F.Train != Staff.Train.None)   // 0.10.23: the title names the sort (the last of job / training picked)
+                return _sort == SortKey.Role && F.Role != Staff.Role.Any
+                    ? "ROLE RATING  ·  " + Staff.TrainDefOf(F.Train).Short.ToUpperInvariant() + " STARS"
+                    : "TRAINING: " + Staff.TrainName(F.Train).ToUpperInvariant();
             return key == SortKey.Pos ? "JOB" : key == SortKey.Value ? (F.Role != Staff.Role.Any ? "ROLE RATING" : "BEST AT") : t;
         }
 
