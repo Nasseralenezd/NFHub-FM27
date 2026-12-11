@@ -18,7 +18,8 @@ namespace FM27CAPA
     /// (with form, FM's date, the club's reference) for the rows on screen only. Shown as an estimate from the start (the
     /// user's choice, 11 Dec 2026), not only once the page's check against FM's own numbers accepted them; hidden when
     /// that check finds them more than 1 off too often, for the manager's own club players (FM rates them itself, the
-    /// young ones on its youth scale) and for a national team until the page has learned its reference.
+    /// young ones on its youth scale) and for a national team until FM's numbers on the player pages pin its reference
+    /// down (the best fit, not only an accepted one: Norway's fit 0.2% wide, 30 of 30 within 1, never 95% exact).
     static partial class Hub
     {
         static readonly RoleModel.Player _rp = new();            // one reused player for the query (no garbage per player)
@@ -146,7 +147,7 @@ namespace FM27CAPA
             {
                 bool note = !_staffMode && F.RolePhase >= 0;
                 _roleNote.style.display = new StyleEnum<DisplayStyle>(note ? DisplayStyle.Flex : DisplayStyle.None);
-                if (note) _roleNote.text = Th.G(RoleNoteText());
+                if (note) { _roleNote.text = Th.G(RoleNoteText()); _roleNoteWhy = _ltWhy; }
             }
             return on;
         }
@@ -158,7 +159,7 @@ namespace FM27CAPA
             string head = $"{RoleLabel(ip, F.RoleBit)} ({(ip ? "in" : "out of")} possession): his ability in the role on the CA scale, at the position he is best at in it";
             if (!RoleSearchOn(F)) return head;   // the list isn't read yet
             if (_ltWhy != null) return head + "  ·  " + _ltWhy;
-            return head + "  ·  ≈ = NFHub's estimate of FM's 1-20 role number against your club (FM's can be 1 off)"
+            return head + $"  ·  ≈ = NFHub's estimate of FM's 1-20 role number against your {(_lt != null && _lt.Save.NoClub ? "national team" : "club")} (FM's can be 1 off)"
                    + (_lt != null && _lt.ClubId >= 0 ? "  ·  none for your own players: FM rates them itself" : "");
         }
 
@@ -217,9 +218,12 @@ namespace FM27CAPA
         // ------------------------------------------------------------ the list's ≈ numbers
 
         static MemReader.RoleTeam _lt;                // the manager's team while numbers can show (null: none, _ltWhy says why)
-        static string _ltWhy = "", _ltWhyLogged;
+        static MemReader.RoleTeam _ltTeam;            // the team as last read (null: not readable, _ltTeamWhy says why)
+        static string _ltTeamWhy, _ltWhy = "", _ltWhyLogged, _roleNoteWhy;
         static bool _ltReady;
-        static (int team, DateTime? day, bool fromFm, int key, PlayerInfo[] all, int ownRef, int ownTeam, bool ownFailed, int ownNear, int ownN, bool noJob) _ltStamp;
+        static int _ltRef;                            // a national team: the reference its numbers are worked out at
+        static (int team, DateTime? day, bool fromFm, int key, PlayerInfo[] all) _ltStamp;   // what the team's read depends on
+        static (bool shown, int reference) _ltShown;  // what the numbers depend on besides it
         static int _ltGen, _ltPaintedGen = -1, _ltLogs, _ltPaintLogs, _ltCheckOk, _ltCheckBad;
         static readonly Dictionary<int, int> _ltNums = new();   // PlayerInfo.Index -> number (0: none), for this stamp
         static int _pgNums, _pgHome, _pgForms, _pgNoForm;
@@ -230,46 +234,82 @@ namespace FM27CAPA
         /// opens; only another save or no job clears it). The list asks FM nothing of its own.
         static int ListTeamId() => _teamStep == 3 ? Game.TeamIdOf(_teamTv) : _myTeamId;
 
-        /// What the numbers depend on: re-read when any of it changes (cheap when nothing did).
+        /// The team is read again when what its Save depends on changes; whether numbers show, and the note's reason,
+        /// are worked out on every call (cheap): the page's check moves with every player opened. The numbers are worked
+        /// out again when the team was read again or what they show changed.
         static void PrepareListNumbers()
         {
             int team = ListTeamId();
-            int n = _ownSamples.Count;
             // _queriedAll, not MemReader.All: the rows shown are that list's (a new one may be in before its query ran)
-            var stamp = (team, GameDate.Today, GameDate.FromFm, RoleKeyOf(F, RoleMaskOf(F)), _queriedAll, _ownRef, _ownTeam, _ownFailed, _ownNear, n, _noJob);
-            if (_ltReady && stamp.Equals(_ltStamp)) return;
-            _ltReady = true;
-            _ltStamp = stamp;
-            _ltGen++;
-            _ltNums.Clear();
-            _lt = null;
-            string why = null;
-            if (team < 0) why = _noJob ? "no ≈ numbers: you don't manage a team" : "≈ numbers wait until NFHub knows your team";
-            else
+            var stamp = (team, GameDate.Today, GameDate.FromFm, RoleKeyOf(F, RoleMaskOf(F)), _queriedAll);
+            bool reread = !_ltReady || !stamp.Equals(_ltStamp);
+            if (reread)
             {
-                var t = MemReader.ReadRoleTeam(team, out string w);
-                if (t == null)
-                    why = w != null && w.StartsWith("waiting for FM's top-bar date", StringComparison.Ordinal) ? "≈ numbers wait for FM's in-game date" : "no ≈ numbers: " + w;
-                else if (t.Save.NoClub && !(_ownNoClub && _ownTeam == team && _ownRef > 0))
-                    why = "≈ numbers show once NFHub has learned what FM measures your national team against: open a few players FM rates";
-                else if (!t.Save.NoClub && _ownTeam == team && !_ownNoClub && _ownFailed && n >= OwnRows && _ownNear < 0.9 * n)
-                    why = $"≈ numbers hidden: NFHub's were more than 1 off FM's too often on this FM version ({_ownNear} of {n} within 1)";
-                else _lt = t;
-                if (_lt != null && _ltLogs < 20 && _ltWhyLogged != "on " + t.Save.Text)
+                _ltReady = true;
+                _ltStamp = stamp;
+                _ltTeamWhy = null;
+                _ltTeam = team >= 0 ? MemReader.ReadRoleTeam(team, out _ltTeamWhy) : null;
+            }
+            var t = _ltTeam;
+            string why = ListNumbersWhy(team, t, out int reference);
+            var shown = (why == null, reference);
+            if (reread || !shown.Equals(_ltShown))
+            {
+                _ltShown = shown;
+                _ltGen++;
+                _ltNums.Clear();
+                _lt = why == null ? t : null;
+                _ltRef = reference;
+                string key = _lt == null ? null : "on " + t.Save.Text + (t.Save.NoClub ? " at " + reference : "");
+                if (key != null && _ltLogs < 20 && _ltWhyLogged != key)
                 {
                     _ltLogs++;
-                    _ltWhyLogged = "on " + t.Save.Text;
-                    Log.W($"NFHub role list numbers: shown (≈) - team {team}, {t.Save.Text}{(t.Save.NoClub ? $", learned reference {_ownRef}" : $", reference {(t.Save.Reference > 0 ? t.Save.Reference.ToString() : "out of range")}")}; " +
+                    _ltWhyLogged = key;
+                    int n = _ownSamples.Count;
+                    Log.W($"NFHub role list numbers: shown (≈) - team {team}, {t.Save.Text}{(t.Save.NoClub ? $", reference {reference} as FM's numbers fit it ({_ownLo}-{_ownHi})" : $", reference {(t.Save.Reference > 0 ? t.Save.Reference.ToString() : "out of range")}")}; " +
                           $"the page's check: {(_ownTeam == team ? $"{_ownExact} of {n} exact, {_ownNear} within 1, {(_ownOk ? "accepted" : _ownFailed ? "not accepted" : "checking")}" : "not started for this team")}");
                 }
             }
             _ltWhy = why;
-            if (why != null && _ltWhyLogged != why && _ltLogs < 20)
+            // logged once per reason (the counts in it left out: they move with every player opened)
+            string whyKey = why == null ? null : new string(why.Where(c => !char.IsDigit(c)).ToArray());
+            if (whyKey != null && _ltWhyLogged != whyKey && _ltLogs < 20)
             {
                 _ltLogs++;
-                _ltWhyLogged = why;
+                _ltWhyLogged = whyKey;
                 Log.W($"NFHub role list numbers: hidden - {why} (team {team})");
             }
+        }
+
+        /// Why the list shows no ≈ numbers now (null: they show). reference: a national team's, to work them out at.
+        static string ListNumbersWhy(int team, MemReader.RoleTeam t, out int reference)
+        {
+            reference = 0;
+            if (team < 0) return _noJob ? "no ≈ numbers: you don't manage a team" : "≈ numbers wait until NFHub knows your team";
+            if (t == null)
+                return _ltTeamWhy != null && _ltTeamWhy.StartsWith("waiting for FM's top-bar date", StringComparison.Ordinal)
+                    ? "≈ numbers wait for FM's in-game date" : "no ≈ numbers: " + _ltTeamWhy;
+            int n = _ownSamples.Count;
+            bool checking = _ownTeam == team;   // the page's check is about this team
+            if (t.Save.NoClub)
+            {
+                // no club value to measure against: only FM's own numbers tell what FM measures the team against. Shown as
+                // soon as they pin it down (the page's best fit, a run at most 5% wide), not only once the page's check
+                // accepted it (95% exact: Norway stays near 80% exact with every number within 1 on FM's 9 Dec build)
+                if (!checking || !_ownNoClub || n == 0 || _ownFitRef <= 0)
+                    return "≈ numbers show once NFHub has learned what FM measures your national team against: open a few players FM rates";
+                if (!_ownPinned)
+                    return n >= OwnRows && _ownPlayers >= OwnPlayers
+                        ? $"≈ numbers show once FM's numbers pin down what it measures your national team against (so far anything from {_ownLo:N0} to {_ownHi:N0} fits): open players of different strength FM rates"
+                        : $"≈ numbers show once NFHub has learned what FM measures your national team against: open a few more players FM rates ({n} of FM's numbers so far)";
+                if (n >= OwnRows && _ownNear < 0.9 * n)
+                    return $"≈ numbers hidden: NFHub's were more than 1 off FM's too often for your national team ({_ownNear} of {n} within 1)";
+                reference = _ownFitRef;
+                return null;
+            }
+            if (checking && !_ownNoClub && _ownFailed && n >= OwnRows && _ownNear < 0.9 * n)
+                return $"≈ numbers hidden: NFHub's were more than 1 off FM's too often on this FM version ({_ownNear} of {n} within 1)";
+            return null;
         }
 
         /// NFHub opens (a match may have been played since: form) or another save: everything worked out again.
@@ -306,7 +346,7 @@ namespace FM27CAPA
             var t = _lt;
             if (t == null || p.RolePos < 0 || p.RolePos >= 15) return 0;
             var s = t.Save;
-            int reference = s.NoClub ? _ownRef : MemReader.ReferenceFor(t, p.Ptr, out home);
+            int reference = s.NoClub ? _ltRef : MemReader.ReferenceFor(t, p.Ptr, out home);   // a national team: the fit (PrepareListNumbers)
             if (reference <= 0) return 0;
             _rp.Set(p.Rec);
             _rp.Form = MemReader.ReadForm(p.Ptr, p.Uid);
@@ -342,7 +382,11 @@ namespace FM27CAPA
             {
                 if (!RoleSearchOn(F)) return;
                 PrepareListNumbers();
-                if (_ltPaintedGen == _ltGen) return;
+                if (_ltPaintedGen == _ltGen)
+                {
+                    if (_roleNoteWhy != _ltWhy) SyncRoleColumn();   // only the note's reason moved (counts while hidden)
+                    return;
+                }
                 SyncRoleColumn();   // the note line
                 int start = _page * PageSize;
                 for (int i = 0; i < _rows.Count && i < PageSize; i++)
@@ -369,6 +413,9 @@ namespace FM27CAPA
                 if (_lt == null) return;   // the list shows no numbers now
                 int page = 0, pageScore = -1;
                 foreach (var r in rates[F.RolePhase == 0 ? 0 : 1]) if (r.Bit == F.RoleBit) { page = r.Number; pageScore = r.Score; }
+                // a national team: the page works its numbers out at the accepted reference (a stand-in before that), the
+                // list at the best fit - the scores must agree, the page's number is taken at the list's reference
+                if (_lt.Save.NoClub && pageScore >= 0) page = RoleModel.Number(pageScore, _ltRef);
                 int list = ListNumberRaw(p, out _, out _, out int listScore);
                 bool same = page == list && pageScore == listScore;
                 if (same ? _ltCheckOk++ >= 10 : _ltCheckBad++ >= 20) return;

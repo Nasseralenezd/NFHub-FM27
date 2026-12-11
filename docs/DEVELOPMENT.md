@@ -616,8 +616,14 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
       - It follows the team, FM's date and the page's check every 0.5 s without a new query.
       - It is hidden in these cases:
         - for your own club's players (FM rates them itself, the young ones on its youth scale);
-        - for a national team until the page has learned its reference;
-        - when the page's check finds NFHub's numbers more than 1 off on over 10% of 30+ rows.
+        - for a national team until FM's numbers on the player pages pin its reference down. Its numbers are then
+          worked out at the page's best fit (a run at most 5% wide), not only once the page's check accepted it.
+          Norway (11 Dec 2026, FM's 9 Dec build) fits to 0.2% with 30 of 30 numbers within 1, but stays near 80%
+          exact, so it is never accepted (95%);
+        - when the page's check finds NFHub's numbers more than 1 off on over 10% of 30+ rows (a club and a national
+          team alike).
+      - The note under the list gives the reason while numbers are hidden: nothing learned yet, not pinned yet (with
+        the range that still fits), or too often more than 1 off.
       - Opening a player from a role list opens his page at the list's position.
       - Harness (11 Dec 2026, 94,000 made-up players): `ScoreBest` equals `RoleModel.Rate`'s row for every player ×
         position × role, with and without form, club and national team: 107 million checks, 0 mismatches.
