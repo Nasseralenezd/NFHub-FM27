@@ -50,7 +50,9 @@ namespace FM27CAPA
             var root = Ui.MainRoot();
             var panel = root is null ? null : FindPanel(root);
             if (panel is null) { _panelPtr = IntPtr.Zero; _s = null; return; }
-            if (panel.Pointer != _panelPtr || now - _personAt > 1f)
+            // 0.10.23: also when the card's name changed (FM shows another person in the same panel): the attribute
+            // numbers must never stand on someone else's rows, even for the second until the 1 s look-up
+            if (panel.Pointer != _panelPtr || now - _personAt > 1f || HeaderName(panel) != _name)
             {
                 bool fresh = panel.Pointer != _panelPtr;
                 _panelPtr = panel.Pointer;

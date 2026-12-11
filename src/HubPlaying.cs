@@ -66,6 +66,7 @@ namespace FM27CAPA
         static void PaintPlaying(RowUi row, PlayerInfo p)
         {
             if (row.Playing is null) return;
+            PlayingDateCheck();   // a page painted on opening NFHub on a later date mustn't show the old date's answers
             bool none = p.EndYear == 0;
             row.Playing.text = none ? "–" : _ptOf.TryGetValue(p.Index, out var t) ? t : "";
             row.Playing.style.color = new StyleColor(none ? Dim : Txt);
@@ -77,6 +78,15 @@ namespace FM27CAPA
             if (row.Playing is null || p.EndYear == 0) return;
             var paths = PlayingPaths();
             int shown = int.MaxValue;   // the rank of the path whose answer the cell shows
+            var missed = new HashSet<int>();   // paths that answered nothing to show
+            // every path answered without a text (contract ended since memory was read...): an earlier answer goes
+            void Missed(int rank)
+            {
+                missed.Add(rank);
+                if (missed.Count < paths.Length || shown != int.MaxValue || gen != _fetchGen) return;
+                _ptOf.Remove(p.Index);
+                if (IsOpen) row.Playing.text = "";
+            }
             for (int k = 0; k < paths.Length; k++)
             {
                 int rank = k;
@@ -94,7 +104,8 @@ namespace FM27CAPA
                         _ptAnswerLogs++;
                         Log.W($"NFHub playing time: {p.Name} {path}: {type} '{raw}'{(ok ? "" : " - not shown")}");
                     }
-                    if (!ok || rank > shown || gen != _fetchGen) return;
+                    if (!ok) { Missed(rank); return; }
+                    if (rank > shown || gen != _fetchGen) return;
                     shown = rank;
                     _ptOf[p.Index] = text;
                     _ptPending.Add((p.Index, text));
@@ -102,6 +113,7 @@ namespace FM27CAPA
                 }, () =>
                 {
                     if (_ptNullLogs < 6) { _ptNullLogs++; Log.W($"NFHub playing time: {p.Name} {path}: no value"); }
+                    Missed(rank);
                 });
                 if (key.m_key != 0) _rowKeys.Add(key);
             }
@@ -110,11 +122,28 @@ namespace FM27CAPA
         /// A new save: its players' answers and contracts aren't this one's.
         static void ResetPlaying()
         {
+            ForgetPlayingAnswers();
+            _ptDate = null;
+            _ptCalibLogs = _ptAnswerLogs = _ptNullLogs = 0;   // the next save's logs
+        }
+
+        /// FM's answers dropped (a new save, or the reference self-test found FM answering for someone else). Plain
+        /// fields only: also called inside FM's callback.
+        static void ForgetPlayingAnswers()
+        {
             _ptOf.Clear();
             _ptPending.Clear();
             _ptSamples.Clear();
-            _ptDate = null;
             _ptCalibAt = 30;
+        }
+
+        /// Answers belong to the in-game date they were given on (contracts change): a new date drops them.
+        static void PlayingDateCheck()
+        {
+            var today = GameDate.Today;
+            if (!today.HasValue || _ptDate == today) return;
+            if (_ptDate.HasValue) _ptOf.Clear();
+            _ptDate = today;
         }
 
         /// Once a second: answers learned before the in-game date moved are dropped (contracts change), and FM's new
@@ -123,12 +152,7 @@ namespace FM27CAPA
         {
             if (now - _ptTick < 1f) return;
             _ptTick = now;
-            var today = GameDate.Today;
-            if (today.HasValue && _ptDate != today)
-            {
-                if (_ptDate.HasValue) _ptOf.Clear();
-                _ptDate = today;
-            }
+            PlayingDateCheck();
             if (_ptPending.Count == 0) return;
             var batch = _ptPending.ToArray();
             _ptPending.Clear();

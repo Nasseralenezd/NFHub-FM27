@@ -1188,7 +1188,12 @@ namespace FM27CAPA
                     {
                         rw.Club.text = "";   // (nationality is from memory: it stays)
                         if (_staffMode) rw.Pos.text = ""; else rw.Value.text = "";
+                        if (!(rw.Playing is null)) rw.Playing.text = "";   // 0.10.23
                     }
+                    // answers kept from before the mismatch may be other people's: the next render must not paint them
+                    // back (plain dictionaries: nothing is released here, inside FM's callback)
+                    _valueOf.Clear();
+                    ForgetPlayingAnswers();
                     BlankDetailReferenceData();
                 }
             });
