@@ -397,7 +397,7 @@ namespace FM27CAPA
             {
                 // FM dropped our tree without a Close (e.g. its root was rebuilt): release what the
                 // open hub still holds. After a normal Close all of these are already empty.
-                if (_rowKeys.Count > 0 || DetailOpen || _selfTestKey.m_key != 0 || _boardAsks.Count > 0 || _valueAsks.Count > 0 || _natKeys.Count > 0 || _ngAsks.Count > 0)
+                if (_rowKeys.Count > 0 || DetailOpen || _selfTestKey.m_key != 0 || _boardAsks.Count > 0 || _valueAsks.Count > 0 || _natKeys.Count > 0 || _ngAsks.Count > 0 || _ptLearnKeys.Count > 0)
                 {
                     try { Close("NFHub detached by FM"); }
                     catch (Exception e) { Log.ErrOnce("Hub detach", e); }

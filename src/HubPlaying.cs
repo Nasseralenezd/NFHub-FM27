@@ -20,6 +20,12 @@ namespace FM27CAPA
     ///   and FM's order (SortValue) for that code, read from the same contract in memory. Codes nobody on screen has
     ///   are asked in the background, for a player FM's scouts surely know (the manager's own club first, then the
     ///   highest CA), so all codes get FM's own words.
+    /// - Loans: FM answers "Out On Loan" for a loaned-out player (Maxence Lacroix, Chelsea squad via the bridge) while
+    ///   memory's contract is the parent club's (its code is his agreed time there): a loanee shows FM's "Out On Loan"
+    ///   and sorts with it; his answers teach nothing.
+    /// - Learning (review of 943f9a7): one vote per player, never against the 8 verified codes (a disagreeing answer is
+    ///   only logged), and FM's order for a code only from an answer with the code's own words - so one odd answer can't
+    ///   rename a code for thousands of players, nor flip its order and re-sort the list every second.
     /// - Sort: FM's own order (SortValue: Star Player 24 first ... Out On Loan 2); no contract or an unknown code last.
     static partial class Hub
     {
@@ -54,6 +60,10 @@ namespace FM27CAPA
         static int _ptLearnVer;
         static int[] _ptKeys;
         static int _ptKeysVer = -1;
+        static readonly HashSet<string> _ptVoters = new();                                // "index|code|words": one vote per player
+        static HashSet<int> _ptLoaned = new();                                            // on loan, for the sort being made
+        const string LoanWords = "Out On Loan";
+        const int LoanSort = 2;                                                            // FM's SortValue for it
 
         /// Names FM may give the contract's playing time, best first (AgreedPlayingTime is in FM's metadata).
         static readonly string[] PtWanted = { "AgreedPlayingTimeText", "AgreedPlayingTimeString", "AgreedPlayingTimeName", "AgreedPlayingTime", "PlayingTime" };
@@ -121,12 +131,23 @@ namespace FM27CAPA
         static int PlayKey(PlayerInfo p)
         {
             var k = _ptKeys;
-            return p.EndYear == 0 || p.PlayTime == 0 || k == null ? -1 : k[p.PlayTime];
+            if (p.EndYear == 0 || p.PlayTime == 0 || k == null) return -1;
+            if (p.Club != p.ContractClub && _ptLoaned.Contains(p.Index)) return LoanSort;
+            return k[p.PlayTime];
         }
 
-        /// The code -> sort key table, built again when FM taught NFHub something (before each sort; main thread).
+        /// Loaned out (memory: Club / ContractClub, reserve sides counted as their parent club - Hub.OnLoan); the
+        /// quick compare first, OnLoan's club look-ups only for the few thousand who differ.
+        static bool PlayingOnLoan(PlayerInfo p) => p.Club != p.ContractClub && OnLoan(p);
+
+        /// Before a PLAYING TIME sort (main thread): the code -> sort key table, built again when FM taught NFHub
+        /// something, and who is on loan now (a set, so the sort's comparisons stay plain look-ups).
         static void EnsurePlayKeys()
         {
+            var all = MemReader.All;
+            var loaned = new HashSet<int>();
+            if (all != null) foreach (var p in all) if (p.EndYear != 0 && PlayingOnLoan(p)) loaned.Add(p.Index);
+            _ptLoaned = loaned;
             if (_ptKeys != null && _ptKeysVer == _ptLearnVer) return;
             var k = new int[256];
             for (int c = 0; c < 256; c++)
@@ -147,6 +168,7 @@ namespace FM27CAPA
             if (p.EndYear == 0) { dim = true; return "–"; }
             _ptOf.TryGetValue(p.Index, out var fm);
             if (fm != null && !PlayingHidden(fm)) return fm;
+            if (PlayingOnLoan(p)) return LoanWords;   // what FM says for a loanee (memory's code is the parent club's)
             var mem = PlayingTextOf(p.PlayTime);
             if (mem != null) return mem;
             if (fm != null) { dim = true; return fm; }
@@ -209,8 +231,8 @@ namespace FM27CAPA
         static void ResetPlaying()
         {
             _ptOf.Clear();
-            _ptPending.Clear();
-            ReleasePlayingLearn();
+            ReleasePlayingLearn();   // and the answers waiting
+            _ptVoters.Clear();       // the save's people
             _ptAskedIdx.Clear();
             Array.Clear(_ptTries, 0, _ptTries.Length);
             _ptLearnAsks = 0;
@@ -229,6 +251,7 @@ namespace FM27CAPA
             _ptPending.Clear();
             _ptLearned.Clear();
             _ptSortByCode.Clear();
+            _ptVoters.Clear();
             _ptLearnGen++;
             _ptLearnVer++;
         }
@@ -238,7 +261,7 @@ namespace FM27CAPA
         {
             var today = GameDate.Today;
             if (!today.HasValue || _ptDate == today) return;
-            if (_ptDate.HasValue) _ptOf.Clear();
+            if (_ptDate.HasValue) { _ptOf.Clear(); _ptPending.Clear(); }   // waiting answers too: contracts may have changed since
             _ptDate = today;
         }
 
@@ -262,7 +285,8 @@ namespace FM27CAPA
                 foreach (var (index, text, sort) in batch)
                 {
                     var p = MemReader.ByIndex(index);
-                    if (p == null || p.Ptr == 0 || !MemReader.ReadMem(p.Ptr + 0xA8, pb, 8)) continue;
+                    if (p == null || p.Ptr == 0 || PlayingOnLoan(p) || string.Equals(text, LoanWords, StringComparison.OrdinalIgnoreCase)) continue;   // a loanee's answer says nothing about his code
+                    if (!MemReader.ReadMem(p.Ptr + 0xA8, pb, 8)) continue;
                     long c = BitConverter.ToInt64(pb, 0);
                     if (c < 0x10000000 || (c & 7) != 0 || !MemReader.ReadMem(c, buf, PtContractLen)) continue;
                     if (BitConverter.ToInt64(buf, 8) != p.Ptr) continue;   // not his contract
@@ -270,22 +294,32 @@ namespace FM27CAPA
                     if (code == 0) continue;
                     p.PlayTime = (byte)code;   // the freshest read
                     string before = PlayingTextOf(code);
-                    if (before != null)
+                    bool agrees = before != null && string.Equals(before, text, StringComparison.OrdinalIgnoreCase);
+                    if (before != null && _ptVoters.Add(index + "|" + code + "|check"))
                     {
-                        _ptChecks++;
-                        if (string.Equals(before, text, StringComparison.OrdinalIgnoreCase)) _ptAgree++;
+                        _ptChecks++;   // each player once
+                        if (agrees) _ptAgree++;
                         else if (_ptMismatchLogs++ < 10) Log.W($"NFHub playing time check: {p.Name} - FM says '{text}', memory's code {code} = '{before}'");
                     }
-                    if (!_ptLearned.TryGetValue(code, out var d)) _ptLearned[code] = d = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-                    d.TryGetValue(text, out int n);
-                    d[text] = n + 1;
-                    if (n == 0)
+                    // the 8 verified codes keep their words; any other code takes the words most players answered
+                    if (!agrees && !PtSeed.ContainsKey(code) && _ptVoters.Add(index + "|" + code + "|" + text))
                     {
-                        learned = true;
-                        if (before == null || !string.Equals(before, text, StringComparison.OrdinalIgnoreCase))
-                            Log.W($"NFHub playing time: code {code} = '{text}' (FM's order {sort}; from {p.Name})");
+                        if (!_ptLearned.TryGetValue(code, out var d)) _ptLearned[code] = d = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+                        d.TryGetValue(text, out int n);
+                        d[text] = n + 1;
+                        string now2 = PlayingTextOf(code);
+                        if (!string.Equals(now2, before, StringComparison.OrdinalIgnoreCase))
+                        {
+                            learned = true;
+                            Log.W($"NFHub playing time: code {code} = '{now2}' (FM's order {sort}; from {p.Name})");
+                        }
                     }
-                    if (sort >= 0 && (!_ptSortByCode.TryGetValue(code, out var os) || os != sort)) { _ptSortByCode[code] = sort; learned = true; }
+                    // FM's order for the code: the first answer with the code's own words
+                    if (sort >= 0 && !_ptSortByCode.ContainsKey(code) && string.Equals(PlayingTextOf(code), text, StringComparison.OrdinalIgnoreCase))
+                    {
+                        _ptSortByCode[code] = sort;
+                        if (!PtSortSeed.TryGetValue(text, out var ss) || ss != sort) learned = true;   // the order may change
+                    }
                 }
             }
             catch (Exception e) { Log.ErrOnce("NFHub playing time memory", e); }
@@ -305,7 +339,7 @@ namespace FM27CAPA
         /// The playing time cells of the page on screen, again (FM taught NFHub words for a code).
         static void RepaintPlayingRows()
         {
-            if (!IsOpen || _staffMode || DetailOpen) return;
+            if (!IsOpen || _staffMode) return;   // also under an open detail: its rows show again when it closes
             int start = _page * PageSize;
             for (int i = 0; i < _rows.Count && i < PageSize; i++)
             {
@@ -322,7 +356,7 @@ namespace FM27CAPA
         static readonly List<(Bindings.Key key, float at)> _ptLearnKeys = new();
         static int _ptLearnAsks, _ptLearnGen, _ptLearnLogs;
         static float _ptLearnAt;
-        static bool _ptCodesLogged;
+        static bool _ptCodesLogged, _ptAllNamed;
         const int PtLearnMax = 150, PtTriesPerCode = 8;
 
         /// Every 2 s: the codes in memory without FM's words, each asked for the player FM most surely knows. Requests are
@@ -331,12 +365,12 @@ namespace FM27CAPA
         {
             for (int i = _ptLearnKeys.Count - 1; i >= 0; i--)
                 if (now - _ptLearnKeys[i].at > 6f) { Game.Release(_ptLearnKeys[i].key); _ptLearnKeys.RemoveAt(i); }
-            if (now - _ptLearnAt < 2f) return;
+            if (now - _ptLearnAt < (_ptAllNamed ? 30f : 2f)) return;   // every code named: only a rare look (new codes)
             _ptLearnAt = now;
             var all = MemReader.All;
             if (all == null || _staffMode) return;
             var count = new int[256];
-            foreach (var p in all) if (p.EndYear != 0 && p.PlayTime != 0) count[p.PlayTime]++;
+            foreach (var p in all) if (p.EndYear != 0 && p.PlayTime != 0 && !PlayingOnLoan(p)) count[p.PlayTime]++;
             if (!_ptCodesLogged)
             {
                 _ptCodesLogged = true;
@@ -344,12 +378,17 @@ namespace FM27CAPA
                 for (int c = 1; c < 256; c++) if (count[c] > 0) parts.Add($"{c} {PlayingTextOf(c) ?? "?"} ({count[c]})");
                 Log.W("NFHub playing time memory codes (code, words, players): " + string.Join(", ", parts));
             }
-            if (_ptLearnAsks >= PtLearnMax || !Game.CanMakeReferences || !_selfTestOk) return;
+            // the codes still without words (and tries left); none: nothing to scan for
+            var need = new bool[256];
+            bool any = false;
+            for (int c = 1; c < 256; c++) if (count[c] > 0 && _ptTries[c] < PtTriesPerCode && PlayingTextOf(c) == null) { need[c] = true; any = true; }
+            _ptAllNamed = !any;
+            if (!any || _ptLearnAsks >= PtLearnMax || !Game.CanMakeReferences || !_selfTestOk) return;
             var best = new PlayerInfo[256];
             foreach (var p in all)
             {
                 int c = p.PlayTime;
-                if (c == 0 || p.EndYear == 0 || _ptTries[c] >= PtTriesPerCode || _ptAskedIdx.Contains(p.Index) || PlayingTextOf(c) != null) continue;
+                if (c == 0 || !need[c] || p.EndYear == 0 || _ptAskedIdx.Contains(p.Index) || PlayingOnLoan(p)) continue;
                 var b = best[c];
                 if (b == null || KnownBetter(p, b)) best[c] = p;
             }
@@ -393,6 +432,7 @@ namespace FM27CAPA
         {
             foreach (var (key, _) in _ptLearnKeys) Game.Release(key);
             _ptLearnKeys.Clear();
+            _ptPending.Clear();   // answers waiting are put next to memory only while open (the date may move meanwhile)
         }
     }
 }
