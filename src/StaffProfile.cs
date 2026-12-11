@@ -348,8 +348,9 @@ namespace FM27CAPA
                 if (l.text != text) l.text = text;
                 try
                 {
-                    var rs = fm.resolvedStyle;   // FM's colour for the row (its band) and its text size
-                    if (l.resolvedStyle.color != rs.color) l.style.color = new StyleColor(rs.color);
+                    var rs = fm.resolvedStyle;   // FM's text size for the row; the colour is NFHub's (0.10.23: as on NFHub's staff page)
+                    var want = Th.FmStaffAttr(v);
+                    if (l.resolvedStyle.color != want) l.style.color = new StyleColor(want);
                     if (rs.fontSize > 0 && Math.Abs(l.resolvedStyle.fontSize - rs.fontSize) > 0.1f) l.style.fontSize = new StyleLength(rs.fontSize);
                 }
                 catch { }
@@ -411,10 +412,11 @@ namespace FM27CAPA
                 cell.Add(l);
             }
             string text = show ? v.ToString() : "";
-            if (l.text != text)
+            if (l.text != text) l.text = text;
+            if (show)   // 0.10.23: NFHub's colours (as on its staff page), checked every pass: the paper may be decided later
             {
-                l.text = text;
-                if (show) l.style.color = new StyleColor(Th.FmAttr(v));
+                var want = Th.FmStaffAttr(v);
+                if (l.resolvedStyle.color != want) l.style.color = new StyleColor(want);
             }
             if (_rowLogs < 80 && !string.IsNullOrEmpty(title)) LogRow(row, table, title, role, s, rating);
         }

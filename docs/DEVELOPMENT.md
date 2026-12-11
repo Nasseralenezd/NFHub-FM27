@@ -853,7 +853,7 @@ database (about 50,000 in the Nov 2026 test save). Each mode keeps its own filte
   (the first 0.10.23 build looked only for that). Rows are found by `#attribute-name`; where the row's badge (else
   value) is a word and the name is one of `Staff.Attrs` (by its Label; FM writes "Analyzing Data", NFHub's label is
   "Analysing Data": both are matched - the 11 Dec test found it left as "Unsuited"), FM's text is hidden and the
-  memory value (1-20) is drawn in its place, right-aligned, in FM's resolved colour and size for that row. FM's
+  memory value (1-20) is drawn in its place, right-aligned, in FM's text size for that row and NFHub's own attribute colour (`Th.FmStaffAttr`, 11 Dec: the user asked for FM's staff profile to match NFHub's staff page; first build: FM's word colour). The job ratings NFHub writes into FM's Preferred Jobs list take the same colours. FM's
   text isn't changed: SIText styles its text asynchronously (m_preStyledText, m_onStylingRequestComplete) and would
   put the word back. Rows are recycled, so every row is checked again 3 times a second. capa.log "staff attribute
   numbers" lists each person's words and values once, and which values each word went with so far (FM's bands).

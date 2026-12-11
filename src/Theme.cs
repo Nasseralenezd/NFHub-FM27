@@ -8,7 +8,8 @@ using UnityEngine.UIElements;
 namespace FM27CAPA
 {
     /// NFHub's look (0.10.0), for NFHub's own screens; and (0.10.4) the light-paper colours of the mod's add-ons on FM's
-    /// own screens (Fm, FmTier, FmAttr: their 0.9.22 colours on dark paper, in every NFHub look).
+    /// own screens (Fm, FmTier, FmAttr: their 0.9.22 colours on dark paper, in every NFHub look; FmStaffAttr, 0.10.23: the
+    /// numbers on FM's staff profile in NFHub's own attribute colours, as the user asked).
     ///
     /// Skin (default): made to fit the skin the user plays with, Jonukas Skin Enhanced "Dark Paper" - paper sheets on a
     /// desk, cream ink, FM-blue accents, square corners; CA / PA in NFHub's tier colours (as on the profile badge),
@@ -223,6 +224,18 @@ namespace FM27CAPA
         /// Projection.AttrColor on FM's screens (projection card, staff job numbers): darker on light paper.
         public static Color FmAttr(int v) =>
             !FmLight ? Projection.AttrColor(v) : v >= 16 ? C(0x1A7F44) : v >= 11 ? C(0x736E00) : v >= 6 ? C(0xA85800) : C(0xBC3528);
+
+        /// 0.10.23 (the user, 11 Dec: "change the color of the FM to match the same NFHUB"): the numbers NFHub writes on
+        /// FM's staff profile (attribute numbers, the job ratings in Preferred Jobs) in NFHub's own attribute colours
+        /// (Attr), so FM's staff profile and NFHub's staff page show one number in one colour. Skin: the user's attribute
+        /// colours as NFHub writes them on the paper; the paper is decided here once FM's screen has shown which it is,
+        /// if NFHub hasn't opened yet (Decide, as NFHub's first open would). Classic: NFHub Classic's attribute colours.
+        public static Color FmStaffAttr(int v)
+        {
+            if (!Skin) return Projection.AttrColor(v);
+            if (!_decided) { _ = FmLight; if (_paper >= 0) Decide(null); }
+            return BandRead[BandOf(v)];
+        }
 
         /// Text that dark (luminance under 0.18) sits on a light surface.
         public static bool IsDarkText(Color c) => Lum(c) < 0.18;
