@@ -56,6 +56,7 @@ namespace FM27CAPA
         static readonly HashSet<string> _staffLogged = new();
         static int _staffColLogs, _staffWarnLogs, _staffRowLogs;   // separate budgets: one busy table can't silence another
         static readonly IntPtr StaffMark = new IntPtr(-1);   // _rowCells: the row is painted as a staff row
+        const float StaffBoxRight = 22f;   // the staff CA / PA box: room before the next attribute column's number
         static float _next, _nextPrune;
         static int _tick;
 
@@ -786,7 +787,14 @@ namespace FM27CAPA
         {
             var box = Child(cell, BoxName);
             if (s == null) { Hide(box); return; }
-            if (box is null) { box = BuildBox(cell); StatBoxes++; }
+            if (box is null)
+            {
+                box = BuildBox(cell);
+                // the next column's number starts at its cell's left edge: 6 px (as in a Position cell) read as part of it
+                // (in game 12 Dec: "CA 160 / PA 165" right against Def's 6)
+                box.style.right = new StyleLength(StaffBoxRight);
+                StatBoxes++;
+            }
             box.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
             var bp = box.Pointer;
             string id = "staff/" + s.Index;
