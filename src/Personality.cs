@@ -88,25 +88,35 @@ namespace FM27CAPA
             return "Balanced";
         }
 
-        /// FM's media handling style: a primary (Outspoken / Evasive / Level-headed / Media-friendly) and modifiers.
-        /// Level-headed is dropped when a modifier applies ("Short-tempered" alone), as FM shows it.
+        /// FM's media handling style: a primary (Outspoken / Evasive / Level-headed / Media-friendly) and a modifier
+        /// (Unflappable / Reserved). Level-headed is dropped when another part applies, as FM shows it.
+        ///
+        /// 0.10.23, from FM27's own labels (133 sets of values FM labelled, 128 players, 9-11 Dec logs: all agree; 115 before): a hot
+        /// head - Temperament 6 or less, or 7 with Sportsmanship 7 or less - is "Outspoken" whatever his Controversy, with
+        /// the calm primary after it unless that is Level-headed ("Outspoken, Media-friendly", "Outspoken, Evasive";
+        /// Valverde Tem 6 "Outspoken", Bruno Fernandes Tem 7 Spo 5 "Outspoken"). FM27 never showed Volatile,
+        /// Short-tempered or Confrontational (the community rules' modifiers for those). Temperament 1-2 had no samples:
+        /// Outspoken too is a guess there.
         public static string Media(byte[] v)
         {
             if (v == null || v.Length < 8) return null;
             int loy = v[Loy], pre = v[Pre], pro = v[Pro], spo = v[Spo], tem = v[Tem], con = v[Con];
-            string primary = con >= 15 ? "Outspoken"
-                : pre >= 15 && pro >= 15 && tem <= 15 ? "Evasive"
+            bool hot = tem <= 6 || (tem <= 7 && spo <= 7);
+            string calm = pre >= 15 && pro >= 15 && tem <= 15 ? "Evasive"
                 : loy >= 11 && (spo >= 12 || pro >= 13) ? "Level-headed"
                 : "Media-friendly";
-            string temper = tem <= 2 ? "Short-tempered" : tem <= 6 ? "Volatile" : tem >= 15 && pre >= 15 ? "Unflappable" : null;
-            bool confrontational = tem <= 7 && spo <= 7;
-            bool reserved = con <= 5 && pro >= 15 && tem >= 7 && !confrontational && temper != "Unflappable" && primary != "Outspoken";
+            bool unflappable = tem >= 15 && pre >= 15;
+            bool reserved = con <= 5 && pro >= 15 && !hot && !unflappable;
             var parts = new System.Collections.Generic.List<string>();
-            bool modifier = temper != null || confrontational || reserved;
-            if (!(primary == "Level-headed" && modifier)) parts.Add(primary);
-            if (temper != null) parts.Add(temper);
+            if (con >= 15) parts.Add("Outspoken");
+            else if (hot)
+            {
+                parts.Add("Outspoken");
+                if (calm != "Level-headed") parts.Add(calm);
+            }
+            else if (!(calm == "Level-headed" && (unflappable || reserved))) parts.Add(calm);
+            if (unflappable) parts.Add("Unflappable");
             else if (reserved) parts.Add("Reserved");
-            if (confrontational) parts.Add("Confrontational");
             return string.Join(", ", parts);
         }
 

@@ -661,8 +661,13 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
         list and filters use memory's newgen bit (0.10.22), the player page FM's `Regenerated` once it answers.
       - Model Professional and the leader labels need age 23+.
       - "Devoted" (favourite club) shows as Very Loyal.
-      - Media handling has a primary style (Outspoken, Evasive, Level-headed, Media-friendly) plus
-        modifiers (Short-tempered, Volatile, Unflappable, Reserved, Confrontational).
+      - Media handling has a primary style (Outspoken, Evasive, Level-headed, Media-friendly) plus a modifier
+        (Unflappable, Reserved). FM27 shows no Short-tempered, Volatile or Confrontational. Since 0.10.23 a hot head
+        is "Outspoken", followed by the calm primary unless that is Level-headed ("Outspoken, Media-friendly").
+        A hot head means Temperament 6 or less, or 7 with Sportsmanship 7 or less. Checked on 133 sets of values FM
+        labelled (128 players, logs of 9-11 Dec 2026): all agree, against 115 with the community rules' Volatile /
+        Confrontational. No sample had Temperament 1-2, so Outspoken there is a guess. Harness: the real
+        `Personality.Media` on those samples, plus 28 million value combinations that all give known parts.
       - Checked against FM's labels: Foden "Fairly Ambitious" / "Level-headed" and Donnarumma
         "Fairly Determined".
       - Media handling is rougher: Ryerson (Con 8, Tem 6) is "Outspoken, Evasive" in FM, NFHub said "Evasive,
