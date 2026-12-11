@@ -631,7 +631,12 @@ namespace FM27CAPA
         static bool? _dayFirst;
         static bool _orderNow, _orderLoaded;
         static float _nextUi, _nextWide;
-        static int _missPolls, _diagLogs, _guessLogs, _staleLogs;
+        static int _missPolls, _diagLogs, _guessLogs, _staleLogs, _ignoredLogs;
+        // 0.10.23: FM's own date element (#Month in the top bar) showed a date in this launch: from then on only it counts.
+        // Screens without it (a match, its team selection) show other dates - the next fixture's: '6/18/2027' and
+        // '6/30/2027' were taken as FM's date on 11 Dec (36 minutes the first time) while FM was on 3/27 and 6/11.
+        static bool _ownSeen;
+        static string _ignoredLast;
         static bool _ambLogged, _missLogged;
         static readonly Regex DateRx = new Regex(@"(\d{1,2})[/.\-](\d{1,2})[/.\-](\d{4})");
         // 0.10.19: also 2026-09-24, and English month names (24 Sep 2026, Sep 24, 2026) in FM's own date element
@@ -689,8 +694,28 @@ namespace FM27CAPA
                 {
                     string text = TextOf(list[i]);
                     if (string.IsNullOrEmpty(text)) continue;
-                    var d = Parse(text, wide, weekDay, i == 0 && !(own is null), out string raw, out string how);
+                    bool isOwn = i == 0 && !(own is null);
+                    if (!isOwn && _ownSeen)
+                    {
+                        // another text once FM's own element is known: never FM's date (nothing changes; logged once per text)
+                        if (_ignoredLogs < 10)
+                        {
+                            // the date text only: Parse would learn the day/month order from it (Choose -> Learn)
+                            var om = DateRx.Match(text);
+                            if (!om.Success) om = YmdRx.Match(text);
+                            string other = om.Success ? om.Value : null;
+                            if (other != null && other != _ignoredLast)
+                            {
+                                _ignoredLogs++;
+                                _ignoredLast = other;
+                                Log.W($"in-game date: '{other}' on screen ignored - FM's own date element shows no date now ({(wide ? "no top bar" : "top bar without it")}); the date stays {(Today.HasValue ? Today.Value.ToString("yyyy-MM-dd") : "unknown")}");
+                            }
+                        }
+                        continue;
+                    }
+                    var d = Parse(text, wide, weekDay, isOwn, out string raw, out string how);
                     if (raw == null) continue;
+                    if (isOwn) _ownSeen = true;
                     seen ??= raw;
                     if (d == null) continue;
                     // only an estimate (how says why); an exact date further on wins

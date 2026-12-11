@@ -231,6 +231,11 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     within a save, so the last exact date is a floor: a reading before it is out, the one nearest after it is the
     estimate when no kept order decides, and Today never falls below it (nor below the ages' lower bound). A save load
     (`ResetSession`) clears it.
+  - Only FM's own date element once it has shown a date (0.10.23). Screens without it (a match, its team
+    selection) show other dates, such as the next fixture's. '6/18/2027' and '6/30/2027' were taken as FM's date on
+    11 Dec 2026 while FM was on 3/27 and 6/11, the first for 36 minutes. Once #Month has shown a date in this launch,
+    any other text's date is ignored and the date stays as it was ("in-game date: '…' on screen ignored", first 10).
+    Other texts in the top bar, or the whole screen, still count with a skin that has no #Month date.
 - **The big filter screen** (FILTERS) opens over the list, which keeps updating behind it. Its
   **FIND** box narrows the whole screen as you type: "pace" finds the attribute, "fra" finds
   France, "dc" the centre-back chip, "wonder" the preset. Esc or Done closes it. Since 0.10.20 it opens over a player /
