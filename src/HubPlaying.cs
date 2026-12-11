@@ -20,9 +20,14 @@ namespace FM27CAPA
     ///   and FM's order (SortValue) for that code, read from the same contract in memory. Codes nobody on screen has
     ///   are asked in the background, for a player FM's scouts surely know (the manager's own club first, then the
     ///   highest CA), so all codes get FM's own words.
-    /// - Loans: FM answers "Out On Loan" for a loaned-out player (Maxence Lacroix, Chelsea squad via the bridge) while
-    ///   memory's contract is the parent club's (its code is his agreed time there): a loanee shows FM's "Out On Loan"
-    ///   and sorts with it; his answers teach nothing.
+    /// - Loans (fixed after the user's test of 11 Dec): a loaned-out player keeps his own contract's playing time - FM's
+    ///   profile shows Amar Dedić (Lyon, on loan from Newcastle) as "Squad Player" - and only some contracts say "Out On
+    ///   Loan" (Chelsea's own loaned-out players: Maxence Lacroix's FullContract "Out On Loan", his LoanContract "Squad
+    ///   Player"). So a loanee shows his contract's code like everyone else. Whether "Out On Loan" is a code of its own
+    ///   or FM's word for the manager's loaned-out players isn't proven yet, so an "Out On Loan" answer names only a code
+    ///   that no player who isn't on loan has (capa.log "NFHub playing time (loan)" lines settle it).
+    /// - A row whose FM answer differs from memory's words (shown: FM's) sorts by FM's answer (`_ptSortOf`), so the
+    ///   order always matches the words on screen.
     /// - Learning (reviews of 943f9a7, a9e078d): every player votes once for the words he answered (agreeing or not),
     ///   a code takes the words most players answered (a tie keeps the current ones), the 8 verified codes never take
     ///   other words (a disagreeing answer is only logged); FM's order is kept per words (first answer), so it always
@@ -64,9 +69,10 @@ namespace FM27CAPA
         static int[] _ptKeys;
         static int _ptKeysVer = -1;
         static readonly HashSet<string> _ptVoters = new();                                // "index|code|words": one vote per player
-        static HashSet<int> _ptLoaned = new();                                            // on loan, for the sort being made
+        static readonly Dictionary<int, int> _ptSortOf = new();                           // player index -> FM's order, where FM's words (shown) differ from memory's
+        static bool[] _ptLoanOnly;                                                         // code -> only players on loan have it (PlayingLearnTick)
+        static int _ptLoanLogs;
         const string LoanWords = "Out On Loan";
-        const int LoanSort = 2;                                                            // FM's SortValue for it
 
         /// Names FM may give the contract's playing time, best first (AgreedPlayingTime is in FM's metadata).
         static readonly string[] PtWanted = { "AgreedPlayingTimeText", "AgreedPlayingTimeString", "AgreedPlayingTimeName", "AgreedPlayingTime", "PlayingTime" };
@@ -128,23 +134,18 @@ namespace FM27CAPA
         static int PlayKey(PlayerInfo p)
         {
             var k = _ptKeys;
-            if (p.EndYear == 0 || p.PlayTime == 0 || k == null) return -1;
-            if (p.Club != p.ContractClub && _ptLoaned.Contains(p.Index)) return LoanSort;
-            return k[p.PlayTime];
+            if (p.EndYear == 0 || k == null) return -1;
+            if (_ptSortOf.Count > 0 && _ptSortOf.TryGetValue(p.Index, out var fs)) return fs;   // FM's words are shown for him
+            return p.PlayTime == 0 ? -1 : k[p.PlayTime];
         }
 
         /// Loaned out (memory: Club / ContractClub, reserve sides counted as their parent club - Hub.OnLoan); the
         /// quick compare first, OnLoan's club look-ups only for the few thousand who differ.
         static bool PlayingOnLoan(PlayerInfo p) => p.Club != p.ContractClub && OnLoan(p);
 
-        /// Before a PLAYING TIME sort (main thread): the code -> sort key table, built again when FM taught NFHub
-        /// something, and who is on loan now (a set, so the sort's comparisons stay plain look-ups).
+        /// Before a PLAYING TIME sort (main thread): the code -> sort key table, built again when FM taught NFHub something.
         static void EnsurePlayKeys()
         {
-            var all = MemReader.All;
-            var loaned = new HashSet<int>();
-            if (all != null) foreach (var p in all) if (p.EndYear != 0 && PlayingOnLoan(p)) loaned.Add(p.Index);
-            _ptLoaned = loaned;
             if (_ptKeys != null && _ptKeysVer == _ptLearnVer) return;
             var k = new int[256];
             for (int c = 0; c < 256; c++)
@@ -158,14 +159,14 @@ namespace FM27CAPA
         }
 
         /// The cell: "–" without a contract (free agent); FM's own text when it shows one; else memory's (also for a
-        /// player FM's scouts don't know); FM's "Scouting Required" only when memory's code has no words yet.
+        /// player FM's scouts don't know, and for a loanee: his own contract's); FM's "Scouting Required" only when
+        /// memory's code has no words yet.
         static string PlayingCell(PlayerInfo p, out bool dim)
         {
             dim = false;
             if (p.EndYear == 0) { dim = true; return "–"; }
             _ptOf.TryGetValue(p.Index, out var fm);
             if (fm != null && !PlayingHidden(fm)) return fm;
-            if (PlayingOnLoan(p)) return LoanWords;   // what FM says for a loanee (memory's code is the parent club's)
             var mem = PlayingTextOf(p.PlayTime);
             if (mem != null) return mem;
             if (fm != null) { dim = true; return fm; }
@@ -221,6 +222,7 @@ namespace FM27CAPA
         static void NoPlaying(RowUi row, PlayerInfo p)
         {
             _ptOf.Remove(p.Index);
+            _ptSortOf.Remove(p.Index);
             if (IsOpen) row.Playing.text = "";
         }
 
@@ -228,6 +230,9 @@ namespace FM27CAPA
         static void ResetPlaying()
         {
             _ptOf.Clear();
+            _ptSortOf.Clear();
+            _ptLoanOnly = null;      // the save's contracts
+            _ptLoanLogs = 0;
             ReleasePlayingLearn();   // and the answers waiting
             _ptVoters.Clear();       // the save's people
             _ptAskedIdx.Clear();
@@ -247,6 +252,7 @@ namespace FM27CAPA
         static void ForgetPlayingAnswers()
         {
             _ptOf.Clear();
+            _ptSortOf.Clear();
             _ptPending.Clear();
             _ptLearned.Clear();
             _ptWordsOf.Clear();
@@ -262,7 +268,7 @@ namespace FM27CAPA
         {
             var today = GameDate.Today;
             if (!today.HasValue || _ptDate == today) return;
-            if (_ptDate.HasValue) { _ptOf.Clear(); _ptPending.Clear(); }   // waiting answers too: contracts may have changed since
+            if (_ptDate.HasValue) { _ptOf.Clear(); _ptSortOf.Clear(); _ptPending.Clear(); }   // waiting answers too: contracts may have changed since
             _ptDate = today;
         }
 
@@ -278,7 +284,7 @@ namespace FM27CAPA
             if (_ptPending.Count == 0 || !_selfTestOk) return;
             var batch = _ptPending.ToArray();
             _ptPending.Clear();
-            bool learned = false;
+            bool learned = false, reorder = false;
             try
             {
                 var pb = new byte[8];
@@ -286,7 +292,7 @@ namespace FM27CAPA
                 foreach (var (index, text, sort) in batch)
                 {
                     var p = MemReader.ByIndex(index);
-                    if (p == null || p.Ptr == 0 || PlayingOnLoan(p) || string.Equals(text, LoanWords, StringComparison.OrdinalIgnoreCase)) continue;   // a loanee's answer says nothing about his code
+                    if (p == null || p.Ptr == 0) continue;
                     if (!MemReader.ReadMem(p.Ptr + 0xA8, pb, 8)) continue;
                     long c = BitConverter.ToInt64(pb, 0);
                     if (c < 0x10000000 || (c & 7) != 0 || !MemReader.ReadMem(c, buf, PtContractLen)) continue;
@@ -296,8 +302,20 @@ namespace FM27CAPA
                     p.PlayTime = (byte)code;   // the freshest read
                     string before = PlayingTextOf(code);
                     bool agrees = before != null && string.Equals(before, text, StringComparison.OrdinalIgnoreCase);
+                    bool onLoan = PlayingOnLoan(p);
+                    if (onLoan && _ptLoanLogs < 15 && _ptVoters.Add(index + "|" + code + "|loanlog"))
+                    {
+                        _ptLoanLogs++;
+                        Log.W($"NFHub playing time (loan): {p.Name} (plays for {MemReader.ClubById(p.Club)?.Short ?? "no club"}, contract with {MemReader.ClubById(p.ContractClub)?.Short ?? "no club"}) - FM says '{text}' (order {sort}), memory's code {code} = '{before ?? "?"}'");
+                    }
+                    // "Out On Loan" may be FM's word for the manager's loaned-out players rather than a code of their own:
+                    // it names only a code that nobody who isn't on loan has
+                    bool loanWords = string.Equals(text, LoanWords, StringComparison.OrdinalIgnoreCase);
+                    bool mayTeach = !loanWords || (_ptLoanOnly != null && _ptLoanOnly[code]);
+                    // the row sorts by what it shows: FM's words when they differ from memory's
+                    int shownSort = sort >= 0 ? sort : _ptSortByText.TryGetValue(text, out var st) ? st : PtSortSeed.TryGetValue(text, out st) ? st : -1;
                     // each player is checked once (also the one whose answer named a code: his later answers aren't checks)
-                    if (_ptVoters.Add(index + "|" + code + "|check") && before != null)
+                    if (mayTeach && _ptVoters.Add(index + "|" + code + "|check") && before != null)
                     {
                         _ptChecks++;   // each player once
                         if (agrees) _ptAgree++;
@@ -305,7 +323,7 @@ namespace FM27CAPA
                     }
                     // the 8 verified codes keep their words; any other code takes the words most players answered
                     // (every player votes once, agreeing or not; PlayingTextOf keeps the current words on a tie)
-                    if (!PtSeed.ContainsKey(code) && _ptVoters.Add(index + "|" + code + "|" + text))
+                    if (mayTeach && !PtSeed.ContainsKey(code) && _ptVoters.Add(index + "|" + code + "|" + text))
                     {
                         if (!_ptLearned.TryGetValue(code, out var d)) _ptLearned[code] = d = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                         d.TryGetValue(text, out int n);
@@ -327,6 +345,15 @@ namespace FM27CAPA
                         _ptSortByText[text] = sort;
                         if (!PtSortSeed.TryGetValue(text, out var ss) || ss != sort) learned = true;   // the order may change
                     }
+                    // FM's words shown for him (his row's answer, not a background one) differ from his code's (now, after
+                    // any learning): he sorts by FM's
+                    bool shown = _ptOf.TryGetValue(index, out var onScreen) && string.Equals(onScreen, text, StringComparison.OrdinalIgnoreCase);
+                    bool differs = shown && shownSort >= 0 && !string.Equals(PlayingTextOf(code), text, StringComparison.OrdinalIgnoreCase);
+                    if (differs)
+                    {
+                        if (!_ptSortOf.TryGetValue(index, out var old) || old != shownSort) { _ptSortOf[index] = shownSort; reorder = true; }
+                    }
+                    else if (_ptSortOf.Remove(index)) reorder = true;
                 }
             }
             catch (Exception e) { Log.ErrOnce("NFHub playing time memory", e); }
@@ -339,8 +366,8 @@ namespace FM27CAPA
             {
                 _ptLearnVer++;
                 RepaintPlayingRows();
-                if (_sort == SortKey.Playing && !_staffMode) _autoDirty = true;   // the order may have changed
             }
+            if ((learned || reorder) && _sort == SortKey.Playing && !_staffMode) _autoDirty = true;   // the order may have changed
         }
 
         /// The playing time cells of the page on screen, again (FM taught NFHub words for a code).
@@ -377,12 +404,21 @@ namespace FM27CAPA
             var all = MemReader.All;
             if (all == null || _staffMode) return;
             var count = new int[256];
-            foreach (var p in all) if (p.EndYear != 0 && p.PlayTime != 0 && !PlayingOnLoan(p)) count[p.PlayTime]++;
+            var loans = new int[256];
+            foreach (var p in all)
+            {
+                if (p.EndYear == 0 || p.PlayTime == 0) continue;
+                count[p.PlayTime]++;
+                if (PlayingOnLoan(p)) loans[p.PlayTime]++;
+            }
+            var loanOnly = new bool[256];
+            for (int c = 1; c < 256; c++) loanOnly[c] = count[c] > 0 && loans[c] == count[c];
+            _ptLoanOnly = loanOnly;
             if (!_ptCodesLogged)
             {
                 _ptCodesLogged = true;
                 var parts = new List<string>();
-                for (int c = 1; c < 256; c++) if (count[c] > 0) parts.Add($"{c} {PlayingTextOf(c) ?? "?"} ({count[c]})");
+                for (int c = 1; c < 256; c++) if (count[c] > 0) parts.Add($"{c} {PlayingTextOf(c) ?? "?"} ({count[c]}{(loans[c] > 0 ? ", " + loans[c] + " on loan" : "")})");
                 Log.W("NFHub playing time memory codes (code, words, players): " + string.Join(", ", parts));
             }
             // the codes still without words (and tries left); none: nothing to scan for
@@ -398,7 +434,8 @@ namespace FM27CAPA
             foreach (var p in all)
             {
                 int c = p.PlayTime;
-                if (c == 0 || !need[c] || p.EndYear == 0 || _ptAskedIdx.Contains(p.Index) || PlayingOnLoan(p)) continue;
+                if (c == 0 || !need[c] || p.EndYear == 0 || _ptAskedIdx.Contains(p.Index)) continue;
+                if (!loanOnly[c] && PlayingOnLoan(p)) continue;   // a loanee only for a code nobody else has ("Out On Loan"?)
                 var b = best[c];
                 if (b == null || KnownBetter(p, b)) best[c] = p;
             }

@@ -743,9 +743,16 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   - Learning rules (reviews of 943f9a7 and a9e078d): every player votes once for the words he answered (`_ptVoters`),
     agreeing or not; a code's words (`_ptWordsOf`) change only when other words have more players behind them (a
     tie keeps them); the 8 verified codes never take other words (a disagreeing answer is only logged). FM's order
-    is kept per words (`_ptSortByText`, first answer), so a code's order always follows its words. Loans: FM answers "Out On Loan" (SortValue 2) for a loaned-out player (Maxence Lacroix) while
-    memory's contract is the parent club's, so a loanee (`OnLoan`) shows "Out On Loan" and sorts with it, and his
-    answers teach nothing. Waiting answers are dropped on a new in-game date and on close. Once every code has
+    is kept per words (`_ptSortByText`, first answer), so a code's order always follows its words. Loans (fixed after the user's test, 11 Dec): a loanee
+    keeps his own contract's playing time - FM's profile shows Amar Dedić (Lyon, on loan from Newcastle) as "Squad
+    Player", from his Newcastle contract - and only some contracts say "Out On Loan" (Chelsea's own loaned-out players;
+    via the bridge Maxence Lacroix's FullContract is "Out On Loan", his LoanContract "Squad Player"). The first build
+    showed "Out On Loan" for every loanee and sorted him there (Dedić showed FM's "Squad Player" among the "Out On
+    Loan" rows; unscouted Tzolakis showed NFHub's "Out On Loan"). Now a loanee shows his contract's code like everyone.
+    Not proven yet: whether "Out On Loan" is a code of its own or FM's word for the manager's loaned-out players, so an
+    "Out On Loan" answer names only a code no player who isn't on loan has (`_ptLoanOnly`; capa.log "NFHub playing
+    time (loan)" lines - FM's word, memory's code - settle it; the codes line counts loanees per code). A row whose FM
+    answer (shown) differs from memory's words sorts by FM's answer (`_ptSortOf`). Waiting answers are dropped on a new in-game date and on close. Once every code has
     words (or nothing is left to ask: tries used up, nobody left to ask, 150 asks) the background look runs every
     30 s instead of 2 s; every 5 s while FM's references or the self-test aren't ready.
   - Sort (the user: "also i can sort the playing time column"): `SortKey.Playing`, FM's order (`SortValue` per
@@ -813,7 +820,8 @@ database (about 50,000 in the Nov 2026 test save). Each mode keeps its own filte
   Competent, Reasonable…). 11 Dec UI dump (Ianni): the word is SIText `#adjectives-badge` (class
   `coaching-rating-*-text-colour`) in the row's `#adjectives-container`; the 5 Dec layout had a number in `#attribute-value`
   (the first 0.10.23 build looked only for that). Rows are found by `#attribute-name`; where the row's badge (else
-  value) is a word and the name is one of `Staff.Attrs` (by its Label), FM's text is hidden and the
+  value) is a word and the name is one of `Staff.Attrs` (by its Label; FM writes "Analyzing Data", NFHub's label is
+  "Analysing Data": both are matched - the 11 Dec test found it left as "Unsuited"), FM's text is hidden and the
   memory value (1-20) is drawn in its place, right-aligned, in FM's resolved colour and size for that row. FM's
   text isn't changed: SIText styles its text asynchronously (m_preStyledText, m_onStylingRequestComplete) and would
   put the word back. Rows are recycled, so every row is checked again 3 times a second. capa.log "staff attribute

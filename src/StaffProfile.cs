@@ -290,7 +290,15 @@ namespace FM27CAPA
 
         static void PaintAttrs(VisualElement panel)
         {
-            _byLabel ??= Staff.Attrs.ToDictionary(a => a.Label, StringComparer.OrdinalIgnoreCase);
+            if (_byLabel == null)
+            {
+                var d = Staff.Attrs.ToDictionary(a => a.Label, StringComparer.OrdinalIgnoreCase);
+                // FM's English spells it "Analyzing Data" (Scouting tab, 11 Dec); NFHub's label is "Analysing Data"
+                foreach (var a in Staff.Attrs)
+                    if (a.Label.IndexOf("Analys", StringComparison.OrdinalIgnoreCase) >= 0)
+                        d[a.Label.Replace("Analys", "Analyz")] = a;
+                _byLabel = d;
+            }
             var names = UQueryExtensions.Query(panel, "attribute-name", null).ToList();
             var s = _s;
             var seen = new List<string>();
