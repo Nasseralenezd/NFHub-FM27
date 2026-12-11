@@ -229,10 +229,10 @@ namespace FM27CAPA
         /// FM's staff profile (attribute numbers, the job ratings in Preferred Jobs) in NFHub's own attribute colours
         /// (Attr), so FM's staff profile and NFHub's staff page show one number in one colour. Skin: the user's attribute
         /// colours as NFHub writes them on the paper; the paper is decided here once FM's screen has shown which it is,
-        /// if NFHub hasn't opened yet (Decide, as NFHub's first open would). Classic: NFHub Classic's attribute colours.
+        /// if NFHub hasn't opened yet (Decide, as NFHub's first open would). Classic: FmAttr (its colours on dark paper, darker on light).
         public static Color FmStaffAttr(int v)
         {
-            if (!Skin) return Projection.AttrColor(v);
+            if (!Skin) return FmAttr(v);   // Classic: its colours on dark paper (= its staff page), darker on light paper (0.10.4)
             if (!_decided) { _ = FmLight; if (_paper >= 0) Decide(null); }
             return BandRead[BandOf(v)];
         }
