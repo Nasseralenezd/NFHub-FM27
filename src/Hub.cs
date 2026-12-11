@@ -46,9 +46,11 @@ namespace FM27CAPA
             public readonly int[] StaffAttrMin = new int[AttrSlots];
             public Staff.Role Role = Staff.Role.Any;
             public bool JobMatch = true;           // with a Role: only people whose job is that job (or who want it, as free agents)
+            public Staff.Train Train = Staff.Train.None;   // TRAINING ROLES (0.10.23): a training category, the list best first
+            public int TrainMinHalves;             // with a category: NFHub's stars at least, in half stars (0 = any)
         }
 
-        enum SortKey { Name, Age, CA, PA, FmPa, Growth, Role, Contract, Pos, Club, Nation, Value, PlayerRole, Playing }   // Role: staff jobs; PlayerRole: the role search, Playing: PLAYING TIME (0.10.23)
+        enum SortKey { Name, Age, CA, PA, FmPa, Growth, Role, Contract, Pos, Club, Nation, Value, PlayerRole, Playing, Training }   // Role: staff jobs; PlayerRole: the role search, Playing: PLAYING TIME, Training: TRAINING ROLES (0.10.23)
 
         class RowUi
         {
@@ -61,6 +63,8 @@ namespace FM27CAPA
             public bool LnMem, LnGone;           // L: memory's loan (PaintPlaying), FM's club says he's back (FetchExtras)
             public VisualElement RoleBox, RoleBar;   // 0.10.23: the ROLE cell (shown while a role is picked) and its Skin value bar
             public Label RoleAb, RolePos, RoleNum;   // role ability, where, NFHub's 1-20 number
+            public VisualElement ValueBox;          // VALUE's cell: staff with a training category picked get stars before the text
+            public Th.StarRow Stars;
         }
 
         /// Contract end as a sortable number (year * 400 + day of year); int.MaxValue = none (free agent, or no end date).
@@ -800,6 +804,7 @@ namespace FM27CAPA
         /// their job and club come from FM row by row (nothing to sort the whole list by).
         static bool SortableNow(SortKey key) =>
             key == SortKey.PlayerRole ? !_staffMode && F.RolePhase >= 0   // 0.10.23: ROLE sorts while a role is picked
+            : key == SortKey.Training ? _staffMode && F.Train != Staff.Train.None   // 0.10.23: TRAINING ROLES, while a category is picked
             : !_staffMode || !(key is SortKey.Pos or SortKey.Club or SortKey.Value or SortKey.FmPa or SortKey.Contract or SortKey.Playing);
 
         /// The first click on a header: A-Z for names, clubs, nations, positions (goalkeepers first), the soonest contract
@@ -858,6 +863,7 @@ namespace FM27CAPA
                 bool soon = end.HasValue && GameDate.Today.HasValue && end.Value <= GameDate.Today.Value.AddMonths(12);
                 row.Contract.style.color = new StyleColor(!end.HasValue ? Dim : soon ? Th.Hex("#F0A04B") : Txt);
                 row.Club.text = ""; row.Value.text = CachedValueText(p) ?? "";   // FM's value if a VALUE sort or an earlier page asked it
+                Th.ShowStars(row.Stars, -1);   // 0.10.23: the stars are staff's (TRAINING ROLES); the rows are shared
                 PaintPlaying(row, p);   // 0.10.23: the contract's playing time, FM's earlier answer until it answers again
                 row.Nation.text = MemReader.NationById(p.Nation)?.Adj ?? "";   // from memory (no FM request)
                 row.Pos.style.color = new StyleColor(Txt); row.Club.style.color = new StyleColor(Txt);   // staff mode dims some
@@ -1826,7 +1832,7 @@ namespace FM27CAPA
             void W(VisualElement e, float w) { if (!(e is null)) e.style.width = new StyleLength(w); }
             // the header cells (sort buttons since 0.10.7: their width, not their label's)
             W(HdrCell("POSITION"), pos); W(HdrCell("CLUB"), club); W(HdrCell("NATION"), nation); W(HdrCell("VALUE"), value);
-            foreach (var r in _rows) { W(r.Pos, pos); W(r.Club, club); W(r.Nation, nation); W(r.Value, value); }
+            foreach (var r in _rows) { W(r.Pos, pos); W(r.Club, club); W(r.Nation, nation); W(r.ValueBox, value); if (!_staffMode) Th.ShowStars(r.Stars, -1); }
             // FM's potential estimate and the contract end: players only
             Show(_hdrFmPa, !_staffMode);
             Show(_hdrContract, !_staffMode);
@@ -1854,6 +1860,7 @@ namespace FM27CAPA
             (_sort, _desc) = _modeSorts[mode];
             if (_sort == SortKey.Role && (!staff || F.Role == Staff.Role.Any)) (_sort, _desc) = (staff ? SortKey.CA : SortKey.PA, true);
             if (_sort == SortKey.PlayerRole && (staff || F.RolePhase < 0)) (_sort, _desc) = (staff || _clubMode ? SortKey.CA : SortKey.PA, true);   // 0.10.23
+            if (_sort == SortKey.Training && (!staff || F.Train == Staff.Train.None)) (_sort, _desc) = (staff ? SortKey.CA : SortKey.PA, true);   // 0.10.23
             if (!SortableNow(_sort)) (_sort, _desc) = (SortKey.CA, true);   // staff: no position / club / value sort
             RefreshTree();   // most people of the mode now shown first; leagues and clubs only for players
             RefreshAll();
@@ -2059,7 +2066,24 @@ namespace FM27CAPA
             box.Add(ptBox);
             row.Playing = pt;
             row.PlayingBox = ptBox;
-            row.Value = Cell("VALUE");
+            // VALUE = the text; staff with a training category picked get NFHub's stars before it (0.10.23, TRAINING ROLES)
+            var valBox = new VisualElement { pickingMode = PickingMode.Ignore };
+            Ui.Row(valBox);
+            valBox.style.width = new StyleLength(ColWidth("VALUE"));
+            valBox.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            row.Stars = Th.NewStars(15f);
+            Ui.Margin(row.Stars.Root, 0f, 0f, 8f, 0f);
+            valBox.Add(row.Stars.Root);
+            var val = Th.Text("", 13f, Txt, false);
+            val.style.flexShrink = new StyleFloat(1f);
+            val.style.minWidth = new StyleLength(0f);
+            val.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            val.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
+            val.style.textOverflow = new StyleEnum<TextOverflow>(TextOverflow.Ellipsis);
+            valBox.Add(val);
+            box.Add(valBox);
+            row.Value = val;
+            row.ValueBox = valBox;
             _rows.Add(row);
             _rowsBox.Add(box);
         }
@@ -2105,6 +2129,7 @@ namespace FM27CAPA
         {
             string t = Cols.First(c => c.sort == key).title;
             if (!_staffMode) return t;
+            if (key == SortKey.Value && F.Train != Staff.Train.None) return "TRAINING: " + Staff.TrainName(F.Train).ToUpperInvariant();   // 0.10.23
             return key == SortKey.Pos ? "JOB" : key == SortKey.Value ? (F.Role != Staff.Role.Any ? "ROLE RATING" : "BEST AT") : t;
         }
 

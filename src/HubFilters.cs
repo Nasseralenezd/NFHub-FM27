@@ -8,7 +8,7 @@ namespace FM27CAPA
 {
     /// NFHub filters (0.7): a top bar (mode, name, FILTERS, count, paging), a row of active filters
     /// as removable chips, and the big filter screen that opens over the list - four columns
-    /// (basics, positions / role, nationality, attributes) and one search box that narrows all
+    /// (basics, positions / role, nationality, attributes; staff also TRAINING ROLES after role, 0.10.23) and one search box that narrows all
     /// of them ("pace", "fra", "dc", "wonderkid"). Everything filters the whole database from
     /// memory; results update live behind the screen.
     ///
@@ -263,7 +263,7 @@ namespace FM27CAPA
         static void ClearAllFilters()
         {
             F = NewFilters();
-            if (_staffMode && _sort == SortKey.Role) SetSort(SortKey.CA, true);
+            if (_staffMode && _sort is SortKey.Role or SortKey.Training) SetSort(SortKey.CA, true);
             if (!_staffMode && _sort == SortKey.PlayerRole) SetSort(RoleOffSort, true);   // 0.10.23
             _logQuery = "filters cleared";
             FiltersChanged("clear all");
@@ -367,8 +367,14 @@ namespace FM27CAPA
                     }
                 else if (f.Leagues.Count > 3) l.Add(($"{f.Leagues.Count} leagues", () => F.Leagues.Clear()));
             }
-            else if (f.Role != Staff.Role.Any)
-                l.Add(((f.JobMatch ? "Job: " : "Rated as: ") + Staff.RoleName(f.Role), () => { F.Role = Staff.Role.Any; if (_sort == SortKey.Role) SetSort(SortKey.CA, true); }));
+            else
+            {
+                if (f.Role != Staff.Role.Any)
+                    l.Add(((f.JobMatch ? "Job: " : "Rated as: ") + Staff.RoleName(f.Role), () => { F.Role = Staff.Role.Any; FixStaffSort(); }));
+                if (f.Train != Staff.Train.None)   // 0.10.23: TRAINING ROLES
+                    l.Add(("Training: " + Staff.TrainName(f.Train) + (f.TrainMinHalves > 0 ? $", {f.TrainMinHalves / 2.0:0.#}+ stars" : ""),
+                        () => { F.Train = Staff.Train.None; F.TrainMinHalves = 0; FixStaffSort(); }));
+            }
             if (f.Nations.Count > 0 && f.Nations.Count <= 3)
                 foreach (var id in f.Nations.ToList())
                 {
@@ -530,6 +536,7 @@ namespace FM27CAPA
             cols.Add(BuildBasicsColumn());
             cols.Add(BuildPositionsColumn());
             cols.Add(BuildRoleColumn());
+            cols.Add(BuildTrainColumn());   // 0.10.23: TRAINING ROLES (staff), between ROLE and NATIONALITY (the user's spot)
             cols.Add(BuildPlaceColumn());   // nationality, league and club in one tree (0.9.6)
             cols.Add(BuildAttributesColumn());
             p.Add(cols);
@@ -868,7 +875,8 @@ namespace FM27CAPA
              .Append(',').Append(f.PaMin).Append(',').Append(f.PaMax).Append(',').Append(f.GrowthMin).Append(',').Append(f.FreeAgents)
              .Append(',').Append(f.PosMin).Append(',').Append(f.Foot).Append(',').Append(f.UnderMin).Append(',').Append(f.ContractMonths)
              .Append(',').Append(f.Role).Append(',').Append(f.JobMatch).Append(',').Append(f.LoanListed).Append(',').Append(f.TransferListed).Append(',').Append(f.Loans).Append(',').Append(f.Newgens)
-             .Append(',').Append(f.RolePhase >= 0 ? $"{f.RolePhase}.{f.RoleBit}.{f.RoleMin}" : "-").Append('|');   // 0.10.23: no role = no trace
+             .Append(',').Append(f.RolePhase >= 0 ? $"{f.RolePhase}.{f.RoleBit}.{f.RoleMin}" : "-")   // 0.10.23: no role = no trace
+             .Append(',').Append(f.Train != Staff.Train.None ? $"{f.Train}.{f.TrainMinHalves}" : "-").Append('|');   // 0.10.23: TRAINING ROLES
             foreach (var x in f.PersLabels.OrderBy(x => x, StringComparer.Ordinal)) s.Append(x).Append(',');
             s.Append('|');
             foreach (var x in f.Nations.OrderBy(x => x)) s.Append(x).Append(',');
@@ -979,7 +987,7 @@ namespace FM27CAPA
                     {
                         F.Role = F.Role == rl ? Staff.Role.Any : rl;
                         if (F.Role != Staff.Role.Any) SetSort(SortKey.Role, true);
-                        else if (_sort == SortKey.Role) SetSort(SortKey.CA, true);
+                        else FixStaffSort();
                         FiltersChanged("role");
                     }, 148f, 12f);
                     Ui.Margin(chip, 0f, 0f, 6f, 6f);
@@ -999,6 +1007,83 @@ namespace FM27CAPA
             Ui.Margin(board, 0f, 10f, 0f, 0f);
             c.Add(board);
             return c;
+        }
+
+        // ---- TRAINING ROLES (0.10.23, staff): FM27's nine training categories (Training > Coach Assignments). A pick sorts the
+        // list by NFHub's rating for it, best first, with NFHub's stars in the last column; with a job picked too the job
+        // stays a filter ("Only people in this job"). The last of the two picked decides the sort (FixStaffSort when one goes).
+
+        static Label _trainTrains;   // what the picked category trains (FM's tooltip)
+
+        static VisualElement BuildTrainColumn()
+        {
+            var c = FilterColumn("TRAINING ROLES", 280f);
+            c.style.flexShrink = new StyleFloat(1f);   // gives way before ATTRIBUTES runs off a narrow screen
+            c.style.minWidth = new StyleLength(220f);
+            _staffOnly.Add(c);
+            var note = Th.Text("pick a training: coaches best first, with FM's stars for it as NFHub works them out (a coach given only that training; FM gives fewer to a coach with more) and the 1-20 number behind them", 11f, Dim);
+            note.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
+            c.Add(note);
+            var scroll = new ScrollView(ScrollViewMode.Vertical);
+            scroll.style.flexGrow = new StyleFloat(1f);
+            Th.Scroll(scroll);   // Skin: FM's thin scroll bar
+            c.Add(scroll);
+            foreach (var group in Staff.TrainGroups)
+            {
+                var head = Th.Text(group.ToUpperInvariant(), 11f, Dim, true);
+                Ui.Margin(head, 0f, 8f, 0f, 4f);
+                var chips = new VisualElement();
+                chips.style.flexDirection = new StyleEnum<FlexDirection>(FlexDirection.Row);
+                chips.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
+                var groupKeys = new List<string>();
+                foreach (var def in Staff.TrainDefs.Where(d => d.Group == group))
+                {
+                    var t = def.T;
+                    string label = group == "Other" ? def.Label : def.Label.Substring(group.Length + 1);   // "Tactical" under ATTACKING
+                    Button chip = null;
+                    chip = Btn(label, () =>
+                    {
+                        F.Train = F.Train == t ? Staff.Train.None : t;
+                        if (F.Train != Staff.Train.None) SetSort(SortKey.Training, true);
+                        else FixStaffSort();
+                        _logQuery = "training " + (F.Train == Staff.Train.None ? "off" : Staff.TrainName(F.Train));
+                        FiltersChanged("training");
+                    }, 116f, 12f);
+                    Ui.Margin(chip, 0f, 0f, 6f, 6f);
+                    _refreshers.Add(() => PaintChip(chip, F.Train == t));
+                    string keys = Fold("training role category coach coaching assignment " + def.Label + " " + def.Fm + " " + def.Short + " "
+                                       + def.Short.Replace("Tec", "Tech") + " " + def.Trains);
+                    _searchRows.Add((chip, keys));
+                    groupKeys.Add(keys);
+                    chips.Add(chip);
+                }
+                _roleHeads.Add((head, groupKeys));   // the group title follows its buttons in FIND
+                scroll.contentContainer.Add(head);
+                scroll.contentContainer.Add(chips);
+            }
+            _trainTrains = Th.Text("", 11f, Dim);
+            _trainTrains.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
+            Ui.Margin(_trainTrains, 0f, 6f, 0f, 0f);
+            _refreshers.Add(() =>
+            {
+                var d = Staff.TrainDefOf(F.Train);
+                _trainTrains.text = d == null ? "" : $"{d.Fm} trains {d.Trains}.";
+                _trainTrains.style.display = new StyleEnum<DisplayStyle>(d == null ? DisplayStyle.None : DisplayStyle.Flex);
+            });
+            scroll.contentContainer.Add(_trainTrains);
+            scroll.contentContainer.Add(Searchable(LabeledChoices("Stars at least (with a training picked)", new[] { "Any", "3", "3.5", "4", "4.5", "5" },
+                () => F.TrainMinHalves <= 0 ? 0 : Math.Max(1, Math.Min(5, F.TrainMinHalves - 5)), v => F.TrainMinHalves = v == 0 ? 0 : v + 5, 44f),
+                "training stars at least minimum coach"));
+            return c;
+        }
+
+        /// A job or training pick went: a sort by the one that went moves to the pick still there, else to CA.
+        static void FixStaffSort()
+        {
+            if (_sort == SortKey.Training && F.Train == Staff.Train.None)
+                SetSort(F.Role != Staff.Role.Any ? SortKey.Role : SortKey.CA, true);
+            else if (_sort == SortKey.Role && F.Role == Staff.Role.Any)
+                SetSort(F.Train != Staff.Train.None ? SortKey.Training : SortKey.CA, true);
         }
 
         // ---- column 3: NATIONALITY · LEAGUE · CLUB (0.9.6) - one tree instead of the nation and club lists.

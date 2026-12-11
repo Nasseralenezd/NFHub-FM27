@@ -59,6 +59,10 @@ The mod only **reads** the game. It never writes to memory and never changes you
   FM's own words. Click the header to sort by it, in FM's order (Star Player first). A player out on loan shows
   his own club's contract with an **L** tag after it (FM itself says "Out On Loan" for your own loaned-out players).
 - **FM underrates:** players whose true PA is well above what FM's scouts believe.
+- **TRAINING ROLES (staff):** pick one of FM's nine trainings (Attacking, Defending and Possession, each Tactical or
+  Technical; Goalkeeping; Fitness; Set Pieces) and every coach in the game is listed best first, with the stars FM's
+  Coach Assignments screen would give him for it and the 1-20 number behind them. Add a job (First-team coach…) to
+  keep only those, or "Stars at least" to keep 4-star coaches and up. The staff page lists all nine.
 - **Player detail:** attributes, position pitch, FM's role ratings, contract, personality, and the photo from
   your face pack. Click the name to open FM's own profile.
 - **Fast:** the list is read when a save loads (a few seconds), then every search is instant. Opening NFHub in a new in-game

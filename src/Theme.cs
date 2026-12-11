@@ -671,6 +671,134 @@ namespace FM27CAPA
             return l;
         }
 
+        // ------------------------------------------------------------ star rows (0.10.23, TRAINING ROLES)
+
+        /// Five stars in a row, like FM's coach stars on Training > Coach Assignments. NFHub draws the star picture itself
+        /// (FM's star style lives with FM's own star control, not on the screen's root): white star pictures tinted FM's gold
+        /// (StarColor) or a faint line colour, a half star = a gold left half over a faint right half.
+        public sealed class StarRow
+        {
+            public VisualElement Root;
+            public readonly Image[] Base = new Image[5], Over = new Image[5];
+        }
+
+        static Texture2D _starFull, _starLeft, _starRight;
+
+        /// Built hidden: ShowStars shows it.
+        public static StarRow NewStars(float size)
+        {
+            var s = new StarRow { Root = new VisualElement { name = "nfhub-stars", pickingMode = PickingMode.Ignore } };
+            Ui.Row(s.Root);
+            s.Root.style.flexShrink = new StyleFloat(0f);
+            s.Root.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            for (int i = 0; i < 5; i++)
+            {
+                var slot = new VisualElement { pickingMode = PickingMode.Ignore };
+                slot.style.width = new StyleLength(size);
+                slot.style.height = new StyleLength(size);
+                slot.style.flexShrink = new StyleFloat(0f);
+                if (i < 4) slot.style.marginRight = new StyleLength(1f);
+                s.Base[i] = StarImage(slot);
+                s.Over[i] = StarImage(slot);
+                s.Root.Add(slot);
+            }
+            return s;
+        }
+
+        static Image StarImage(VisualElement slot)
+        {
+            var img = new Image { scaleMode = ScaleMode.ScaleToFit, pickingMode = PickingMode.Ignore };
+            Ui.Absolute(img, 0f, 0f, 0f, 0f);
+            img.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            slot.Add(img);
+            return img;
+        }
+
+        /// stars 0-5 in halves; below 0 hides the row.
+        public static void ShowStars(StarRow s, double stars)
+        {
+            if (s?.Root is null) return;
+            try
+            {
+                bool on = stars >= 0 && StarPictures();
+                s.Root.style.display = new StyleEnum<DisplayStyle>(on ? DisplayStyle.Flex : DisplayStyle.None);
+                if (!on) return;
+                int halves = (int)Math.Round(stars * 2);
+                Color gold = StarColor(false), faint = Line(0.22f);
+                for (int i = 0; i < 5; i++)
+                {
+                    int h = halves - i * 2;   // 2 or more a full star, 1 a half, 0 or less an empty one
+                    Paint(s.Base[i], h == 1 ? _starLeft : _starFull, h >= 1 ? gold : faint);
+                    if (h == 1) Paint(s.Over[i], _starRight, faint);
+                    else s.Over[i].style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+                }
+            }
+            catch (Exception x) { Log.ErrOnce("NFHub stars", x); }
+        }
+
+        static void Paint(Image img, Texture2D tex, Color c)
+        {
+            img.image = tex;
+            img.tintColor = c;
+            img.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
+        }
+
+        /// The three star pictures (whole, left half, right half), made once: false if they can't be made.
+        static bool StarPictures()
+        {
+            if (!(_starFull is null) && !(_starLeft is null) && !(_starRight is null)) return true;
+            try
+            {
+                _starFull = StarTexture(0);
+                _starLeft = StarTexture(1);
+                _starRight = StarTexture(2);
+                return true;
+            }
+            catch (Exception x) { Log.ErrOnce("NFHub star pictures", x); _starFull = _starLeft = _starRight = null; return false; }
+        }
+
+        /// A white five-pointed star on a clear 32px square (part 0 whole, 1 its left half, 2 its right half), edges
+        /// smoothed by 4 x 4 samples per pixel.
+        static Texture2D StarTexture(int part)
+        {
+            const int N = 32, Sub = 4;
+            double R = 15.5, r = R * 0.42, cx = N / 2.0, cy = N / 2.0 + R * 0.0955;   // centred: the star's top is R up, its feet 0.81 R down
+            var px = new double[10];
+            var py = new double[10];
+            for (int k = 0; k < 10; k++)
+            {
+                double ang = (-90 + 36 * k) * Math.PI / 180, rad = k % 2 == 0 ? R : r;
+                px[k] = cx + rad * Math.Cos(ang);
+                py[k] = cy + rad * Math.Sin(ang);
+            }
+            bool Inside(double x, double y)
+            {
+                bool c = false;
+                for (int i = 0, j = 9; i < 10; j = i++)
+                    if ((py[i] > y) != (py[j] > y) && x < (px[j] - px[i]) * (y - py[i]) / (py[j] - py[i]) + px[i]) c = !c;
+                return c;
+            }
+            var t = new Texture2D(N, N, TextureFormat.RGBA32, false);
+            t.hideFlags = HideFlags.DontUnloadUnusedAsset;   // FM's asset unloads must not free it under the UI (as Facepack)
+            t.wrapMode = TextureWrapMode.Clamp;
+            t.filterMode = FilterMode.Bilinear;
+            for (int y = 0; y < N; y++)
+                for (int x = 0; x < N; x++)
+                {
+                    int n = 0;
+                    for (int sy = 0; sy < Sub; sy++)
+                        for (int sx = 0; sx < Sub; sx++)
+                        {
+                            double fx = x + (sx + 0.5) / Sub, fy = y + (sy + 0.5) / Sub;
+                            if (part == 1 && fx >= cx || part == 2 && fx < cx) continue;
+                            if (Inside(fx, fy)) n++;
+                        }
+                    t.SetPixel(x, N - 1 - y, new Color(1f, 1f, 1f, n / (float)(Sub * Sub)));   // texture rows run bottom up
+                }
+            t.Apply(false, false);
+            return t;
+        }
+
         /// The 3px value bar under a CA / PA number: its share of 200 over 40px, in the number's colour (0.10.1; was blue).
         public static void ValueBar(VisualElement bar, int v)
         {

@@ -824,6 +824,26 @@ database (about 50,000 in the Nov 2026 test save). Each mode keeps its own filte
   job counts only once FM has answered that the person has no club and no national job; a missing
   answer leaves the job unknown, and he stays listed.
 - Presets: Best managers, Top coaches, Top scouts, Young talents (age ≤ 40, PA 150+), Reset.
+- **TRAINING ROLES (0.10.23, the user's request 11 Dec: a box between ROLE and NATIONALITY).** FM27's nine training
+  categories from Training > Coach Assignments (`Staff.Train`, `Staff.TrainDefs`). A pick sorts the list by the
+  category (`SortKey.Training`, `Filters.Train`), puts FM-style stars before the VALUE text (`Th.NewStars` /
+  `Th.ShowStars`: NFHub draws its own star pictures, white 32px textures tinted FM's gold, because FM's
+  `fm-star-rating-star` classes belong to FM's star control and aren't sure to reach NFHub) and the header reads
+  "TRAINING: <category>". A job pick stays a filter; the last of the two picked decides the sort (`FixStaffSort` when
+  one goes). "Stars at least" (`Filters.TrainMinHalves`) keeps 3-5 star coaches. The staff page has a TRAINING box
+  (all nine, best first).
+  - The formula: FMRTE 27.0.1's, as the FM27 live editor copies it (github.com/Jackhamerp24/Football-Manager-27-Editor,
+    TrainingRatings.cs): main coaching area x6 + second x3 (Possession x3 with Tactical / Technical x6), one-area
+    categories x9, + 2 x (Determination + Authority + Motivating) = a sum out of 300. Set Pieces = Set Pieces x6 +
+    Tactical Knowledge x3 (fmcalc FM26/27; FMRTE swaps them). Stars = (sum / 30 + 1) half stars, at most 10 (FM18's
+    bands, tested in game then: 270-300 = 5 stars). The number shown is sum / 15 (1-20).
+  - Checked 11 Dec 2026 with the bridge (read only: `/table` on Coach Assignments gives each assigned coach's
+    `StarRange`, FM value v = 10 + half stars; `/get … contexts=true` gives `BestTrainingCoachingCategoryName`, only
+    for the manager's own club): all 14 Chelsea coaches on one category exact; FM's best category = NFHub's best for
+    all 15 (the human manager and Glenn van der Kraan tie two categories). FMRTE's own rounding (nearest half star) got 4
+    of the 14 wrong; FMRTE's Set Pieces weights make MacPhee best at Possession Tactical (FM: Set Pieces). A coach on
+    two categories gets fewer stars in FM (John Terry 3.5 and 3 where NFHub says 4): NFHub rates a coach on one.
+    FM shows no stars for categories a coach isn't assigned to, so other coaches can't be checked against FM.
 - **FM's staff profile: numbers, not words (0.10.23, `StaffProfile.PaintAttrs`, config `StaffAttributeNumbers`).**
   FM27 (since the 9 Dec update at least; the 5 Dec UI dump had numbers) shows staff attributes as words (Good,
   Competent, Reasonable…). 11 Dec UI dump (Ianni): the word is SIText `#adjectives-badge` (class

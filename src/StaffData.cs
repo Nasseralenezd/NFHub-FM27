@@ -285,6 +285,92 @@ namespace FM27CAPA
         /// "TK 18 · Tac 18 · Att 18": the three highest attributes.
         public static string KeyAttrs(StaffRecord r) =>
             string.Join(" · ", Attrs.Select(a => (a, v: r.Vals[a.Slot])).OrderByDescending(x => x.v).Take(3).Select(x => $"{x.a.Short} {x.v}"));
+
+        // ------------------------------------------------------------ training categories (TRAINING ROLES, 11 Dec 2026)
+
+        /// FM27's nine training categories (Training > Coach Assignments), in FM's column order.
+        public enum Train { None = -1, AttTac, AttTec, DefTac, DefTec, PosTac, PosTec, Gk, Fitness, SetPieces }
+
+        /// One category: FM's name for it, the player attributes it trains (FM's tooltip) and the coach attributes its
+        /// stars come from (whole-number weights; Determination, Authority and Motivating x2 are added to every one).
+        public sealed class TrainDef
+        {
+            public Train T;
+            public string Label, Short, Group, Fm, Trains;
+            public (string key, int w)[] Weights;
+        }
+
+        static TrainDef T(Train t, string label, string sh, string group, string fm, string trains, params (string, int)[] w) =>
+            new TrainDef { T = t, Label = label, Short = sh, Group = group, Fm = fm, Trains = trains, Weights = w };
+
+        /// FM's coach stars per category, as the FM27 live editor works them out "as FMRTE 27.0.1 does" (FMRTE's code, read
+        /// in Nov 2026; github.com/Jackhamerp24/Football-Manager-27-Editor, TrainingRatings.cs): a sum out of 300 - the main
+        /// coaching area x6 and the second x3 (Possession x3 with Tactical / Technical x6), a one-area category x9, plus
+        /// Determination, Authority and Motivating x2 each (Authority took Level of Discipline's place in FM26). Set Pieces:
+        /// Set Pieces x6 + Tactical Knowledge x3 (fmcalc's FM26/27 weights; FMRTE has them the other way round). Stars: half a
+        /// star per 30 points, the first from 0 (FM18's bands, tested in game: 270-300 = 5 stars).
+        /// Checked 11 Dec 2026 against FM's own stars on Coach Assignments for the user's 15 Chelsea coaches (bridge, read
+        /// only): all 14 coaches on one category exact; FM's "Best Training Category" is NFHub's best for all 15 (2 ties).
+        /// FMRTE's rounding (to the nearest half star) got 4 of the 14 wrong, and FMRTE's Set Pieces weights make Austin
+        /// MacPhee best at Possession Tactical where FM says Set Pieces. A coach on two categories gets fewer stars in FM
+        /// (John Terry: 3.5 and 3 where one category would give 4): NFHub rates a coach on one.
+        public static readonly TrainDef[] TrainDefs =
+        {
+            T(Train.AttTac, "Attacking Tactical", "Att Tac", "Attacking", "Attacking - Tactical", "Composure, Flair, Off The Ball",
+                ("Attacking", 6), ("Tactical", 3)),
+            T(Train.AttTec, "Attacking Technical", "Att Tec", "Attacking", "Attacking - Technical", "Crossing, Finishing, Long Shots",
+                ("Attacking", 6), ("Technical", 3)),
+            T(Train.DefTac, "Defending Tactical", "Def Tac", "Defending", "Defending - Tactical", "Aggression, Concentration, Positioning",
+                ("Defending", 6), ("Tactical", 3)),
+            T(Train.DefTec, "Defending Technical", "Def Tec", "Defending", "Defending - Technical", "Marking, Tackling",
+                ("Defending", 6), ("Technical", 3)),
+            T(Train.PosTac, "Possession Tactical", "Pos Tac", "Possession", "Possession - Tactical", "Anticipation, Decisions, Teamwork, Vision",
+                ("Possession", 3), ("Tactical", 6)),
+            T(Train.PosTec, "Possession Technical", "Pos Tec", "Possession", "Possession - Technical", "Dribbling, First Touch, Heading, Passing, Technique",
+                ("Possession", 3), ("Technical", 6)),
+            T(Train.Gk, "Goalkeeping", "GK", "Other", "Goalkeeping - Overall", "Aerial Reach, Anticipation, Command Of Area, Communication, Composure, Concentration, Decisions, First Touch, Handling, Kicking, One On Ones, Passing, Positioning, Reflexes, Rushing Out, Technique, Throwing, Vision",
+                ("GoalkeepingCoaching", 9)),
+            T(Train.Fitness, "Fitness", "Fitness", "Other", "Fitness", "Acceleration, Agility, Balance, Jumping Reach, Natural Fitness, Pace, Stamina, Strength, Work Rate",
+                (Fit, 9)),
+            T(Train.SetPieces, "Set Pieces", "Set Pieces", "Other", "Set Pieces - Overall", "Corners, Free Kick Taking, Long Throws, Penalty Taking",
+                ("SetPieces", 6), (TK, 3)),
+        };
+
+        public static readonly string[] TrainGroups = { "Attacking", "Defending", "Possession", "Other" };
+
+        public static TrainDef TrainDefOf(Train t) => t >= 0 && (int)t < TrainDefs.Length ? TrainDefs[(int)t] : null;
+
+        public static string TrainName(Train t) => TrainDefOf(t)?.Label ?? "";
+
+        /// The category's sum, 15-300 (0 for no category).
+        public static int TrainSum(StaffRecord r, Train t)
+        {
+            var d = TrainDefOf(t);
+            if (d == null) return 0;
+            int sum = 2 * (r.Get(Det) + r.Get(Aut) + r.Get(Mot));
+            foreach (var (key, weight) in d.Weights) sum += weight * r.Get(key);
+            return sum;
+        }
+
+        /// The sum on the 1-20 scale (sum / 15): the number shown next to the stars and the list's order.
+        public static double TrainScore(StaffRecord r, Train t) => TrainSum(r, t) / 15.0;
+
+        /// FM's stars for a coach given only this category, 0.5-5 in halves: half a star per 30 points, the first from 0.
+        public static double TrainStars(StaffRecord r, Train t) => TrainDefOf(t) == null ? 0 : Math.Min(10, TrainSum(r, t) / 30 + 1) / 2.0;
+
+        /// The category this person rates best in (FM's "Best Training Category"); ties: FM's column order (FM's own
+        /// tie-break isn't known: the human manager got Possession Technical, Glenn van der Kraan Attacking Tactical).
+        public static Train BestTrain(StaffRecord r)
+        {
+            var best = Train.AttTac;
+            int top = int.MinValue;
+            foreach (var d in TrainDefs)
+            {
+                int v = TrainSum(r, d.T);
+                if (v > top) { top = v; best = d.T; }
+            }
+            return best;
+        }
     }
 
     static partial class MemReader

@@ -54,6 +54,7 @@ namespace FM27CAPA
                     .Select(j => (slot: Staff.ByKey[F.StaffAttrKey[j]].Slot, min: F.StaffAttrMin[j])).ToArray();
                 bool ageFilter = GameDate.Today.HasValue && (F.AgeMin > 14 || F.AgeMax < AgeTop);
                 var nations = F.Nations.Count > 0 ? F.Nations : null;
+                int trainMin = F.Train != Staff.Train.None ? F.TrainMinHalves : 0;
                 foreach (var s in all)
                 {
                     var r = s.Rec;
@@ -70,6 +71,8 @@ namespace FM27CAPA
                     foreach (var a in slots)
                         if (r.Vals[a.slot] < a.min) { attrsOk = false; break; }
                     if (!attrsOk) continue;
+                    // TRAINING ROLES (0.10.23): NFHub's stars for the category at least
+                    if (trainMin > 0 && Staff.TrainStars(r, F.Train) * 2 < trainMin) continue;
                     if (q.Length > 0 && (s.Search == null || s.Search.IndexOf(q, StringComparison.Ordinal) < 0)) continue;
                     if (KnownBoard(s) && !(before?.Contains(s.Index) ?? false)) { boardHidden++; continue; }   // president, owner, chairperson... (HubBoard)
                     if (JobMismatch(s) && !(before?.Contains(s.Index) ?? false)) { jobHidden++; continue; }   // another job (a head coach in a coach search)
@@ -77,6 +80,8 @@ namespace FM27CAPA
                 }
                 if (_sort == SortKey.Role)
                     foreach (var s in res) s.SortScore = Staff.Score(s.Rec, F.Role);   // once per person, not per comparison
+                else if (_sort == SortKey.Training)
+                    foreach (var s in res) s.SortScore = Staff.TrainScore(s.Rec, F.Train);   // 0.10.23: TRAINING ROLES
                 res.Sort(StaffComparer());
             }
             _staffResults = res;
@@ -98,7 +103,9 @@ namespace FM27CAPA
             RebuildChips();
             if (_logQuery != null)
             {
-                Log.W($"NFHub staff {_logQuery}: {res.Count} matches (role {F.Role}, age {F.AgeMin}-{F.AgeMax}, CA {F.CaMin}-{F.CaMax}, PA {F.PaMin}-{F.PaMax}; {DescribeFilters()})");
+                string train = F.Train == Staff.Train.None ? "" : $", training {F.Train}" + (F.TrainMinHalves > 0 ? $" {F.TrainMinHalves / 2.0:0.#}+ stars" : "")
+                    + (res.Count > 0 ? $", top {res[0].Name} {Staff.TrainScore(res[0].Rec, F.Train):0.0} = {Staff.TrainStars(res[0].Rec, F.Train):0.#} stars" : "");
+                Log.W($"NFHub staff {_logQuery}: {res.Count} matches (role {F.Role}{train}, sort {_sort}, age {F.AgeMin}-{F.AgeMax}, CA {F.CaMin}-{F.CaMax}, PA {F.PaMin}-{F.PaMax}; {DescribeFilters()})");
                 _logQuery = null;
             }
         }
@@ -114,7 +121,7 @@ namespace FM27CAPA
                 SortKey.Age => (a, b) => Dob(b).CompareTo(Dob(a)),
                 SortKey.CA => (a, b) => a.Rec.CA.CompareTo(b.Rec.CA),
                 SortKey.Growth => (a, b) => (a.Rec.PA - a.Rec.CA).CompareTo(b.Rec.PA - b.Rec.CA),
-                SortKey.Role => (a, b) => a.SortScore.CompareTo(b.SortScore),
+                SortKey.Role or SortKey.Training => (a, b) => a.SortScore.CompareTo(b.SortScore),
                 SortKey.Nation => (a, b) => NationRank(a.Nation).CompareTo(NationRank(b.Nation)),
                 _ => (a, b) => a.Rec.PA.CompareTo(b.Rec.PA),
             };
@@ -136,9 +143,15 @@ namespace FM27CAPA
             };
         }
 
-        /// The last column: the chosen role's rating, or the two roles this person rates best in.
-        static string RoleText(StaffRecord r) =>
-            F.Role != Staff.Role.Any ? $"{Staff.RoleName(F.Role)} {Staff.Rating(r, F.Role):0.0}" : Staff.BestAt(r);
+        /// The last column: the chosen role's rating, or the two roles this person rates best in. With a training
+        /// category (0.10.23) the stars come first (Th.ShowStars) and the text is the category's 1-20 score, then the job's.
+        static string RoleText(StaffRecord r)
+        {
+            string job = F.Role != Staff.Role.Any ? $"{Staff.RoleName(F.Role)} {Staff.Rating(r, F.Role):0.0}" : null;
+            if (F.Train == Staff.Train.None) return job ?? Staff.BestAt(r);
+            string t = Staff.TrainScore(r, F.Train).ToString("0.0", CultureInfo.InvariantCulture);
+            return job == null ? t : t + "   ·   " + job;
+        }
 
         // ------------------------------------------------------------ results page
 
@@ -197,6 +210,7 @@ namespace FM27CAPA
                 row.Nation.text = MemReader.NationById(s.Nation)?.Adj ?? "";   // from memory (no FM request)
                 row.Pos.style.color = new StyleColor(Txt); row.Club.style.color = new StyleColor(Txt);
                 row.Value.text = RoleText(r);
+                Th.ShowStars(row.Stars, F.Train != Staff.Train.None ? Staff.TrainStars(r, F.Train) : -1);   // 0.10.23: TRAINING ROLES
                 bool test = ExpectedStaffName(s).Length > 0;
                 var rw = row; var st = s;
                 _rowFetch[i] = () => FetchStaffExtras(rw, st, gen, test);   // asked once the row is on screen
@@ -387,7 +401,7 @@ namespace FM27CAPA
 
         // ------------------------------------------------------------ staff detail
 
-        static VisualElement _sdetailCol, _sAttrs, _sRoles;
+        static VisualElement _sdetailCol, _sAttrs, _sRoles, _sTrain;
         static StaffInfo _sdetail;
         static Label _sName, _sNameHint, _sSub, _sJob, _sClub, _sNation, _sCa, _sPa, _sGrowth, _sBest, _sBestNum, _sNote, _sOpenNote;
         static Image _sPhoto;                     // facepack photo (DF11 and similar packs include staff)
@@ -413,7 +427,8 @@ namespace FM27CAPA
             UpdateStepper();
             RenderStaffDetail();
             FetchStaffDetailExtras(s);
-            Log.W($"NFHub staff detail: {s.Name} (index {s.Index}, CA {s.Rec.CA}, PA {s.Rec.PA}, best at {Staff.BestAt(s.Rec)})");
+            var bt = Staff.BestTrain(s.Rec);
+            Log.W($"NFHub staff detail: {s.Name} (index {s.Index}, CA {s.Rec.CA}, PA {s.Rec.PA}, best at {Staff.BestAt(s.Rec)}; best training {Staff.TrainName(bt)} {Staff.TrainScore(s.Rec, bt):0.0} = {Staff.TrainStars(s.Rec, bt):0.#} stars)");
         }
 
         /// From DetailTick while the staff detail is open.
@@ -605,6 +620,24 @@ namespace FM27CAPA
                 rcol.Add(row);
             }
 
+            // TRAINING (0.10.23): NFHub's stars for each training category, best first (the top one = FM's "Best Training Category")
+            _sTrain.Clear();
+            foreach (var (d, score) in Staff.TrainDefs.Select(d => (d, score: Staff.TrainScore(r, d.T))).OrderByDescending(x => x.score))
+            {
+                var row = new VisualElement();
+                Ui.Row(row);
+                row.style.height = new StyleLength(21f);
+                var name = Th.Text(d.Label, 13f, Txt);
+                name.style.width = new StyleLength(150f);
+                var stars = Th.NewStars(13f);
+                Th.ShowStars(stars, Staff.TrainStars(r, d.T));
+                var val = Th.Text(score.ToString("0.0", CultureInfo.InvariantCulture), 14f, Th.Attr(Staff.Round(score)), true);
+                val.style.width = new StyleLength(40f);
+                val.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleRight);
+                row.Add(name); row.Add(stars.Root); row.Add(val);
+                _sTrain.Add(row);
+            }
+
             // attributes in FM's four groups
             _sAttrs.Clear();
             foreach (var group in Staff.Groups)
@@ -634,6 +667,8 @@ namespace FM27CAPA
             }
 
             _sNote.text = "Role ratings are NFHub's own: the average of the attributes each role needs (not FM's stars). " +
+                          "Training stars are FM's coach stars (Training > Coach Assignments) as NFHub works them out, for a coach given only that " +
+                          "training (FM gives fewer to a coach with more); the number is the same rating on 1-20. " +
                           "Staff CA/PA come from the game's memory; FM doesn't show them anywhere, so they can't be checked on an FM screen. " +
                           "Attributes FM hides for this person (unscouted) are shown anyway.";
         }
@@ -761,6 +796,20 @@ namespace FM27CAPA
             _sRoles.style.alignItems = new StyleEnum<Align>(Align.FlexStart);
             roleBox.Add(_sRoles);
             attrRow.Add(roleBox);
+
+            // TRAINING (0.10.23): the nine training categories with NFHub's stars, in the same kind of box
+            var trainBox = new VisualElement { name = "nfhub-staff-training" };
+            Ui.Column(trainBox);
+            Th.Box(trainBox, Th.Hex("#161B22"), 8f, Th.Hex("#FFFFFF", 0.08f), 1f);
+            Ui.Pad(trainBox, 16f, 10f);
+            Ui.Margin(trainBox, 8f, 0f, 0f, 10f);
+            var th = Th.Text("TRAINING  (FM'S STARS, ONE TRAINING EACH)", 11f, Dim, true);
+            Ui.Margin(th, 0f, 0f, 0f, 6f);
+            trainBox.Add(th);
+            _sTrain = new VisualElement();
+            Ui.Column(_sTrain);
+            trainBox.Add(_sTrain);
+            attrRow.Add(trainBox);
             body.Add(attrRow);
 
             _sNote = Th.Text("", 11f, Dim);
