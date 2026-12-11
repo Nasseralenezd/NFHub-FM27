@@ -397,7 +397,7 @@ namespace FM27CAPA
 
         static void PaintCards(VisualElement root)
         {
-            var layer = Ui.Q(root, "FloatingElement", null);
+            var layer = FloatingLayer(root);
             if (layer is null || layer.childCount == 0) return;
             var tiles = UQueryExtensions.Query(layer, "NonPlayerAttributes", (string)null).ToList();
             for (int i = 0; i < tiles.Count; i++)
@@ -419,6 +419,19 @@ namespace FM27CAPA
                     Log.W($"staff card: '{name}' not found ({how}) - FM's words stay");
                 }
             }
+        }
+
+        /// FM's floating layer (#FloatingElement): a child of the main document's root, looked for there first (a query
+        /// would walk the whole screen first, every pass, with no card open).
+        static VisualElement FloatingLayer(VisualElement root)
+        {
+            int n = root.hierarchy.childCount;
+            for (int i = n - 1; i >= 0; i--)
+            {
+                var c = root.hierarchy.ElementAt(i);
+                if (!(c is null) && c.name == "FloatingElement") return c;
+            }
+            return Ui.Q(root, "FloatingElement", null);
         }
 
         /// The card's big name (class fm-universe-regular-18px in the card's header), from the card around the tile.
@@ -476,7 +489,8 @@ namespace FM27CAPA
                 if (s != null) { how = (rowItem ? "the table row's item " : "binding ") + at + $" ({up + 1} up)"; return s; }
                 if (rowItem) break;   // never on to the list: its other items are other people
             }
-            var byRow = TableColumns.StaffByRowName(name);
+            // the person the same name's table row showed - only when the card's bindings named no one else
+            var byRow = notes.Count == 0 ? TableColumns.StaffByRowName(name) : null;
             if (byRow != null) { how = "the table row with that name" + (notes.Count > 0 ? "; card bindings: " + string.Join(", ", notes) : ""); return byRow; }
             how = notes.Count > 0 ? "card bindings: " + string.Join(", ", notes) : "no person on the card's bindings";
             return null;

@@ -52,9 +52,9 @@ namespace FM27CAPA
         static readonly Dictionary<IntPtr, (string id, int ver)> _boxState = new();
         static readonly Dictionary<IntPtr, (IntPtr pos, IntPtr ab, IntPtr po)> _rowCells = new();
         static readonly HashSet<IntPtr> _staffRows = new();                          // rows with our staff numbers (FM's words hidden)
-        static readonly Dictionary<string, (int idx, float at, bool dup)> _rowNames = new();   // a staff row's name -> who, for the hover card
+        static readonly Dictionary<string, (int idx, float at, float dupUntil)> _rowNames = new();   // a staff row's name -> who, for the hover card
         static readonly HashSet<string> _staffLogged = new();
-        static int _staffLogs;
+        static int _staffColLogs, _staffWarnLogs, _staffRowLogs;   // separate budgets: one busy table can't silence another
         static readonly IntPtr StaffMark = new IntPtr(-1);   // _rowCells: the row is painted as a staff row
         static float _next, _nextPrune;
         static int _tick;
@@ -259,9 +259,9 @@ namespace FM27CAPA
             if (ti.AttrCols.Count > 0)
             {
                 string sig = string.Join(", ", ti.AttrCols.ConvertAll(c => c.a.Label));
-                if (_staffLogs < 12 && _staffLogged.Add("cols/" + sig))
+                if (_staffColLogs < 12 && _staffLogged.Add("cols/" + sig))
                 {
-                    _staffLogs++;
+                    _staffColLogs++;
                     Log.W($"staff table: {ti.AttrCols.Count} attribute columns ({sig}); Name column {(ti.NameCol is null ? "not found" : "found")}" +
                           "; staff rows get numbers for FM's words and CA / PA at the right of the first attribute cell");
                 }
@@ -644,8 +644,9 @@ namespace FM27CAPA
         /// for FM's hover card, opened from that row.
         public static StaffInfo StaffByRowName(string name)
         {
-            if (string.IsNullOrEmpty(name) || !_rowNames.TryGetValue(name, out var e) || e.dup) return null;
-            if (Time.realtimeSinceStartup - e.at > 10f) return null;
+            if (string.IsNullOrEmpty(name) || !_rowNames.TryGetValue(name, out var e) || e.idx < 0) return null;
+            float now = Time.realtimeSinceStartup;
+            if (now - e.at > 10f || now < e.dupUntil) return null;
             return MemReader.StaffByIndex(e.idx);
         }
 
@@ -684,9 +685,9 @@ namespace FM27CAPA
             string shown = NameText(nameCell);
             if (s != null && shown.Length > 0 && !Staff.SameName(s, shown))
             {
-                if (_staffLogs < 30 && _staffLogged.Add("name/" + s.Index + "/" + shown))
+                if (_staffWarnLogs < 20 && _staffLogged.Add("name/" + s.Index + "/" + shown))
                 {
-                    _staffLogs++;
+                    _staffWarnLogs++;
                     Log.W($"staff table: the row says '{shown}', its reference is {s.Name} (index {s.Index}) - FM's words stay");
                 }
                 s = null;
@@ -713,27 +714,31 @@ namespace FM27CAPA
                 vals.Add((cell, a, badge, word, v));
             }
             bool trust = s != null && !(known >= 3 && fit * 2 < known) && (shown.Length > 0 || known >= 3);
-            if (s != null && !trust && _staffLogs < 30 && _staffLogged.Add("fit/" + s.Index))
+            if (s != null && !trust && _staffWarnLogs < 20 && _staffLogged.Add("fit/" + s.Index))
             {
-                _staffLogs++;
+                _staffWarnLogs++;
                 Log.W($"staff table: FM's words don't fit {s.Name}'s values ({fit} of {known}) - FM's words stay");
             }
             bool nums = trust && Plugin.StaffAttributeNumbers.Value;
             foreach (var (cell, a, badge, word, v) in vals) PaintStaffCell(cell, badge, nums && a != null && Staff.IsWord(word) && v >= 1 && v <= 20 ? v : 0);
             if (!(boxCell is null)) PaintStaffBox(boxCell, trust ? s : null);
+            // the name -> person map for FM's hover card: a name seen on two people (or on a row not trusted, -1) in
+            // the last 10 s is no one's for 10 s
+            if (shown.Length > 0)
+            {
+                float t0 = Time.realtimeSinceStartup;
+                int idx = trust ? s.Index : -1;
+                bool had = _rowNames.TryGetValue(shown, out var was2) && t0 - was2.at < 10f;
+                _rowNames[shown] = (idx, t0, had && was2.idx != idx ? t0 + 10f : had ? was2.dupUntil : 0f);
+            }
             if (trust)
             {
                 StatPersons++;
-                if (shown.Length > 0)
+                int attrCells = cells.FindAll(x => x.a != null).Count;
+                if (attrCells > 0 && _staffRowLogs < 30 && _staffLogged.Add("row/" + s.Index))
                 {
-                    float t0 = Time.realtimeSinceStartup;
-                    bool dup = _rowNames.TryGetValue(shown, out var had) && had.idx != s.Index && t0 - had.at < 10f;
-                    _rowNames[shown] = (s.Index, t0, dup || (had.dup && t0 - had.at < 10f));
-                }
-                if (_staffLogs < 30 && _staffLogged.Add("row/" + s.Index))
-                {
-                    _staffLogs++;
-                    Log.W($"staff table: {s.Name} (index {s.Index}, CA {s.Rec.CA}, PA {s.Rec.PA}): {cells.FindAll(x => x.a != null).Count} attribute cells" +
+                    _staffRowLogs++;
+                    Log.W($"staff table: {s.Name} (index {s.Index}, CA {s.Rec.CA}, PA {s.Rec.PA}): {attrCells} attribute cells" +
                           (known > 0 ? $", FM's words fit {fit} of {known}" : ""));
                 }
             }
