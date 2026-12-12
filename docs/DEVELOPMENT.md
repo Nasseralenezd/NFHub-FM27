@@ -1023,3 +1023,6 @@ table, index, people, references and date, and locates the new save's database a
   Run 12 Dec (bin 5c356a4c): "check: FM's loaded UI files give the same template (7150 loaded, 1 named
   PersonPicture)" - the same object as the screen's, the only one of that name; Tiago da Silva's face shown after
   0.4 s, no errors. That screen still had a person picture (a 24px list row), so the fallback branch itself didn't run.
+  Why it holds anyway: FM's UI preload bundles (fm_Data/StreamingAssets/aa/StandaloneWindows64/
+  ui-visualtreeassets_assets_*visualtreeassetpreload.bundle) hold PersonPicture once, in the global group; "7150
+  loaded" = global 2007 + gameworld 5143, so FM keeps those groups loaded whatever screens have shown.
