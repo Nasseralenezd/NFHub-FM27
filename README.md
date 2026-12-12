@@ -226,7 +226,7 @@ the user folder of your last save if you moved it. If your pack is somewhere els
 folder. A player whose id has no picture in your pack has no photo in FM either. Newgens are the exception: FM
 draws their face, and NFHub shows it too (`FmFaces`).
 
-A newgen still shows only initials? The log lines that start with `FM face:` say why (see the logs below).
+A newgen still shows only initials? The lines with `FM face:` in the log say why (see the logs below).
 </details>
 
 <details>
