@@ -208,12 +208,13 @@ namespace FM27CAPA
             var a = new NewgenAsk { P = p, Group = group, Made = p.MadeThisSession, Mem = p.Newgen, Expect = ExpectedName(p), Session = _ngSession, Uid2Now = -1 };
             try
             {
-                var b = new byte[NgDumpLen];
-                if (MemReader.ReadMem(p.Ptr - NgDumpBefore, b, NgDumpLen)) { a.Bytes = b; a.BytesFrom = -NgDumpBefore; }
+                // 0.10.25: a "player + staff" person's player part is p.Shift further down: the dump starts that much lower
+                var b = new byte[NgDumpLen + p.Shift];
+                if (MemReader.ReadMem(p.Ptr - p.Shift - NgDumpBefore, b, b.Length)) { a.Bytes = b; a.BytesFrom = -(NgDumpBefore + p.Shift); }
                 else
                 {
-                    b = new byte[NgDumpLenShort];
-                    if (MemReader.ReadMem(p.Ptr - NgDumpBeforeShort, b, NgDumpLenShort)) { a.Bytes = b; a.BytesFrom = -NgDumpBeforeShort; }
+                    b = new byte[NgDumpLenShort + p.Shift];
+                    if (MemReader.ReadMem(p.Ptr - p.Shift - NgDumpBeforeShort, b, b.Length)) { a.Bytes = b; a.BytesFrom = -(NgDumpBeforeShort + p.Shift); }
                 }
                 if (a.Bytes != null) a.Uid2Now = BitConverter.ToInt32(a.Bytes, -a.BytesFrom + 0x10);
             }
@@ -297,7 +298,7 @@ namespace FM27CAPA
                         if (a.Bytes != null) foreach (var b in a.Bytes) hex.Append(b.ToString("x2"));
                         bool? f = fm(a);
                         sw.WriteLine(string.Join("\t",
-                            a.Group, p.Index, (uint)p.Uid, a.Made ? 0 : (uint)p.Uid, a.Uid2Now, Tsv(p.Name), p.Rec.DobYear, p.Rec.DobDay,
+                            a.Group, p.Index, (uint)p.Uid, a.Made ? "0" : p.MadeId ? "2100000000+" : ((uint)p.Uid).ToString(), a.Uid2Now, Tsv(p.Name), p.Rec.DobYear, p.Rec.DobDay,   // 0.10.25: uid2_at_read for MadeId
                             GameDate.AgeOf(p.Rec)?.ToString() ?? "", p.Rec.CA, p.Rec.PA, p.Club, p.Female ? 1 : 0, a.Mem ? 1 : 0, a.Kind,
                             Tsv(a.Regen), a.RegenNull ? 1 : 0, Tsv(Clean(a.FmName)), nameOk(a) ? 1 : 0, f.HasValue ? (f.Value ? "1" : "0") : "",
                             a.Bytes != null ? a.BytesFrom.ToString() : "", hex.ToString()));

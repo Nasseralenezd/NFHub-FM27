@@ -11,6 +11,9 @@ namespace FM27CAPA
     {
         public int Index, Uid;  // Index = the game's person Index (stored in the object)
         public long Ptr;        // the person object in game memory
+        /// 0.10.25: how far further below Ptr his player part sits (positions, CA/PA, team, form): 0 for FM's player type,
+        /// 0xF8 for a "player + staff" person (an older player with a staff side; MemClasses.cs).
+        public int Shift;
         public PlayerRecord Rec;
         public string First, Last, Full, Common;
         public string Name;     // common name if FM has one, else "First Last"
@@ -51,6 +54,8 @@ namespace FM27CAPA
         /// 0 at person +0x10 when the list was read: FM made him in this FM session (0.10.14). After the save is loaded
         /// again FM has written his id there too (9 Dec 2026), so this is NOT a lasting newgen mark (0.10.22 check).
         public bool MadeThisSession;
+        /// 0.10.25: his second unique id (+0x10) is FM's own 2,100,000,000+ number, not his UniqueId (MemReader.SecondUidOk).
+        public bool MadeId;
         /// A newgen: a player FM made itself during the save (PlayerRecord.Newgen, person +0x18 bit 0x08; 0.10.22).
         public bool Newgen => Rec != null && Rec.Newgen;
         /// 0.10.23, the role search (Hub, main thread only): his score in the picked role (RoleModel.ScoreBest without
@@ -185,9 +190,10 @@ namespace FM27CAPA
 
         /// The club behind the team at P-0x158 (where the player plays: a loanee's loan club), or null.
         /// ownLeague: when that team isn't the club's first team but plays in a senior league itself (a B side), that league.
-        static ClubInfo ClubOf(long P, PlaceCaches pc, out LeagueInfo ownLeague)
+        /// shift: how far further down a "player + staff" person keeps the player part (0.10.25, MemClasses.cs).
+        static ClubInfo ClubOf(long P, int shift, PlaceCaches pc, out LeagueInfo ownLeague)
         {
-            long team = ReadI64(P - 0x158);
+            long team = ReadI64(P - shift - 0x158);
             var club = TeamClub(team, pc);
             pc.OwnLeague.TryGetValue(team, out ownLeague);
             return club;
@@ -564,7 +570,7 @@ namespace FM27CAPA
             {
                 var p = all[i];
                 tried++;
-                if (ReadRec(p.Ptr, rec) && SecondUidOk(BitConverter.ToInt32(rec, OffUid), BitConverter.ToInt32(rec, OffUid2)) && Parse(rec, -1, p.Uid) != null) ok++;
+                if (ReadPlayerRec(p.Ptr, rec, out _) && SecondUidOk(BitConverter.ToInt32(rec, OffUid), BitConverter.ToInt32(rec, OffUid2)) && Parse(rec, -1, p.Uid) != null) ok++;
             }
             return ok * 4 >= tried * 3;
         }
@@ -602,7 +608,9 @@ namespace FM27CAPA
         public static void KeepSpareUids()
         {
             var s = CurrentSnap();
-            if (s != null) _spareKeep = s.All.Where(p => p.Uid > 0 && p.Rec != null).OrderByDescending(p => p.Rec.CA).Take(3).Select(p => p.Uid).ToArray();
+            // 0.10.25: plain players only. The search reads a found object the plain way, so a "player + staff" person
+            // (Shift > 0) can never be found with it.
+            if (s != null) _spareKeep = s.All.Where(p => p.Uid > 0 && p.Rec != null && p.Shift == 0).OrderByDescending(p => p.Rec.CA).Take(3).Select(p => p.Uid).ToArray();
             RefillSpareUids();
         }
         static void RefillSpareUids()
@@ -723,6 +731,9 @@ namespace FM27CAPA
                     var contractBuf = new byte[ContractLen];
                     var ownLeagueOf = new Dictionary<PlayerInfo, LeagueInfo>();   // players of B sides in a senior league of their own
                     int dups = 0, staffMade = 0;   // staffMade: staff with 0 at +0x10 (0.10.22 check)
+                    // 0.10.25: players of another class ("player + staff" people), and those that didn't read as players
+                    var classPlayers = new Dictionary<long, int>();
+                    int classBad = 0, staffMadeId = 0;   // staffMadeId: staff with FM's 2,100,000,000+ number at +0x10 (in the staff list since 0.10.25)
                     // non-player objects that look like staff records, per type: the staff type is the
                     // one with the most of them (other person kinds - officials, journalists - don't pass)
                     var staffByType = new Dictionary<long, List<(int idx, int uid, long p, StaffRecord r)>>();
@@ -743,33 +754,38 @@ namespace FM27CAPA
                             long otype = BitConverter.ToInt64(rec, OffType);
                             int idx = BitConverter.ToInt32(rec, OffIndex), uid = BitConverter.ToInt32(rec, OffUid);
                             if (idx < 0 || !SecondUidOk(uid, BitConverter.ToInt32(rec, OffUid2))) continue;   // 0.10.14: 0 at +0x10 too (youth players FM made)
-                            if (otype != type)
+                            int shift = otype == type ? 0 : PlayerShift(otype);   // 0.10.25: "player + staff" people are players too
+                            if (shift > 0 && !Read(p - shift - Pre, rec, Pre)) { classBad++; continue; }   // their player part, further down
+                            if (shift < 0)
                             {
                                 var sr = ParseStaff(rec);
                                 if (sr == null || otype == 0) continue;
                                 if (!staffByType.TryGetValue(otype, out var sl)) staffByType[otype] = sl = new List<(int, int, long, StaffRecord)>();
                                 sl.Add((idx, uid, p, sr));
                                 if (BitConverter.ToInt32(rec, OffUid2) == 0) staffMade++;
+                                else if (BitConverter.ToInt32(rec, OffUid2) >= MadeIdFloor && BitConverter.ToInt32(rec, OffUid2) != uid) staffMadeId++;
                                 continue;
                             }
                             if (byIndex.ContainsKey(idx)) { dups++; continue; }   // the same player listed twice: keep the first
                             var r = Parse(rec, -1, -1);
-                            if (r == null) continue;
+                            if (r == null) { if (shift > 0) classBad++; continue; }
+                            if (shift > 0) classPlayers[otype] = classPlayers.TryGetValue(otype, out var cn) ? cn + 1 : 1;
                             ReadNames(p, out var first, out var last, out var full, out var common);
                             string formal = ((first ?? "") + " " + (last ?? "")).Trim();
                             string name = string.IsNullOrEmpty(common) ? formal : common;
                             var info = new PlayerInfo
                             {
-                                Index = idx, Uid = uid, Ptr = p, Rec = r,
+                                Index = idx, Uid = uid, Ptr = p, Rec = r, Shift = shift,
                                 First = first, Last = last, Full = full, Common = common, Name = name,
                                 Search = FoldText(name + " " + formal + " " + (full ?? "")),
                                 Pers = PackPersonality(rec, Pre + Personality.Offset),   // copied: rec is reused for the next person
                                 Female = (rec[Pre + OffFemale] & FemaleBit) != 0,
                                 MadeThisSession = BitConverter.ToInt32(rec, OffUid2) == 0,   // 0.10.22 check
+                                MadeId = BitConverter.ToInt32(rec, OffUid2) >= MadeIdFloor && BitConverter.ToInt32(rec, OffUid2) != uid,
                             };
                             var nat = NationAt(BitConverter.ToInt64(rec, OffNation), nations);
                             if (nat != null) { info.Nation = nat.Id; nat.Players++; }
-                            var club = ClubOf(p, places, out var ownLeague);
+                            var club = ClubOf(p, shift, places, out var ownLeague);
                             if (club != null) { playerClub[info] = club; if (ownLeague != null) ownLeagueOf[info] = ownLeague; }
                             var cclub = TeamClub(ReadContract(p, info, contractBuf), places);   // the contract club's team: first teams give clubs their league
                             if (cclub != null) contractClub[info] = cclub;
@@ -883,6 +899,11 @@ namespace FM27CAPA
                           $"; made in this FM session (0 at +0x10): {made.Count:N0} players, {made.Count(x => x.Newgen):N0} of them with the newgen bit, {staffMade:N0} staff");
                     }
                     catch (Exception e) { Q("mem: newgen count failed " + e.Message); }   // a log line only: never the index
+                    // 0.10.25: the players the list missed before (MemClasses.cs, SecondUidOk)
+                    Q($"mem: player classes - {list.Count - classPlayers.Values.Sum():N0} {PlayerClassName ?? "player type"}" +
+                      string.Concat(classPlayers.Select(kv => $", {kv.Value:N0} of type {kv.Key:X} (player data 0x{KnownShift(kv.Key):X} further down)")) +
+                      (classBad > 0 ? $", {classBad:N0} of another player class that didn't read as players" : "") +
+                      $"; second unique id 2,100,000,000 or more: {list.Count(x => x.MadeId):N0} players, {staffMadeId:N0} staff-like records (before the staff type is picked)");
                     Q(reserveNote);
                     Q($"mem: gender (person +0x19 bit 0x10): {list.Count(x => x.Female):N0} women and {list.Count(x => !x.Female):N0} men players, " +
                       $"{staff.Count(x => x.Female):N0} women and {staff.Count(x => !x.Female):N0} men staff; {clubList.Count(c => c.Female):N0} women's clubs, {leagueList.Count(l => l.Female):N0} women's leagues");

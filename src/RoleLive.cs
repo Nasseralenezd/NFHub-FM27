@@ -211,12 +211,13 @@ namespace FM27CAPA
         }
 
         /// The player's last 16 match ratings (form record behind P-0x180, 16 words at +0x88), or null.
+        /// 0.10.25: a "player + staff" person keeps it further down (P-0x278; MemClasses.cs).
         public static ushort[] ReadForm(long p, int uid)
         {
             var b = new byte[32];
             // 0.10.22: +0x10 may be 0 (people FM made during the save, 0.10.14); their numbers had no form before
             if (p == 0 || uid <= 0 || !Read(p + 0x0C, b, 8) || BitConverter.ToInt32(b, 0) != uid || !SecondUidOk(uid, BitConverter.ToInt32(b, 4))) return null;
-            long rec = ReadI64(p - 0x180);
+            long rec = ReadI64(p - ShiftAt(p) - 0x180);
             if (rec < 0x10000000 || !Read(rec + 0x88, b, 32)) return null;
             var w = new ushort[16];
             for (int i = 0; i < 16; i++) w[i] = BitConverter.ToUInt16(b, i * 2);

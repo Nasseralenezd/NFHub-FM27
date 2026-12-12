@@ -59,10 +59,37 @@ P, and the player data sits directly *before* it:
 | P−0x022 | int16 | Potential Ability |
 | P−0x013 | byte | perceived PA |
 | P+0x008 | int32 | internal index (= the game's `Index`; *not* always the slot in the person table) |
-| P+0x00C, +0x010 | int32 | unique ID (= the game's `UniqueId`). **0.10.14:** people FM creates during a game (youth intakes) have 0 at +0x010; 0.10.13 and before skipped them (14,246 in a test save in Apr 2027, checked read-only on the live game: 87,063 players read, 101,309 with the fix) |
+| P+0x00C, +0x010 | int32 | unique ID (= the game's `UniqueId`). **0.10.14:** people FM creates during a game (youth intakes) have 0 at +0x010; 0.10.13 and before skipped them (14,246 in a test save in Apr 2027, checked read-only on the live game: 87,063 players read, 101,309 with the fix). **0.10.25:** some people FM made itself have a number of 2,100,000,000 or more at +0x010 instead (6,349 newgens in a friend's Dec 2027 save, Max Dowman among them); they count too. FM's `UniqueId` is the +0x00C one (Mateo Mora: 2002044989, +0x010 2100053689) |
 
 Verified live against the game's screens for Donnarumma (168/170), Yarmoliuk (147/165)
 and Olise (185/190).
+
+**"Player + staff" people (0.10.25, `src/MemClasses.cs`).** FM keeps an older player who also has a staff side as an
+object of another class: `ACTUAL_PLAYER_AND_NON_PLAYER` instead of `ACTUAL_PLAYER`. These are players planning a
+coaching career. A friend's Dec 2027 save had 10,184 of them, mostly born 1988-1997: Eric Dier, Messi, Xhaka,
+Laporte, Stones, De Gea and others.
+
+Before 0.10.25 NFHub knew one player type only, so these people were in no list. In that save the list missed 16,531
+players in all: these, plus the second-id people above. Found and fixed read-only on 13 Dec 2026, FM27 27.2.0.
+
+How their objects are laid out:
+- The person part (P+0x08 .. P+0xA8) is the same as a player's.
+- The player part is the same data, 0xF8 further down: positions at P−0x230, attributes at P−0x221, CA/PA at
+  P−0x11C/−0x11A, the team at P−0x250 and the form record at P−0x278.
+- Their staff side sits where a staff member's does (P−0x100..P).
+- Checked on all 10,184 objects: 10,182 read as players and contracts point back to P (7,491 of 7,491).
+- Dier's and Mateo Mora's 24 profile attributes equal FM's screen.
+
+The distance isn't a constant. It comes from FM's C++ run-time type information:
+- The type pointer at P+0 is a vtable. Entry −1 of it is a complete object locator, whose +4 field says where the
+  person part sits in the whole object.
+- `ACTUAL_PLAYER` has its person part at +0x288. `ACTUAL_PLAYER_AND_NON_PLAYER` has `ACTUAL_PLAYER` at +0 and its
+  person part at +0x380.
+- Any class built on the player type this way counts.
+- `VIRTUAL_PLAYER` (placeholders born 1900) and `RETIRED_PERSON_*` aren't built on it, so they don't count.
+
+Table discovery still learns the player type from a plain player only. Read the old way, no "player + staff"
+object passes as a player (0 of 10,182), so it can't take their type for the player type.
 
 The person table is on the heap, so it's found once per session by a background scan
 (about 2 s). Slot ≠ index in general: when people are removed FM closes the gaps (later

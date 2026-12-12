@@ -57,7 +57,11 @@ namespace FM27CAPA
 
         /// 0.10.14: FM writes a person's unique id twice (+0x0C and +0x10), but the people it makes during a game (youth
         /// intakes, 14,246 of them in the user's save in Apr 2027, born 2010-2011) have 0 at +0x10. Both count.
-        internal static bool SecondUidOk(int uid, int uid2) => uid2 == uid || (uid2 == 0 && uid > 0);
+        /// 0.10.25: some people FM made itself carry a number of 2,100,000,000 or more at +0x10 instead
+        /// (6,349 newgens in a friend's Dec 2027 save, Max Dowman among them; never seen on a database player).
+        /// Those count too. FM's own UniqueId is the +0x0C one (Mateo Mora: 2002044989, his +0x10 2100053689).
+        internal const int MadeIdFloor = 2_100_000_000;
+        internal static bool SecondUidOk(int uid, int uid2) => uid2 == uid || (uid > 0 && (uid2 == 0 || uid2 >= MadeIdFloor));
 
         static bool ReadRec(long p, byte[] rec) => Read(p - Pre, rec, RecLen);
         public const int AttrCount = 54;
@@ -136,7 +140,7 @@ namespace FM27CAPA
         {
             if (wantIndex >= 0 && BitConverter.ToInt32(r, OffIndex) != wantIndex) return null;
             if (wantUid > 0 && (BitConverter.ToInt32(r, OffUid) != wantUid || !SecondUidOk(wantUid, BitConverter.ToInt32(r, OffUid2)))) return null;
-            if (_typePtr != 0 && BitConverter.ToInt64(r, OffType) != _typePtr) return null;
+            if (_typePtr != 0 && KnownShift(BitConverter.ToInt64(r, OffType)) < 0) return null;   // 0.10.25: or a player of another class, read into this layout (MemClasses.cs)
             for (int i = 0; i < 15; i++) { byte p = r[OffPositions + i]; if (p < 1 || p > 20) return null; }
             for (int i = 0; i < AttrCount; i++) { byte v = r[OffAttrs + i]; if (v < 1 || v > 100) return null; }
             int ca = BitConverter.ToInt16(r, OffCA), pa = BitConverter.ToInt16(r, OffPA);
@@ -508,7 +512,7 @@ namespace FM27CAPA
         /// The record of the object at P, if it is the player we expect (index and/or unique id).
         static PlayerRecord AtObj(long p, int wantIndex, int wantUid)
         {
-            if (p == 0 || !ReadRec(p, _rec)) return null;
+            if (p == 0 || !ReadPlayerRec(p, _rec, out _)) return null;   // 0.10.25: "player + staff" people too
             if (!SecondUidOk(BitConverter.ToInt32(_rec, OffUid), BitConverter.ToInt32(_rec, OffUid2))) return null;
             return Parse(_rec, wantIndex, wantUid);
         }
