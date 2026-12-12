@@ -35,8 +35,13 @@ The mod only **reads** the game. It never writes to memory and never changes you
   estimate. Sorting by **Ability** or **Potential** orders the rows by the true values.
 - **Role and position numbers:** FM's role stars get their number (20 = 5 stars), and FM's pitch dots on the
   profile, the player card and the Training screen show position ratings 1–20.
-- **Staff attribute numbers:** where FM's staff profile shows an attribute as a word (Good, Competent…), you see its
-  true 1–20 value instead, in FM's colour for it.
+- **Staff attribute numbers:** where FM shows a staff attribute as a word (Good, Competent…), you see its true 1–20
+  value instead, in NFHub's attribute colours: on the staff profile, its hover card, staff tables (Club › Staff,
+  job applicants) and the coach panel of Training › Coach Assignments.
+- **Staff CA / PA:** a staff member's true CA / PA tiles in the header of FM's staff profile.
+- **Coach Assignments:** every training cell with stars shows them as a number next to them (3.5 = three and a half
+  stars).
+- **Newgens:** FM's player profile shows a **NEWGEN** tag after the CA of every player FM generated.
 
 ### 🔍 NFHub search
 | Mode | What it searches |
@@ -51,8 +56,16 @@ The mod only **reads** the game. It never writes to memory and never changes you
   a click switches, × closes. FM's NFHUB button opens the person in his own tab, so your list stays.
 - **Nationality › League › Club** in one tree: pick a nation, a league or a single club.
 - **MEN / WOMEN / ALL:** search men only, women only, or both. The league and club tree follows your choice.
-- **Presets** in one click: Wonderkids, Hidden gems, Best now, FM underrates, Two-footed, Contract ending, Transfer
-  listed, Loan listed, Pro youngsters, Reliable. Staff: Best managers, Top coaches, Top scouts, Young talents.
+- **Presets** in one click: Wonderkids, Young newgens, Hidden gems, Best now, FM underrates, Two-footed, Contract
+  ending, Transfer listed, Loan listed, Pro youngsters, Reliable. Staff: Best managers, Top coaches, Top scouts, Young
+  talents.
+- **Newgens:** an **N** tag marks every player FM generated (regens and youth intakes), a **Newgens only** switch in
+  FILTERS keeps just them, and the player page says NEWGEN. The PERSONALITY filter offers FM's newgen-only labels
+  (Slack, Casual, Temperamental…).
+- **Role search:** in FILTERS, under POSITIONS, click positions and pick a tactic role (in or out of possession). The
+  list keeps the players who can play it, best first, with a **ROLE** column: the role ability on the CA scale, the
+  position he plays it best from, and a blue ≈ estimate of FM's 1–20 role number for your team. "Role ability at
+  least" (100+ to 160+) keeps only players already good in the role.
 - **Sort any column:** name, age, position, club, nation, CA, PA, FM's own PA estimate, growth, contract, value.
 - **PLAYING TIME:** the playing time agreed in each player's contract (Star Player, Regular Starter, Squad Player…),
   read from memory for every player, also those FM's scouts don't know yet (FM shows "Scouting Required"), in
@@ -61,7 +74,8 @@ The mod only **reads** the game. It never writes to memory and never changes you
 - **FM underrates:** players whose true PA is well above what FM's scouts believe.
 - **TRAINING ROLES (staff):** pick one of FM's nine trainings (Attacking, Defending and Possession, each Tactical or
   Technical; Goalkeeping; Fitness; Set Pieces) and every coach in the game is listed best first, with the stars FM's
-  Coach Assignments screen would give him for it and the 1-20 number behind them. Add a job (First-team coach…) to
+  Coach Assignments screen would give him for that training alone (FM gives fewer to a coach on several) and the
+  1-20 number behind them. Add a job (First-team coach…) to
   keep only those, or "Stars at least" to keep 4-star coaches and up. The staff page lists all nine.
 - **Player detail:** attributes, position pitch, FM's role ratings, contract, personality, and the photo from
   your face pack. Click the name to open FM's own profile.
@@ -143,7 +157,7 @@ closed. NFHub's own buttons (ROWS, MEN / WOMEN / ALL, Look) save their choice he
 | **HubRoleRatings** | FM's role ratings in the player detail | `true` |
 | **RoleNumbersInProfile** | Numbers next to the stars of FM's role table | `true` |
 | **PositionNumbersInProfile** | Position numbers on FM's pitch dots | `true` |
-| **StaffAttributeNumbers** | True 1–20 numbers in place of the words on FM's staff profile | `true` |
+| **StaffAttributeNumbers** | True 1–20 numbers in place of the words on FM's staff screens, and the star numbers on Coach Assignments | `true` |
 | **FacepackFolder** | Your face pack folder(s), separated by `;`. Empty: found by itself | *(empty)* |
 | **RereadListMinutes** | `0`: read the player list once per save load. A number: read it again when it is that many minutes old | `0` |
 | **HubLook** | `Skin` (fits Jonukas Skin Enhanced) or `Classic` | `Skin` |
