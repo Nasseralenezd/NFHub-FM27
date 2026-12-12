@@ -1015,3 +1015,11 @@ table, index, people, references and date, and locates the new save's database a
   fills the frame. Second run: shown 0.1-0.3 s after binding; FM's id is `newgen_<unique id>`, a 63x63 Texture2D
   first, then 256x256 (same on FM's own screens). SI.UI.Image.RenderTexture / m_renderTexture are addressable
   references, not textures. Confirmed on the player page (newgens) and the staff page (a generated free agent).
+  Known issue in 0.10.23: the template was only taken from the FM screen behind NFHub (NFHub covers it, and FM closes
+  NFHub when it changes screen), so the first face of a launch needed a person picture on that screen. Fix (0.10.24):
+  when that screen has none, `FaceTemplateInMemory` takes FM's loaded UI file named "PersonPicture"
+  (`Resources.FindObjectsOfTypeAll(VisualTreeAsset)`; Unity keeps it loaded once a screen used it). Once per launch,
+  when the screen gives the template, the log checks that the loaded-files search gives the same one.
+  Run 12 Dec (bin 5c356a4c): "check: FM's loaded UI files give the same template (7150 loaded, 1 named
+  PersonPicture)" - the same object as the screen's, the only one of that name; Tiago da Silva's face shown after
+  0.4 s, no errors. That screen still had a person picture (a 24px list row), so the fallback branch itself didn't run.

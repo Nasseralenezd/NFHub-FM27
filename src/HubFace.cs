@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Text;
+using Il2CppInterop.Runtime;
 using SI.Bindable;
 using SI.Core;
 using UnityEngine;
@@ -13,7 +14,8 @@ namespace FM27CAPA
     /// draws it from the person's NewgenAppearanceDescription and caches the texture), for others whatever FM shows.
     ///
     /// NFHub doesn't build that picture. It clones FM's own PersonPicture template (the VisualTreeAsset of any
-    /// TemplateContainer #PersonPicture on FM's screens, found once per launch) under an SI.Bindable.BindingRoot. The root's
+    /// TemplateContainer #PersonPicture on FM's screens, found once per launch; 0.10.24: or, when the FM screen behind NFHub
+    /// shows no person picture, the loaded UI file of that name) under an SI.Bindable.BindingRoot. The root's
     /// scope node holds "Person" = the person's reference (Game.MakeValueScope), the way a parent's BindingVariables holds it
     /// on FM's screens: the template's nodes look the name up from themselves upwards. FM's binding setter
     /// (#newgen-portrait-source), its image element (#PersonImage, SI.UI.Image) and its portrait cache do the rest, and the
@@ -154,7 +156,7 @@ namespace FM27CAPA
                 if (now - f.WantSince > FaceGiveUp)
                 {
                     FaceLog($"{f.Tag} page: {f.Name} (index {f.Index}): no picture of FM's to show after {FaceGiveUp:0} s " +
-                            (_faceTpl == null ? $"(FM's picture template not found in {_faceTplScans} looks at FM's screens)" : "(no person reference)") +
+                            (_faceTpl == null ? $"(FM's picture template not found in {_faceTplScans} looks)" : "(no person reference)") +
                             " - initials stay");
                     f.Want = false;
                     return;
@@ -555,7 +557,9 @@ namespace FM27CAPA
             return n == 0 ? "(none)" : sb.ToString();
         }
 
-        /// The first FM PersonPicture template on FM's screens (once per launch; looked for every 3 s while a page waits).
+        /// FM's PersonPicture template (once per launch; looked for every 3 s while a page waits): the first on the FM screen
+        /// behind NFHub, else FM's loaded UI file of that name (0.10.24: the first face no longer needs a person picture on
+        /// that screen).
         static bool FindFaceTemplate(float now)
         {
             if (_faceTpl != null) return true;
@@ -588,15 +592,61 @@ namespace FM27CAPA
             }
             if (hit is null)
             {
+                var mem = FaceTemplateInMemory(out string memWhy);
+                if (!(mem is null))
+                {
+                    _faceTpl = mem;
+                    FaceLog($"FM's picture template '{SafeName(mem)}' taken from FM's loaded UI files (look {_faceTplScans}; " +
+                            $"the FM screen behind NFHub shows no person picture, {seen} elements; {memWhy})");
+                    return true;
+                }
                 if (_faceTplScans <= 2 || _faceTplScans % 10 == 0)
-                    FaceLog($"FM's picture template not on FM's screens yet (look {_faceTplScans}, {seen} elements) - it is taken from the first FM screen that shows a person's picture");
+                    FaceLog($"FM's picture template not found yet (look {_faceTplScans}: not on the FM screen behind NFHub, {seen} elements; " +
+                            $"FM's loaded UI files: {memWhy})");
                 return false;
             }
             _faceTpl = hit.templateSource;
             string cls = "";
             try { foreach (var c in new[] { "person_picture_120px", "person_picture_80px", "news-inner-item-size_120px" }) if (hit.ClassListContains(c)) cls += (cls.Length > 0 ? " " : "") + c; } catch { }
             FaceLog($"FM's picture template '{SafeName(_faceTpl)}' found (look {_faceTplScans}, {seen} elements; its screen gave it '{cls}')");
+            // check, once per launch: the loaded-files search (used when the screen has no picture) finds this same template
+            try
+            {
+                var mem = FaceTemplateInMemory(out string memWhy);
+                FaceLog("check: FM's loaded UI files give " +
+                        (mem is null ? "no template" : mem.Pointer == _faceTpl.Pointer ? "the same template" : "a different template") + $" ({memWhy})");
+            }
+            catch { }
             return true;
+        }
+
+        /// FM's PersonPicture template among FM's loaded UI files (Unity keeps a UI file loaded once a screen has used it;
+        /// FM's first screens after a save loads all show person pictures). The first of that name; the log says how many.
+        static VisualTreeAsset FaceTemplateInMemory(out string why)
+        {
+            VisualTreeAsset pick = null;
+            int total = 0, named = 0;
+            try
+            {
+                var all = Resources.FindObjectsOfTypeAll(Il2CppType.Of<VisualTreeAsset>());
+                total = all?.Length ?? 0;
+                for (int i = 0; i < total; i++)
+                {
+                    VisualTreeAsset v = null;
+                    try { v = all[i]?.TryCast<VisualTreeAsset>(); } catch { }
+                    if (v is null || SafeName(v) != "PersonPicture") continue;
+                    named++;
+                    if (pick is null) pick = v;
+                }
+                why = $"{total} loaded, {named} named PersonPicture";
+            }
+            catch (Exception e)
+            {
+                why = "search failed: " + e.GetType().Name;
+                Log.ErrOnce("FmFace template search", e);
+                pick = null;
+            }
+            return pick;
         }
 
         static string SafeName(UnityEngine.Object o) { try { return o?.name ?? ""; } catch { return "?"; } }
