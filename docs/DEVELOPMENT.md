@@ -991,3 +991,17 @@ failed search and starts the early start at once (capa.log "NFHub opened without
 Loading another save while FM is running is detected from the session id inside FM's person
 references (checked every 30 s and whenever NFHub opens). The mod then drops the old save's
 table, index, people, references and date, and locates the new save's database again.
+
+- **FM's own face (12 Dec 2026, src/HubFace.cs).** User: newgens have a face in FM but none in NFHub. FM27 renders
+  newgen faces itself: `FM.UI.NewGenPortraitManager` (cache entries: RequestedID, NewgenAppearanceDescription as a
+  string, GameDate; `NewgenResourceGenerationData(string, GameDate)`), reached through FM's image element
+  (`SI.UI.Image.SetImage(addressableID, generationData)`). FM's picture is the template `TemplateContainer #PersonPicture`
+  > ... > `BindingSetter #newgen-portrait-source` > `BindingVariables #person-portrait` > `SIAspectRatioFitter
+  #PersonRatioFitter` > `SIImage #PersonImage`; its binding record `personBind` = {UniqueId, Regenerated,
+  IsPersonFemale, Date, NewgenAppearanceDescription{14 fields}} is built by the template from `Person`, a name it looks
+  up from its nodes upwards (bridge /bindings, read-only). So NFHub doesn't build the face: when the face pack has no
+  photo, the page clones that template (its VisualTreeAsset, taken once per launch from any FM screen showing one)
+  under an `SI.Bindable.BindingRoot` bound to `Game.MakeValueScope("NFHubFace-", "Person", reference)`, and FM does
+  the rest, for newgens and anyone else without a pack photo. The clone stays at opacity 0 until #PersonImage has a
+  texture and the page's name check passed; references off drop it; an NFHub cover takes the clicks; unbind/release
+  only in the tick (FaceDropsTick), and a page hidden for 1.5 s lets go. Config `FmFaces`. capa.log: "FM face: ...".

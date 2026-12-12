@@ -188,6 +188,8 @@ namespace FM27CAPA
             _sdetail = null;
             _dNameOk = _dIsPlayer = false;
             _sNameOk = _sIsStaff = false;
+            DropFmFace(_faceP);   // 0.10.23: FM's picture of the page's person goes with the page (let go of in the next tick)
+            DropFmFace(_faceS);
             _closeAfterOpen = false;
             if (!(_detailCol is null)) _detailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             if (!(_sdetailCol is null)) _sdetailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
@@ -762,7 +764,7 @@ namespace FM27CAPA
             _dOpenNote.text = "";
             UpdateNameHint();
             // photo from the facepack (by the unique id in memory); initials when there is none
-            SetPhoto(_dPhoto, _dInitials, _dPhotoNote, p.Uid, p.Name);
+            SetPhoto(_dPhoto, _dInitials, _dPhotoNote, p.Uid, p.Name, p.Index, _faceP);   // 0.10.23: FM's own picture when the pack has none
             // personality attributes from memory (person +0x70); the labels are worked out in RenderDetailBody (they need the age)
             _dPers = Personality.Read(p.Ptr, p.Uid);
             _dNewgen = p.Newgen;   // 0.10.22: memory's newgen bit until FM answers "Regenerated"
@@ -1091,14 +1093,18 @@ namespace FM27CAPA
             return box;
         }
 
-        /// Fill a photo frame for a person's unique id (Facepack.cs; initials when the pack has no picture).
-        static void SetPhoto(Image photo, Label initials, Label note, int uid, string name)
+        /// Fill a photo frame for a person's unique id (Facepack.cs; initials when the pack has no picture). 0.10.23: with
+        /// no pack photo, FM's own picture of the person (database index) goes over the initials once FM has drawn it
+        /// (HubFace.cs: for newgens the face FM renders for them).
+        static void SetPhoto(Image photo, Label initials, Label note, int uid, string name, int index, FmFace face)
         {
             if (photo is null) return;
             var tex = Facepack.Get(uid, out var why);
             photo.image = tex;
             initials.text = tex is null ? Initials(name) : "";
             note.text = tex is null ? why : "";
+            if (tex is null) WantFmFace(face, photo.parent, initials, note, index, uid, name);
+            else DropFmFace(face);
         }
 
         // pitch (attack at the top); x / y as a share of the pitch, in MemReader.PosNames order:

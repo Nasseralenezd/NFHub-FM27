@@ -15,7 +15,7 @@ namespace FM27CAPA
         public const string GUID = "local.fm27.capa";
         public const string VERSION = "0.10.22";
 
-        public static ConfigEntry<bool> CheckForUpdates, ShowProfileBadge, ShowInTables, UseAbilityColumns, SortByTrueValues, ShowHub, OpenProfileFromHub, HideBoardInStaffSearch, HubRoleRatings, RoleNumbersInProfile, PositionNumbersInProfile, StaffAttributeNumbers, LogChannels;
+        public static ConfigEntry<bool> CheckForUpdates, ShowProfileBadge, ShowInTables, UseAbilityColumns, SortByTrueValues, ShowHub, OpenProfileFromHub, HideBoardInStaffSearch, HubRoleRatings, RoleNumbersInProfile, PositionNumbersInProfile, StaffAttributeNumbers, FmFaces, LogChannels;
         public static ConfigEntry<string> FacepackFolder, HubLook, CaPaColours, SkinPalette, HubGender, RoleModelAcceptedBuild, DateOrder;
         public static ConfigEntry<int> HubRowsPerPage, RereadListMinutes;
 
@@ -44,6 +44,8 @@ namespace FM27CAPA
             HideBoardInStaffSearch = Config.Bind("General", "HideBoardInStaffSearch", true,
                 "NFHub staff search leaves out board members (president, owner, chairperson, director...): they can't be signed. " +
                 "Their jobs are asked from FM for the pages you look at, so they drop out a moment after they first show up.");
+            FmFaces = Config.Bind("General", "FmFaces", true,
+                "When your face pack has no photo of a person, the NFHub player or staff page shows the picture FM itself shows on its profile: for newgens the face FM draws for them. NFHub uses FM's own picture for it, so it looks the same as in FM.");
             FacepackFolder = Config.Bind("General", "FacepackFolder", "",
                 "Folder(s) with player photos named <unique id>.png, separated by ';'. Empty: the facepacks in " +
                 "FM's graphics folder (Documents\\Sports Interactive\\Football Manager 27\\graphics, the user folder of your last save, and Documents\\Football Manager 27\\graphics). " +

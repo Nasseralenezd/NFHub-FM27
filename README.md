@@ -78,7 +78,8 @@ The mod only **reads** the game. It never writes to memory and never changes you
   1-20 number behind them. Add a job (First-team coach…) to
   keep only those, or "Stars at least" to keep 4-star coaches and up. The staff page lists all nine.
 - **Player detail:** attributes, position pitch, FM's role ratings, contract, personality, and the photo from
-  your face pack. Click the name to open FM's own profile.
+  your face pack. No photo in the pack (newgens)? NFHub shows the face FM itself draws for that player, the same as
+  on FM's profile. Click the name to open FM's own profile.
 - **Fast:** the list is read when a save loads (a few seconds), then every search is instant. Opening NFHub in a new in-game
   month reads it again in the background, so new youth players join.
 
@@ -158,6 +159,7 @@ closed. NFHub's own buttons (ROWS, MEN / WOMEN / ALL, Look) save their choice he
 | **RoleNumbersInProfile** | Numbers next to the stars of FM's role table | `true` |
 | **PositionNumbersInProfile** | Position numbers on FM's pitch dots | `true` |
 | **StaffAttributeNumbers** | True 1–20 numbers in place of the words on FM's staff screens, and the star numbers on Coach Assignments | `true` |
+| **FmFaces** | No face pack photo of a person: show the picture FM shows on its profile (the face FM draws for newgens) | `true` |
 | **FacepackFolder** | Your face pack folder(s), separated by `;`. Empty: found by itself | *(empty)* |
 | **RereadListMinutes** | `0`: read the player list once per save load. A number: read it again when it is that many minutes old | `0` |
 | **HubLook** | `Skin` (fits Jonukas Skin Enhanced) or `Classic` | `Skin` |

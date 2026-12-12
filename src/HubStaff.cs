@@ -559,7 +559,7 @@ namespace FM27CAPA
             _sName.text = string.IsNullOrEmpty(s.Name) ? "#" + s.Index : s.Name;
             _sOpenNote.text = "";
             UpdateStaffNameHint();
-            SetPhoto(_sPhoto, _sInitials, _sPhotoNote, s.Uid, s.Name);
+            SetPhoto(_sPhoto, _sInitials, _sPhotoNote, s.Uid, s.Name, s.Index, _faceS);   // 0.10.23: FM's own picture when the pack has none
             RenderStaffDetailBody();
         }
 

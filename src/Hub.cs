@@ -400,6 +400,7 @@ namespace FM27CAPA
         /// Called every frame from the plugin's runner.
         public static void Tick(bool escPressed, bool enterPressed = false)
         {
+            FaceDropsTick();   // 0.10.23: FM pictures the pages let go of are unbound here, never inside FM's callbacks
             if (!IsOpen)
             {
                 // FM dropped our tree without a Close (e.g. its root was rebuilt): release what the
@@ -429,6 +430,7 @@ namespace FM27CAPA
                 ValueTick(now);   // VALUE sort: FM's values for the whole list, then the list sorted by them
                 PlayingTick(now);   // 0.10.23: PLAYING TIME answers against the contract in memory
                 NewgenTick(now);   // 0.10.22 check: FM's "Regenerated" for a sample, for diag/newgen_check_*.tsv
+                FaceTick(now);   // 0.10.23: FM's own picture on a page whose person the face pack has no photo of
                 UpdateNoteTick();   // 0.10.9: the update check's word in the top bar
                 ClubTick(now);    // CLUB mode: which club the manager runs
                 if (DetailTick(now)) return;   // closed after opening a profile

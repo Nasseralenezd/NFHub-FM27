@@ -390,6 +390,31 @@ namespace FM27CAPA
             }
         }
 
+        /// 0.10.23: an empty scope node holding one named value (no request under it), for FM's own templates bound by a
+        /// BindingRoot (HubFace.cs): FM looks a template's binding name ("Person") up from the template's nodes upwards,
+        /// as on its own screens, where a parent's BindingVariables holds it. Set flags 0: nothing is written back to FM.
+        /// The caller releases the scope with Release (never from inside one of FM's callbacks).
+        public static Bindings.Key MakeValueScope(string prefix, string name, TypedValue value)
+        {
+            var b = B;
+            if (b is null || value is null) return default;
+            Bindings.Key scope = default;
+            try
+            {
+                scope = BindingUtils.CreateUniqueChild(b, Bindings.RootKey, Span(prefix), Bindings.NodeFlags.None);
+                if (scope.m_key == 0) return default;
+                var n = Span(name);
+                b.Set(ref scope, ref n, value, Bindings.NodeFlags.None, (Bindings.SetFlags)0);
+                return scope;
+            }
+            catch (Exception e)
+            {
+                Log.ErrOnce("MakeValueScope " + name, e);
+                Release(scope);
+                return default;
+            }
+        }
+
         const uint HumanPairId = 0x50625059;   // the "human" context id in a reference FM made from the manager's side (contract, report)
 
         /// The human manager's person index from such a reference value (ContractReference...), or -1.
