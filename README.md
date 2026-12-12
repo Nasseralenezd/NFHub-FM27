@@ -223,7 +223,12 @@ FM's stars and its wonderkid lists use what your scouts *believe* the potential 
 
 NFHub looks for face packs in FM's graphics folder: `Documents\Sports Interactive\Football Manager 27\graphics`, or
 the user folder of your last save if you moved it. If your pack is somewhere else, set `FacepackFolder` to its
-folder. A player whose id has no picture in your pack shows no photo in FM either.
+folder. A player whose id has no picture in your pack has no photo in FM either. Newgens are the exception: FM
+draws their face, and NFHub shows it too (`FmFaces`).
+
+A newgen shows only initials? NFHub takes FM's picture from an FM screen that shows a person's picture, like the
+Portal or a player's profile. The first time after starting FM, open NFHub from such a screen. If you opened it from
+another screen, close NFHub and open it again from one of those.
 </details>
 
 <details>
