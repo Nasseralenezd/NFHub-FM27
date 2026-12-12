@@ -129,7 +129,12 @@ namespace FM27CAPA
             {
                 // another tab, back to the list, the other kind of page: FM's picture goes after a moment
                 if (f.HiddenSince < 0f) f.HiddenSince = now;
-                else if (now - f.HiddenSince > FaceHideDrop) DropFmFace(f);
+                else if (now - f.HiddenSince > FaceHideDrop)
+                {
+                    f.Shown = false;
+                    ApplyFaceShown(f);   // initials and note back in the frame, in case it shows again without a redraw
+                    DropFmFace(f);
+                }
                 return;
             }
             f.HiddenSince = -1f;
@@ -162,7 +167,9 @@ namespace FM27CAPA
                 f.Img = FindPersonImage(f.Root);
                 if (!(f.Img is null) && !f.Filled) { FillFaceChain(f); f.Filled = true; }
             }
-            bool has = HasFaceImage(f.Img) && SafeOk(f);   // and FM confirmed the reference is this person
+            // and FM confirmed the reference is this person; once shown it stays while the page is redrawn for the
+            // same person (the name check starts over then; a mismatch turns references off, handled above)
+            bool has = HasFaceImage(f.Img) && (f.Shown || SafeOk(f));
             if (has && !f.Shown)
             {
                 f.Shown = true;
