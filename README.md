@@ -226,9 +226,7 @@ the user folder of your last save if you moved it. If your pack is somewhere els
 folder. A player whose id has no picture in your pack has no photo in FM either. Newgens are the exception: FM
 draws their face, and NFHub shows it too (`FmFaces`).
 
-A newgen shows only initials? NFHub takes FM's picture from an FM screen that shows a person's picture, like the
-Portal or a player's profile. The first time after starting FM, open NFHub from such a screen. If you opened it from
-another screen, close NFHub and open it again from one of those.
+A newgen still shows only initials? The log lines that start with `FM face:` say why (see the logs below).
 </details>
 
 <details>
