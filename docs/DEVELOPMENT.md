@@ -1005,3 +1005,13 @@ table, index, people, references and date, and locates the new save's database a
   the rest, for newgens and anyone else without a pack photo. The clone stays at opacity 0 until #PersonImage has a
   texture and the page's name check passed; references off drop it; an NFHub cover takes the clicks; unbind/release
   only in the tick (FaceDropsTick), and a page hidden for 1.5 s lets go. Config `FmFaces`. capa.log: "FM face: ...".
+
+  First in-game run (12 Dec): binding data complete (personBind identical to FM's), but no face: in the clone FM's
+  switch elements (BindableSwitchElement, VisibilityType DisplayStyle) keep ALL their cases (#hasImage and
+  #DisabledImage; #manager-portrait and #newgen-portrait-source), each with its own #PersonImage, where FM's screens
+  hold only the chosen one; NFHub watched the first (unused manager) image. Fix (0.10.23): every SI.UI.Image in the
+  clone is watched, the one FM fills (newgen case first) is shown through an NFHub-owned Image ("Shot", texture copied
+  by reference, re-set when FM swaps it, cleared before the clone unbinds), the other cases are hidden and the path
+  fills the frame. Second run: shown 0.1-0.3 s after binding; FM's id is `newgen_<unique id>`, a 63x63 Texture2D
+  first, then 256x256 (same on FM's own screens). SI.UI.Image.RenderTexture / m_renderTexture are addressable
+  references, not textures. Confirmed on the player page (newgens) and the staff page (a generated free agent).

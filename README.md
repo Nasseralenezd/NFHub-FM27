@@ -92,6 +92,8 @@ The mod only **reads** the game. It never writes to memory and never changes you
 - Player photos come from any face pack FM shows (DF11, Cut-Out and others, PNG or JPG). NFHub finds it by
   itself in FM's graphics folder, `Documents\Sports Interactive\Football Manager 27\graphics`, even if you moved
   FM's user folder.
+- **No photo in your pack?** The player and staff pages show the face FM itself draws for that person (newgens,
+  generated staff), the same as on FM's profile.
 
 ### 🔄 Updates by itself
 - Checks GitHub when FM starts. A new version is downloaded, checked, and installed at your next game start.
