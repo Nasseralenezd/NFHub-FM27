@@ -362,6 +362,7 @@ namespace FM27CAPA
             _rp.Form = MemReader.ReadForm(p.Ptr, p.Uid);
             formRead = _rp.Form != null;
             _rp.Age = s.AgeOf(p.Rec.DobDay, p.Rec.DobYear);
+            MemReader.FillRolePlayer(_rp, p, s);   // 0.10.26: as the player page (RateBoth)
             score = RoleModel.ScoreBest(_rp, s, F.RolePhase == 0, F.RoleBit, 1 << p.RolePos, out _);
             return score < 0 ? 0 : RoleModel.Number(score, reference);
         }

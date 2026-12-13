@@ -799,12 +799,15 @@ namespace FM27CAPA
                     var (staff, staffByIdx, staffNote) = BuildStaff(staffByType, gen);
                     if (gen != Generation) return;
                     var qb = new byte[1];
+                    var jb = new byte[0x28];
                     foreach (var s in staff)
                     {
                         var nat = NationAt(ReadI64(s.Ptr + 0x68), nations);
                         if (nat != null) { s.Nation = nat.Id; nat.Staff++; }
                         if (Read(s.Ptr + 0x13C, qb, 1)) s.Qual = (sbyte)qb[0];   // coaching qualification (the rating scale ignores the unqualified)
                         if (Read(s.Ptr + OffFemale, qb, 1)) s.Female = (qb[0] & FemaleBit) != 0;
+                        long job = ReadI64(s.Ptr + OffJob);   // 0.10.26: his job (RoleJudges)
+                        if (job > 0x10000 && Read(job, jb, jb.Length)) { s.JobTeam = BitConverter.ToInt64(jb, 0x10); s.JobType = jb[0x26]; }
                     }
                     string scale = staff.Length > 0 ? FM27CAPA.Staff.SetScale(staff) : "";
                     // one entry per nation id (two objects with one id would be a layout surprise: keep the first)

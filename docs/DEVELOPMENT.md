@@ -610,6 +610,26 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
         again if they stop agreeing. Numbers worked out late (FM's date wasn't known yet) are compared then too. An agreeing build is remembered in the config
         (`RoleModelAcceptedBuild`, Diagnostics), so it shows from the start next time. Until then the roles note says
         how far the check is. capa.log "NFHub role model: ACCEPTED / NOT accepted".
+      - **FM's judges and play style** (0.10.26, `src/RoleJudges.cs`): FM's number is what one of the manager's staff
+        judges. On FM's 9 Dec 2026 build NFHub now reads who that is, and FM's dates again (game_plugin: date 0x5883560,
+        average rating [0x58CCA68], save start [[0x58DFDE8]+0x154]; home-player reference [[club+0x108]+0x1E8]; the old
+        build's addresses are unchanged).
+        - Own players (his club or contract is the manager's club): the holder of club responsibility 0xA2 (club-wide,
+          team key 0xFF, in [[club+0xB0]+0x48] -> pointers to {u32 person +0, u8 responsibility +4, u8 team key +5,
+          u8 +9: 1 = person index, else id}); not found: the first team's assistant manager (job 20/21) with the best
+          J(JPA)+J(JPP)+J(JSA) (P-0xD4, P-0xD3, P-0xBE; J = (raw+2)/5, at least 1). Other players: the staff member on
+          the manager's first scouting record of him ([H+0x110, +0x118) -> {+0 player, or a stub with id -1 and his
+          person index at +8; +8 staff}) whose job is at the manager's club or a linked one; none: the 0xA2 holder.
+        - Play style (from day 300 of the save): the manager's style group (the human's 'tppn' property isn't decoded
+          yet: left out, its bytes logged; else the team's tactic entry, else manager +0xE8) picks 4-5 attributes;
+          s = (sum - 50 - first-team reputation term) / 2, -3..3, with FM's floors (days at the judge's team / 50;
+          young players below the PA his club has seen) and the judge's walls. A goalkeeping-coach judge gives none.
+        - Checked read-only against FM's own role rows: a friend's save 6,408 of 6,409 exact; the user's Chelsea save
+          5,614 of 5,671 (squad 893 of 893, scouted players 4,452 of 4,452; the code before: 86%). Known gap: other
+          clubs' unscouted players when the 0xA2 holder is a goalkeeping coach (326 rows there, 57 one off): FM's
+          numbers carry play style there though its code, as read so far, says the same judge gets none. Also left out:
+          loanees' s/3 (0x1CBD100), judges at linked clubs (counted in capa.log), national teams, scout-report values,
+          ties between assistant managers. capa.log "NFHub role model, FM's judges".
       - National teams (0.10.19): FM's reference for a team that is no club's first team isn't known. The scores are
         worked out without one, and the reference is the one FM's own numbers fit best (1000-35000, the middle of the
         best run), accepted by the same check (per team and save) once FM's numbers pin it down: the best run at most 5%
@@ -630,8 +650,8 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
         capa.log "NFHub role model, form for team" and "scores ... with form ..." in each role check.
       - Still off in that log, not explained by form: Schjelderup's two lowest rows (one too high) and Granaas's 4th
         out-of-possession row (18,700 = 13 where FM shows 12).
-      - Not covered: the youth scale 1-10 (only FM's own young players, whom FM rates itself), potential numbers, FM's
-        play-style term after day 300 of a season. Most players are 11-13 at a top club: the number is relative to it.
+      - Not covered: the youth scale 1-10 (only FM's own young players, whom FM rates itself), potential numbers (FM's
+        play-style term: 0.10.26, above). Most players are 11-13 at a top club: the number is relative to it.
         Two in-possession and ten out-of-possession role names are guesses until FM shows its own.
       - Research data and scripts: `research/roles/`.
     - **Role search** (0.10.23, `src/HubRoleSearch.cs`): FILTERS has a ROLE part under POSITIONS. It lists FM's

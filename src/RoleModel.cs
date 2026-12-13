@@ -20,6 +20,16 @@ namespace FM27CAPA
             public byte[] Pos, Attrs;       // MemReader.PosNames / AttrOrder (1-20 / 1-100)
             public int CA, BestIp, BestOop, Natural, Reputation = 0, Age = 27;   // Reputation: only with a judge below 20
             public ushort[] Form;           // FM's last 16 match ratings (null: not readable)
+            /// 0.10.26, FM's judge of this player (1-20) when it isn't the save's: for another club's player, the staff
+            /// member on the manager's first scouting record of him (0x16B7550). -1: Save.Judge. NoStyle: that judge is a
+            /// goalkeeping coach (job 34/35), for whom FM leaves the play-style term out (0x18AF520).
+            public int Judge = -1;
+            public bool NoStyle;
+            /// 0.10.26, the play-style term's inputs (Personal): the PA byte FM's floor for young players reads (player
+            /// part -0x13), the days since he joined his club (person +0x11C), and whether he plays for the judge's club's
+            /// first team. Unknown: 0 / -1 / false, which leaves those floors out.
+            public int SeenPa, DaysAtClub = -1;
+            public bool AtJudgeTeam;
 
             public Player(PlayerRecord r) => Set(r);
 
@@ -29,6 +39,7 @@ namespace FM27CAPA
                 Pos = r.Positions; Attrs = r.Attrs; CA = r.CA;
                 BestIp = r.BestIp; BestOop = r.BestOop; Natural = r.NaturalRole;
                 Reputation = 0; Age = 27; Form = null;
+                Judge = -1; NoStyle = false; SeenPa = 0; DaysAtClub = -1; AtJudgeTeam = false;
                 return this;
             }
 
@@ -55,6 +66,14 @@ namespace FM27CAPA
             /// (30,963-30,970) this way, 25 of 29 with form. Out of possession still divides by the score with the
             /// plain form average (the "without" side), as for clubs. HubRoles checks this against FM's numbers.
             public bool NoTeamForm;
+            /// 0.10.26, FM's play-style term (0x1029305 on build 402,440,192): on from day 300 of the save (its start
+            /// date, not the season's). StyleSet = the manager's style group 0-3 (-1: none), StyleTeam = the term from
+            /// the reputation of the judge's club's first team (PlayStyle 0x18CE2F0).
+            public bool StyleOn;
+            public int StyleSet = -1, StyleTeam;
+            /// 0.10.26: the manager's first team whose judges (MemReader.RoleJudges) fill each Player's judge inputs
+            /// (MemReader.FillRolePlayer); 0: none (another FM build, a national team): judge 20 as before.
+            public long JudgeTeam;
         }
 
         public struct Rating { public int Bit, Score, Number; public string Name; }
@@ -167,7 +186,7 @@ namespace FM27CAPA
         {
             int v = p.Natural == bit && p.Pos[i] >= 15 ? p.CA & 255 : IpAbility(p, bit, i);
             int f = Familiarity(i, p.Pos);
-            return Form(Personal(v, p, s.Judge) * (f >= 12 ? 220 : 11 * f), avg, s.FormBase, p.Age);
+            return Form(Personal(v, p, s) * (f >= 12 ? 220 : 11 * f), avg, s.FormBase, p.Age);
         }
 
         /// 0x166A4C0: the role's ability on the CA scale; the player's best role is worth his CA.
@@ -256,7 +275,7 @@ namespace FM27CAPA
         {
             int best = BestPosition(p.Pos);
             int fm = best >= 0 ? Multiplier(Familiarity(best, p.Pos)) : 220;
-            int withManager = Form(fm * Personal(p.CA, p, s.Judge), avg, s.FormBase, p.Age);
+            int withManager = Form(fm * Personal(p.CA, p, s), avg, s.FormBase, p.Age);
             int without = Form(fm * p.CA, plain, s.FormBase, p.Age);
             float r = (float)withManager / (float)Math.Max(1, without);
             int score = Multiplier(Familiarity(i, p.Pos)) * (int)((float)OopAbility(p, bit, i) * r);
@@ -359,17 +378,33 @@ namespace FM27CAPA
         static int Side(int i)
             => i == DL || i == WBL || i == ML || i == AML ? 0 : i == DR || i == WBR || i == MR || i == AMR ? 8 : 4;
 
-        /// 0x1003950: a judge below 20 pulls the ability towards the player's reputation; four hidden attributes move
-        /// it a little.
-        static int Personal(int v, Player p, int judge)
+        /// 0x1003950 (0x1028D60 on build 402,440,192): a judge below 20 pulls the ability towards the player's
+        /// reputation; from day 300 of a save the manager's play style moves it too, by up to the judge's error
+        /// (0.10.26); four hidden attributes move it a little.
+        static int Personal(int v, Player p, Save sv)
         {
+            int judge = p.Judge > 0 ? p.Judge : sv.Judge;
             int e = Math.Max(0, 20 - judge);
+            // FM: (e * 205) >> 10, e >> 2, (e * 171) >> 9, e >> 1 - the same as / 5, / 4, / 3, / 2 for e 0-20
             if (p.CA <= 60) e /= 5;
             else if (p.CA <= 80) e /= 4;
             else if (p.CA <= 100) e /= 3;
             else if (p.CA <= 130) e /= 2;
             int d = p.Reputation / 50 - p.CA;
+            int v0 = v;
             if (e > 0) v += d > 0 ? Math.Min(d, (int)((float)e * 0.35f)) : Math.Max(d, (int)((float)e * -0.35f));
+            if (sv.StyleOn && e > 0 && !p.NoStyle)
+            {
+                int st = Style(p, sv);
+                if (st > 0 && p.Pos[0] > 14) st /= 3;   // goalkeepers: a third (FM does this too for some other clubs'
+                                                       // players by their contract type, 0x1CBD100: not read)
+                if (st < 0)
+                {
+                    if (p.AtJudgeTeam && p.DaysAtClub >= 0) st = Math.Max(st, -(p.DaysAtClub / 50));
+                    if (p.Age <= 23 && p.SeenPa - v > 0) st = Math.Max(st, Math.Min((p.SeenPa - v) / 5, 10) - 10);
+                }
+                v = Math.Max(v0 - e, Math.Min(v0 + e, v + st));
+            }
             int s = v * 220;
             s = Nudge(s, p.Attrs[Determination]);
             s = Nudge(s, p.Attrs[Consistency]);
@@ -379,6 +414,26 @@ namespace FM27CAPA
             q += rem >= 111 ? 1 : rem < -110 ? -1 : 0;
             return Math.Min(200, Math.Max(1, q));
         }
+
+        /// 0x18CE2F0 (build 402,440,192): how well he suits the manager's play style, -3 to 3: four or five attributes
+        /// (1-20) of the style group against 50 + the club's reputation term.
+        static int Style(Player p, Save sv)
+        {
+            if (sv.StyleSet < 0 || sv.StyleSet >= StyleAttrs.Length) return 0;
+            int sum = 0;
+            foreach (int a in StyleAttrs[sv.StyleSet]) sum += Math.Max(1, Math.Min(20, (p.Attrs[a] + 2) / 5));
+            return Math.Max(-3, Math.Min(3, (sum - 50 - sv.StyleTeam) / 2));
+        }
+
+        /// The style groups (MemReader.AttrOrder): 0 Passing, Composure, First Touch, Technique; 1 Work Rate, Pace,
+        /// Strength, Stamina, Aggression; 2 Teamwork, Decisions, Versatility, Concentration; 3 Strength, Jumping Reach,
+        /// Heading, Bravery.
+        static readonly int[][] StyleAttrs = { new[] { 7, 52, 22, 23 }, new[] { 29, 38, 36, 37, 45 }, new[] { 28, 18, 49, 53 }, new[] { 36, 39, 3, 43 } };
+
+        /// The style term from the reputation (0-10000) of the judge's club's first team (team +0xA8): 0 at 5000-5099.
+        public static int StyleTeamTerm(int reputation)
+            => reputation >= 5100 ? Math.Min(Math.Max(reputation / 100, 55) - 55, 10)
+             : reputation >= 5000 ? 0 : Math.Max(35, Math.Min(45, reputation / 100)) - 45;
 
         static int Nudge(int s, int raw)
         {

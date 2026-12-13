@@ -37,6 +37,30 @@ namespace FM27CAPA
         }
         public static uint PluginStamp => _stamp;
 
+        /// 0.10.26: where the role formula's values sit in game_plugin.dll, per FM build (offsets from its base). The
+        /// worked-out build, and FM's 9 Dec 2026 build (image 402,440,192, stamp 0x6B132166: read from the file on disk
+        /// and checked in a live save on 13 Dec 2026 - with these values and the judges below, 6,408 of 6,409 of FM's
+        /// own role numbers matched). Start: the save's start date (+StartOff behind the pointer), which FM's form
+        /// (day 101) and play-style (day 300) terms count from. HomeOff: the club's home-nation value behind club +0x108.
+        /// Judges: the judge inputs (RoleJudges) are known for this build. Another build: none of this is read.
+        sealed class RoleAddrs { public uint Image, Stamp; public long Date, Avg, Start; public int StartOff, HomeOff; public bool Judges; }
+        static readonly RoleAddrs[] KnownAddrs =
+        {
+            new RoleAddrs { Image = WorkedOutImage, Date = 0x58268E0, Avg = 0x586FB10, Start = 0x5883120, StartOff = 0x164, HomeOff = 0x1C8 },
+            new RoleAddrs { Image = 402440192, Stamp = 0x6B132166, Date = 0x5883560, Avg = 0x58CCA68, Start = 0x58DFDE8, StartOff = 0x154, HomeOff = 0x1E8, Judges = true },
+        };
+
+        /// This FM build's addresses, null for a build NFHub doesn't know.
+        static RoleAddrs Addrs
+        {
+            get
+            {
+                uint img = PluginImage();
+                foreach (var a in KnownAddrs) if (img != 0 && a.Image == img && (a.Stamp == 0 || a.Stamp == _stamp)) return a;
+                return null;
+            }
+        }
+
         /// FM is the build the formula and the addresses in game_plugin.dll belong to. On another build (0.10.19) those
         /// addresses are never read: the date comes from FM's top bar, and NFHub's numbers are shown only once they
         /// agree with FM's own (HubRoles), because a moved field would give a plausible but wrong number.
@@ -49,7 +73,9 @@ namespace FM27CAPA
                 if (!known && img != 0 && !_imageLogged)
                 {
                     _imageLogged = true;
-                    Log.W($"NFHub role model: game_plugin.dll image {img} (0x{img:X}, stamp 0x{_stamp:X}) isn't the build the formula was worked out on ({WorkedOutImage}): FM's date comes from its top bar, and NFHub's numbers are checked against FM's own before any is shown");
+                    Log.W(Addrs != null
+                        ? $"NFHub role model: game_plugin.dll image {img} (0x{img:X}, stamp 0x{_stamp:X}) isn't the build the formula was worked out on ({WorkedOutImage}), but its addresses are known (0.10.26): FM's date, average rating and save start are read from memory, with FM's judges; NFHub's numbers are checked against FM's own before any is shown"
+                        : $"NFHub role model: game_plugin.dll image {img} (0x{img:X}, stamp 0x{_stamp:X}) isn't the build the formula was worked out on ({WorkedOutImage}): FM's date comes from its top bar, and NFHub's numbers are checked against FM's own before any is shown");
                 }
                 return known;
             }
@@ -85,7 +111,7 @@ namespace FM27CAPA
             var v = new byte[4];
             if (!Read(ReadI64(c0 + 0x100) + 0xC4, v, 4)) { why = "no club value"; return null; }
             int value = BitConverter.ToInt32(v, 0);
-            bool home = Read(ReadI64(c0 + 0x108) + 0x1C8, v, 4) && BitConverter.ToInt32(v, 0) > 0 && IsHome(person, c0);
+            bool home = Read(ReadI64(c0 + 0x108) + HomeOff, v, 4) && BitConverter.ToInt32(v, 0) > 0 && IsHome(person, c0);
             if (home) value = BitConverter.ToInt32(v, 0);
             if (value < 1000 || value > 100000) { why = $"club value {value}"; return null; }
             int level = 0;
@@ -97,9 +123,14 @@ namespace FM27CAPA
             }
             var s = new RoleModel.Save { Reference = RoleModel.Reference(value), Level = level, Known = known };
             if (!ReadFormBase(s, known, out string form)) { why = form; return null; }
-            s.Text = $"{club.Short}: club value {value}{(home ? " (home nation)" : "")}, reference {s.Reference}, league level {level}, {form}";
+            string judges = SetJudges(s, club.FirstTeam, c0, club.Id);
+            s.Text = $"{club.Short}: club value {value}{(home ? " (home nation)" : "")}, reference {s.Reference}, league level {level}, {form}{judges}";
             return s;
         }
+
+        /// The club's home-nation value: behind club +0x108 at +0x1E8 on FM's 9 Dec 2026 build (+0x1C8 there is 0 for
+        /// every club; +0x1E8 holds -1 or the value, Al-Hilal-type clubs), +0x1C8 on the worked-out one and others.
+        static int HomeOff => Addrs?.HomeOff ?? 0x1C8;
 
         /// 0.10.23, the role search's list: what ReadRoleSave reads for the manager's team, read once for a whole page
         /// (not once per player): the Save without a reference, the club object, its value and its home-nation value
@@ -132,7 +163,7 @@ namespace FM27CAPA
             var v = new byte[4];
             if (!Read(ReadI64(c0 + 0x100) + 0xC4, v, 4)) { why = "no club value"; return null; }
             int value = BitConverter.ToInt32(v, 0);
-            int home = Read(ReadI64(c0 + 0x108) + 0x1C8, v, 4) ? Math.Max(0, BitConverter.ToInt32(v, 0)) : 0;
+            int home = Read(ReadI64(c0 + 0x108) + HomeOff, v, 4) ? Math.Max(0, BitConverter.ToInt32(v, 0)) : 0;
             int level = 0;
             if (league != 0)
             {
@@ -142,7 +173,8 @@ namespace FM27CAPA
             }
             var s = new RoleModel.Save { Reference = value >= 1000 && value <= 100000 ? RoleModel.Reference(value) : 0, Level = level, Known = known };
             if (!ReadFormBase(s, known, out string form)) { why = form; return null; }
-            s.Text = $"{club.Short}: club value {value}{(home > 0 ? $" (home nation {home})" : "")}, league level {level}, {form}";
+            string judges = SetJudges(s, club.FirstTeam, c0, club.Id);
+            s.Text = $"{club.Short}: club value {value}{(home > 0 ? $" (home nation {home})" : "")}, league level {level}, {form}{judges}";
             return new RoleTeam { Save = s, Club = c0, Value = value, HomeValue = home, ClubId = club.Id, Short = club.Short };
         }
 
@@ -177,13 +209,15 @@ namespace FM27CAPA
             return false;
         }
 
-        /// FM's date, and the rating form is measured against: 7.0 in the first 101 days of FM's season if the game's
-        /// average rating is below 6.8, else that average + 0.2 (0x3146EF0).
-        /// known false (another FM build, 0.10.19): nothing is read from game_plugin.dll - the date is FM's top-bar date
-        /// and form is measured against 7.0 (what the formula gives with its own fallback average of 6.8).
+        /// FM's date, and the rating form is measured against: 7.0 in the first 101 days of the save if the game's
+        /// average rating is below 6.8, else that average + 0.2 (0x3146EF0; 0x31BC8C0 on the 9 Dec 2026 build). 0.10.26:
+        /// the play-style term is on from day 300 of the save (StyleOn) on a build whose judges are known.
+        /// Another FM build (no known addresses, 0.10.19): nothing is read from game_plugin.dll - the date is FM's top-bar
+        /// date and form is measured against 7.0 (what the formula gives with its own fallback average of 6.8).
         static bool ReadFormBase(RoleModel.Save s, bool known, out string how)
         {
-            if (!known)
+            var a = Addrs;
+            if (a == null)
             {
                 var t = GameDate.Today;
                 if (t == null || !GameDate.FromFm) { how = "waiting for FM's top-bar date (another FM build: the date isn't read from memory)"; return false; }
@@ -196,7 +230,7 @@ namespace FM27CAPA
             how = "FM's date or average rating isn't readable";
             long gp = PluginBase;
             byte[] b = new byte[0x18], today = new byte[4], start = new byte[4];
-            if (!Read(ReadI64(gp + 0x586FB10), b, 0x18) || !Read(gp + 0x58268E0, today, 4) || !Read(ReadI64(gp + 0x5883120) + 0x164, start, 4)) return false;
+            if (gp == 0 || !Read(ReadI64(gp + a.Avg), b, 0x18) || !Read(gp + a.Date, today, 4) || !Read(ReadI64(gp + a.Start) + a.StartOff, start, 4)) return false;
             s.Day = BitConverter.ToUInt16(today, 0) & 0x1FF;
             s.Year = BitConverter.ToUInt16(today, 2);
             if (s.Day < 1 || s.Day > 366 || s.Year < 2020 || s.Year > 2200) return false;
@@ -204,9 +238,11 @@ namespace FM27CAPA
             double avg = n2 >= 501 ? (double)BitConverter.ToInt32(b, 0x10) / n2 : n1 >= 501 ? (double)BitConverter.ToInt32(b, 8) / n1 : 6.8;
             if (!(avg >= 4.0 && avg <= 9.5)) avg = 6.8;
             float f = (float)avg;
-            int days = (s.Year - BitConverter.ToUInt16(start, 2)) * 365 + s.Day - (BitConverter.ToUInt16(start, 0) & 0x1FF);
+            int sy = BitConverter.ToUInt16(start, 2);
+            int days = (s.Year - sy) * 365 + s.Day - (BitConverter.ToUInt16(start, 0) & 0x1FF);
             s.FormBase = days < 101 && f < 6.8f ? 7.0f : f + 0.2f;
-            how = $"season day {days}, average rating {f:0.000}, form against {s.FormBase:0.000}";
+            s.StyleOn = a.Judges && sy >= 1900 && sy <= s.Year && days >= 300;   // an odd start date: no play style
+            how = $"day {days} of the save, average rating {f:0.000}, form against {s.FormBase:0.000}{(a.Judges ? $", play style {(s.StyleOn ? "on" : "off (before day 300)")}" : "")}";
             return true;
         }
 

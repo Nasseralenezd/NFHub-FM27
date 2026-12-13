@@ -435,6 +435,7 @@ namespace FM27CAPA
             var form = MemReader.ReadForm(p.Ptr, p.Uid);
             text = $"{save.Text}{(save.NoClub && _ownRef > 0 ? $", learned reference {_ownRef}" : "")}; form {(form == null ? "not readable" : "read")}";
             var pl = new RoleModel.Player(p.Rec) { Form = form, Age = save.AgeOf(p.Rec.DobDay, p.Rec.DobYear) };
+            MemReader.FillRolePlayer(pl, p, save);   // 0.10.26: his judge, reputation and play-style inputs (FM's 9 Dec 2026 build)
             var res = new[] { RoleModel.Rate(pl, save, pos, true), RoleModel.Rate(pl, save, pos, false) };
             if (wantWithForm && save.NoTeamForm)
             {

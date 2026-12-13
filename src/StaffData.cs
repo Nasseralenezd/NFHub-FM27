@@ -34,6 +34,11 @@ namespace FM27CAPA
         public int Qual;             // coaching qualification, signed byte at P+0x13C: 1-7 a licence (1 = continental pro),
                                      // negative = studying for one, 8 = none, 0 = none on record (all board members checked)
         public bool Female;          // a woman (person +0x19 bit 0x10, as players; 0.10.8)
+        /// 0.10.26: his job when the list was read - the job object behind P+0xA8: its team (+0x10) and job type (+0x26;
+        /// 20/21 assistant manager, 14 scout, 34 goalkeeping coach). 0 / 0: none. For FM's judge of the manager's own
+        /// players (MemReader.RoleJudges), which re-reads it before use.
+        public long JobTeam;
+        public byte JobType;
     }
 
     /// Staff layout (FM27, verified 2 Dec 2026 against FM's own exact values for 43 staff:
