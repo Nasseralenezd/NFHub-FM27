@@ -6,10 +6,13 @@ namespace FM27CAPA
     /// 0.10.26: who judges each player for FM's role numbers, and the manager's play style - read-only, FM's 9 Dec 2026
     /// build (402,440,192: read from game_plugin.dll on disk and checked in a live save on 13 Dec 2026, where with these
     /// 6,408 of 6,409 of FM's own role numbers matched, against 5,761 without).
-    ///  - The manager's own players (playing for his club or contracted to it) and players he has no scouting record of:
-    ///    the staff member with club responsibility 0xA2 (0x11EC6D0) - the one set in the club's responsibility table,
-    ///    else the first team's assistant manager with the best judging (Judging Player Ability + Potential + Staff
-    ///    Ability, each 1-20).
+    ///  - The manager's own players (playing for his club or contracted to it): the staff member with club
+    ///    responsibility 0xA2 (0x11EC6D0) - the one set in the club's responsibility table, else the first team's
+    ///    assistant manager with the best judging (Judging Player Ability + Potential + Staff Ability, each 1-20).
+    ///  - Other clubs' players he has no scouting record of: that assistant manager (0.10.27). FM's player-page role
+    ///    table (0x31ACF90, behind PositionalAbilitiesRoleTable) asks 0x1279450(team, 4) = 0x1279A00 for them, not the
+    ///    0xA2 holder (only FM's tactics cells, IpRoleRow 0x31ADF70, fall back to him). Seen in a save whose 0xA2 holder
+    ///    was a goalkeeping coach: 326 of 326 of those rows with the assistant manager and play style, 269 without.
     ///  - Other players: the staff member on the manager's first scouting record of him who works at the club (records
     ///    behind the manager [+0x110, +0x118): record +0 the player, +8 the staff member; 0xF9FFE0 / 0x16B7550).
     ///  - A judge's ability: Judging Player Ability (staff P-0xD4, 1-100) the way FM turns it into 1-20.
@@ -26,6 +29,8 @@ namespace FM27CAPA
             public int ClubId = -1, Day = -1, Year = -1, Version;
             public int OwnJ = 20, LastScan = -1000000;   // LastScan: FM day (year*366+day) of the last full staff scan
             public bool OwnNoStyle, OwnRetry; public string OwnText = "";
+            /// the first team's assistant manager's judging (FM's judge of other clubs' unscouted players); -1: none
+            public int AmJ = -1; public string AmText = "";
             public int StyleSet = -1, StyleTeam; public string StyleText = "";
             /// player person part -> his judge; replaced whole (never changed once published), so a reader holds one
             public volatile Dictionary<long, (int j, bool noStyle)> Rec = new();
@@ -89,7 +94,7 @@ namespace FM27CAPA
                         if (newDay && _judgeLogs++ < 5) Log.W($"NFHub role model: FM's judges not read ({j.Problem}): judge 20 and no play style, as before 0.10.26");
                         return $", judges not read ({j.Problem})";
                     }
-                    string text = $", judge of own players {j.OwnText}, {j.Rec.Count:N0} scouted players judged by their scout, style group {(j.StyleSet >= 0 ? j.StyleSet.ToString() : "none")} ({j.StyleText}), club term {j.StyleTeam}";
+                    string text = $", judge of own players {j.OwnText}, {j.Rec.Count:N0} scouted players judged by their scout, other clubs' unscouted players by {j.AmText}, style group {(j.StyleSet >= 0 ? j.StyleSet.ToString() : "none")} ({j.StyleText}), club term {j.StyleTeam}";
                     if (log && _judgeLogs++ < 20)
                         Log.W($"NFHub role model, FM's judges: {text.Substring(2)} ({j.Records:N0} scouting records{(j.Elsewhere > 0 ? $", {j.Elsewhere:N0} by staff of other clubs (left out, as FM)" : "")}{(j.Stubs > 0 ? $", {j.Stubs:N0} not yet resolved by FM ({j.Unresolved:N0} of them not found by NFHub)" : "")}{(j.Linked > 0 ? $", {j.Linked:N0} players judged by staff of a linked club (FM measures their play style by that club; NFHub by yours)" : "")}{(j.HumanRecs > 0 ? $", {j.HumanRecs:N0} by you" : "")})");
                     return text;
@@ -124,9 +129,22 @@ namespace FM27CAPA
         static void ReadOwnJudge(RoleJudge j)
         {
             j.OwnJ = 20; j.OwnNoStyle = false; j.OwnRetry = false; j.OwnText = "none found (no assistant manager: judge 20)";
+            j.AmJ = -1; j.AmText = "the club's judge (no assistant manager)";
             var staff = Staff;
-            if (staff == null || staff.Length == 0) { j.OwnRetry = true; j.OwnText = "not known yet (judge 20 until NFHub's staff list is read)"; return; }
+            if (staff == null || staff.Length == 0) { j.OwnRetry = true; j.OwnText = "not known yet (judge 20 until NFHub's staff list is read)"; j.AmText = "not known yet"; return; }
             var b = new byte[0x30];
+            // the first team's assistant manager: the default below, and FM's judge of other clubs' unscouted players
+            var am = BestAssistant(j, staff, b, true);
+            int today = j.Year * 366 + j.Day;
+            if (am == null && today - j.LastScan >= 7)
+            {
+                // NFHub's staff list keeps the jobs of when it was read (a new month at most): someone FM made assistant
+                // manager since isn't in it under that job - look at every staff member's job as it is now (at most once
+                // an FM week); the jobs read go back into the list, so the next days find him the fast way
+                j.LastScan = today;
+                am = BestAssistant(j, staff, b, false);
+            }
+            if (am != null && Read(am.Ptr - 0xD4, b, 1)) { j.AmJ = JudgeOf(b[0]); j.AmText = $"the assistant manager {am.Name} (judging {j.AmJ})"; }
             const int ClubWide = 0xFF;
             string note = Read(j.Club + 0xBA, b, 1) && b[0] != 0 ? $"; club flag +0xBA {b[0]} (FM may take another path here)" : "";
             long tbl = ReadI64(ReadI64(j.Club + 0xB0) + 0x48);
@@ -144,18 +162,8 @@ namespace FM27CAPA
                         break;   // FM: the first entry decides; not found -> the default below
                     }
             }
-            var holder = BestAssistant(j, staff, b, true);
-            int today = j.Year * 366 + j.Day;
-            if (holder == null && today - j.LastScan >= 7)
-            {
-                // NFHub's staff list keeps the jobs of when it was read (a new month at most): someone FM made assistant
-                // manager since isn't in it under that job - look at every staff member's job as it is now (at most once
-                // an FM week); the jobs read go back into the list, so the next days find him the fast way
-                j.LastScan = today;
-                holder = BestAssistant(j, staff, b, false);
-            }
-            if (holder == null) { j.OwnText += note; return; }
-            SetOwn(j, holder, "assistant manager" + note);
+            if (am == null) { j.OwnText += note; return; }
+            SetOwn(j, am, "assistant manager" + note);
         }
 
         /// The first team's assistant manager (job 20/21 there now) with the best J(JPA)+J(JPP)+J(JSA); listed: only
@@ -391,6 +399,9 @@ namespace FM27CAPA
                 }
             }
             if (!own && rec.TryGetValue(p.Ptr, out var r)) { pl.Judge = r.j; pl.NoStyle = r.noStyle; }
+            // 0.10.27: another club's player nobody has scouted - FM's player-page table asks the first team's assistant
+            // manager (0x31ACF90 -> 0x1279450(team, 4)), never a goalkeeping coach, so with play style
+            else if (!own && j.AmJ > 0) { pl.Judge = j.AmJ; pl.NoStyle = false; }
             else { pl.Judge = j.OwnJ; pl.NoStyle = j.OwnNoStyle; }
         }
     }

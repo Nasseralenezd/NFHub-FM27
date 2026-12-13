@@ -619,17 +619,26 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
           u8 +9: 1 = person index, else id}); not found: the first team's assistant manager (job 20/21) with the best
           J(JPA)+J(JPP)+J(JSA) (P-0xD4, P-0xD3, P-0xBE; J = (raw+2)/5, at least 1). Other players: the staff member on
           the manager's first scouting record of him ([H+0x110, +0x118) -> {+0 player, or a stub with id -1 and his
-          person index at +8; +8 staff}) whose job is at the manager's club or a linked one; none: the 0xA2 holder.
+          person index at +8; +8 staff}) whose job is at the manager's club or a linked one. Other clubs' players with
+          no such record (0.10.27): the first team's assistant manager, as above, even when a 0xA2 holder exists. FM's
+          player-page role table (PositionalAbilitiesRoleTable, built by 0x31ACF90 through GAME_PLAYER::GetValue
+          0x316BB30) asks JudgeFor 0x16B7550 and, when that gives no one and the player is famous (0x16E3D00) or known
+          (0x31BCE30), 0x1279450(team, 4) = 0x1279A00 mode 4 = that assistant manager. Only FM's tactics cells
+          (IpRoleRow 0x31ADF70 / OopRoleRow 0x31ADAF0) fall back to the 0xA2 holder. No assistant manager: the 0xA2
+          holder.
         - Play style (from day 300 of the save): the manager's style group (the human's 'tppn' property isn't decoded
           yet: left out, its bytes logged; else the team's tactic entry, else manager +0xE8) picks 4-5 attributes;
           s = (sum - 50 - first-team reputation term) / 2, -3..3, with FM's floors (days at the judge's team / 50;
           young players below the PA his club has seen) and the judge's walls. A goalkeeping-coach judge gives none.
         - Checked read-only against FM's own role rows: a friend's save 6,408 of 6,409 exact; the user's Chelsea save
-          5,614 of 5,671 (squad 893 of 893, scouted players 4,452 of 4,452; the code before: 86%). Known gap: other
-          clubs' unscouted players when the 0xA2 holder is a goalkeeping coach (326 rows there, 57 one off): FM's
-          numbers carry play style there though its code, as read so far, says the same judge gets none. Also left out:
-          loanees' s/3 (0x1CBD100), judges at linked clubs (counted in capa.log), national teams, scout-report values,
-          ties between assistant managers. capa.log "NFHub role model, FM's judges".
+          (0xA2 holder a goalkeeping coach, so own players without play style) 5,671 of 5,671 with 0.10.27: squad 893
+          of 893, scouted players 4,452 of 4,452, unscouted players of the other 19 Premier League clubs 326 of 326
+          (0.10.26, which gave them the 0xA2 holder: 269; the code before 0.10.26: 86% overall). In game 52 of 52 over
+          5 players (3 unscouted, 2 own). This save can't tell a judge of 15 from 16 for those rows; the code says the
+          assistant manager. Left out: FM's second block when no one is found and the player is neither famous nor
+          known (0x11BDD40 -> the first team's 0xA2 holder; FM shows no row for most of them), loanees' s/3
+          (0x1CBD100), judges at linked clubs (counted in capa.log), national teams, scout-report values, ties between
+          assistant managers. capa.log "NFHub role model, FM's judges".
       - National teams (0.10.19): FM's reference for a team that is no club's first team isn't known. The scores are
         worked out without one, and the reference is the one FM's own numbers fit best (1000-35000, the middle of the
         best run), accepted by the same check (per team and save) once FM's numbers pin it down: the best run at most 5%
