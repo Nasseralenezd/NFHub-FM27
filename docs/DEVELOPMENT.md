@@ -613,7 +613,12 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
       - **FM's judges and play style** (0.10.26, `src/RoleJudges.cs`): FM's number is what one of the manager's staff
         judges. On FM's 9 Dec 2026 build NFHub now reads who that is, and FM's dates again (game_plugin: date 0x5883560,
         average rating [0x58CCA68], save start [[0x58DFDE8]+0x154]; home-player reference [[club+0x108]+0x1E8]; the old
-        build's addresses are unchanged).
+        build's addresses are unchanged). FM's 15 Dec 2026 build (0.10.28; image 412,086,272, stamp 0x6B1BD38E) is the 9 Dec code
+        moved a little: date 0x5884560, average rating [0x58CDA68], save start [[0x58E0DE8]+0x154], home value still +0x1E8.
+        Found by matching the form function (now 0x31BCC30) and the role and judge functions saved from the 9 Dec build
+        instruction for instruction in the file on disk (same record offsets; three protected helpers they call were
+        re-scrambled by FM's protection but read the same offsets), then reading the three values read-only in a live
+        save: 26 Aug 2026, 442,776 ratings averaging 6.743, save start 13 Jul 2026.
         - Own players (his club or contract is the manager's club): the holder of club responsibility 0xA2 (club-wide,
           team key 0xFF, in [[club+0xB0]+0x48] -> pointers to {u32 person +0, u8 responsibility +4, u8 team key +5,
           u8 +9: 1 = person index, else id}); not found: the first team's assistant manager (job 20/21) with the best

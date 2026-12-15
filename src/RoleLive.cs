@@ -43,11 +43,17 @@ namespace FM27CAPA
         /// own role numbers matched). Start: the save's start date (+StartOff behind the pointer), which FM's form
         /// (day 101) and play-style (day 300) terms count from. HomeOff: the club's home-nation value behind club +0x108.
         /// Judges: the judge inputs (RoleJudges) are known for this build. Another build: none of this is read.
+        /// 0.10.28: FM's 15 Dec 2026 build (image 412,086,272, stamp 0x6B1BD38E) is the 9 Dec code moved a little: the form
+        /// function (0x31BCC30) and the role and judge functions saved from the 9 Dec build match it instruction for
+        /// instruction in the file on disk (same record offsets, home value still +0x1E8; three protected helpers they call
+        /// were re-scrambled but read the same offsets), and the three values were read in a live save (26 Aug 2026;
+        /// 442,776 ratings averaging 6.743; save start 13 Jul 2026).
         sealed class RoleAddrs { public uint Image, Stamp; public long Date, Avg, Start; public int StartOff, HomeOff; public bool Judges; }
         static readonly RoleAddrs[] KnownAddrs =
         {
             new RoleAddrs { Image = WorkedOutImage, Date = 0x58268E0, Avg = 0x586FB10, Start = 0x5883120, StartOff = 0x164, HomeOff = 0x1C8 },
             new RoleAddrs { Image = 402440192, Stamp = 0x6B132166, Date = 0x5883560, Avg = 0x58CCA68, Start = 0x58DFDE8, StartOff = 0x154, HomeOff = 0x1E8, Judges = true },
+            new RoleAddrs { Image = 412086272, Stamp = 0x6B1BD38E, Date = 0x5884560, Avg = 0x58CDA68, Start = 0x58E0DE8, StartOff = 0x154, HomeOff = 0x1E8, Judges = true },   // 0.10.28: FM's 15 Dec 2026 update
         };
 
         /// This FM build's addresses, null for a build NFHub doesn't know.
