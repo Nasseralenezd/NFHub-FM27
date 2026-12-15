@@ -170,7 +170,8 @@ namespace FM27CAPA
             t.Start();
         }
 
-        static void Q(string s) => _log.Enqueue(s);
+        /// A log line from any thread (Log.W has no lock): written by Pump on the main thread. 0.10.28: internal (History).
+        internal static void Q(string s) => _log.Enqueue(s);
 
         // A discovery publishes its result (or its failure) under this lock, and only if no other
         // save was loaded since it started (NewSession bumps _epoch under the same lock).
@@ -500,6 +501,17 @@ namespace FM27CAPA
             if (_lookups <= 15 || (r == null && _failedLookups <= 15))
                 Log.W($"mem lookup index {index} uid {uid}: {(r == null ? "not found" : $"CA {r.CA} PA {r.PA} (perceived {r.PerceivedPA})")}");
             return r;
+        }
+
+        /// 0.10.28, the player page's live numbers (HubDetail): his record read now from his object (the list's Ptr), checked
+        /// against the list's stored index and unique id, shift-aware like IndexStillReadable; null when the object no
+        /// longer reads as him or there is no ready table. Main thread only: AtObj reads into the shared _rec. Parse copies
+        /// what it keeps into a new record with arrays of its own, so the caller may keep it (no counters, no log: not a
+        /// Lookup).
+        internal static PlayerRecord ReadNow(PlayerInfo p)
+        {
+            if (p == null || p.Ptr == 0 || _disabled || _status != Status.Ready) return null;
+            return AtObj(p.Ptr, p.Index, p.Uid);
         }
 
         static PlayerRecord AtSlot(long slotAddr, int wantIndex, int wantUid)

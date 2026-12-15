@@ -43,14 +43,38 @@ namespace FM27CAPA
             public bool DetailStaff;
             public string DetailName;
             public string Title = "Players", ListTitle = "Players";   // its name in the row (saved with it: it reads the live filters)
+            // review R5-3: ListTitle without the name box's text (it may be a person's name) - the list-title written to
+            // tabs.txt (null: never worked out, the mode's name is written). The name box itself is kept in name= (D2)
+            public string SaveTitle;
             public int Used;                                     // when it was last left (_tabUse): FM's NFHUB button prefers the latest
+            // 0.10.28, tabs that come back (HubTabsSaved.cs). ADDENDUM B: the page's and the marked row's person as lasting
+            // references (uid + fingerprint), captured when the page opened / the row was marked - never at write time (a save
+            // switch has no list to look them up in)
+            public PersonRef DetailRef, MarkRef;
+            public bool PlaceFollow;                             // the place follows the marked row (PlaceIdx == MarkIdx)
+            // brought back from tabs.txt and not looked up in a list yet (ResolveRestored): the page / mark refs above, the
+            // Similar targets of the PLAYERS / CLUB filters (index = mode) and the built-in preset its list was
+            public bool Unresolved;
+            public readonly PersonRef[] Like = new PersonRef[3];
+            public readonly int[] LikePos = { -1, -1, -1 };
+            public string Preset;
+            // lines and blocks of its record this NFHub doesn't know, written back unchanged (T5); per filters kind too
+            public List<SavedEntry> Extra;
+            public List<SavedBlock> ExtraBlocks;
+            public readonly List<SavedEntry>[] FExtra = new List<SavedEntry>[3];
+            // review R1-1: carried over a save switch (TabsAfterSwitch) and its TabSig then; cleared once the new save's
+            // list was handled (TabsSavedTick). A tab made after the switch is never carried; one whose TabSig moved since
+            // is the user's (TabStartNow). Never copied (CopyTab): it belongs to this tab object
+            public bool Carried;
+            public string CarriedSig;
 
             /// Another save: its people are the old save's (the filters stay, as they always have).
             public void ForgetPeople()
             {
-                DetailIdx = -1; DetailK = -1; RolePos = -1; DetailName = null;
-                PlaceMode = -1; PlaceIdx = -1; PlacePage = 0; PlaceScroll = 0f;
-                MarkIdx = -1; MarkMode = -1; MarkStaff = false;
+                DetailIdx = -1; DetailK = -1; RolePos = -1; DetailName = null; DetailRef = null;
+                PlaceMode = -1; PlaceIdx = -1; PlacePage = 0; PlaceScroll = 0f; PlaceFollow = false;
+                MarkIdx = -1; MarkMode = -1; MarkStaff = false; MarkRef = null;
+                Unresolved = false; Like[0] = Like[1] = Like[2] = null;
                 Title = ListTitle;
             }
         }
@@ -64,6 +88,7 @@ namespace FM27CAPA
         static readonly VisualElement[] _tabCell = new VisualElement[MaxTabs];
         static readonly Button[] _tabName = new Button[MaxTabs], _tabX = new Button[MaxTabs];
         static Button _tabNew;
+        static Button _tabCloseOthers;   // 0.10.28 (D9): "Close other tabs" at the end of the row, with 2+ tabs
         static VisualElement _tabRow;
         static int _tabsPaintedAt = -1, _tabsPaintedCount = -1;
 
@@ -126,6 +151,13 @@ namespace FM27CAPA
             _tabNew = Btn("+  New tab", OnTabNew, -1f, 12f);
             Ui.Margin(_tabNew, 2f, 2f, 0f, 0f);
             row.Add(_tabNew);
+            // 0.10.28 (D9): tabs come back from tabs.txt and pile up - one click keeps only the shown one. A text link in Skin
+            // (as FILTERS' "Clear all"), Btn's own box in Classic; shown by PaintTabs
+            _tabCloseOthers = Btn("Close other tabs", OnCloseOtherTabs, -1f, 12f);
+            Ui.Margin(_tabCloseOthers, 8f, 2f, 0f, 0f);
+            Th.Link(_tabCloseOthers);
+            _tabCloseOthers.style.display = Shown(false);
+            row.Add(_tabCloseOthers);
             _tabsPaintedAt = _tabsPaintedCount = -1;
             _refreshers.Add(PaintTabs);
             return row;
@@ -177,14 +209,18 @@ namespace FM27CAPA
                     string title;
                     if (i == _tabAt)
                     {
-                        shown.ListTitle = ListTitle();
+                        shown.ListTitle = ListTitle(out shown.SaveTitle);   // review R5-3: and the title tabs.txt gets
                         title = shown.Title = PageTitle() ?? shown.ListTitle;
                     }
                     else title = _tabs[i].Title;
                     var text = TabText(title);
                     if (_tabName[i].text != text) _tabName[i].text = text;
                 }
-                if (layout) _tabNew.style.display = Shown(n < MaxTabs);
+                if (layout)
+                {
+                    _tabNew.style.display = Shown(n < MaxTabs);
+                    if (!(_tabCloseOthers is null)) _tabCloseOthers.style.display = Shown(n >= 2);   // 0.10.28 (D9)
+                }
                 _tabsPaintedCount = n;
                 _tabsPaintedAt = _tabAt;
             }
@@ -221,40 +257,58 @@ namespace FM27CAPA
 
         /// The shown tab's list, by its filters: the preset it still is, else the mode and its filters ("Players: Age up to
         /// 21, PA 160+"), else just the mode.
-        static string ListTitle()
+        static string ListTitle() => ListTitle(out _);
+
+        /// review R5-3: saveTitle - the same title without the name box's text (the quoted Name chip: it may be a person's
+        /// name), for tabs.txt's list-title (a Like chip stays: T15). One pass for both.
+        static string ListTitle(out string saveTitle)
         {
+            saveTitle = null;
             try
             {
                 string mode = _staffMode ? "Staff" : _clubMode ? (NationJob ? "Nation" : "Club") : "Players";
                 if (!OneClub && Gender != 1) mode += Gender == 2 ? " (women)" : " (all)";
                 var f = F;
+                string own = null;
+                MyPresetTitle(f, _staffMode, ref own);   // 0.10.28: the user's own presets first (Part B, HubSaved.cs hook)
+                if (own != null) return saveTitle = own;
                 string sig = null;
                 foreach (var (label, _) in _staffMode ? StaffPresets : PlayerPresets)
-                    if (_presetSig.TryGetValue(label, out var s) && s == (sig ??= FilterSig(f))) return label;
+                    if (_presetSig.TryGetValue(label, out var s) && s == (sig ??= FilterSig(f))) return saveTitle = label;
                 var parts = new List<string>();
+                int named = 0;   // review R5-3: the quoted Name chips at the front of parts
                 foreach (var (label, _) in ActiveFilters())
                 {
-                    if (label.StartsWith("Name: ", StringComparison.Ordinal)) { parts.Insert(0, "\"" + label.Substring(6) + "\""); continue; }
+                    if (label.StartsWith("Name: ", StringComparison.Ordinal)) { parts.Insert(0, "\"" + label.Substring(6) + "\""); named++; continue; }
                     int cut = label.IndexOf(" (waits", StringComparison.Ordinal);
                     if (cut < 0) cut = label.IndexOf(" (off on", StringComparison.Ordinal);   // 0.10.23: the role chip's "(off on this FM version)"
+                    if (cut < 0) cut = label.IndexOf(" (not found)", StringComparison.Ordinal);   // 0.10.28: the Like chip's missing target
                     parts.Add(cut > 0 ? label.Substring(0, cut) : label);
                 }
-                return parts.Count == 0 ? mode : mode + ": " + string.Join(", ", parts);
+                string title = parts.Count == 0 ? mode : mode + ": " + string.Join(", ", parts);
+                if (named > 0) parts.RemoveRange(0, Math.Min(named, parts.Count));
+                saveTitle = parts.Count == 0 ? mode : mode + ": " + string.Join(", ", parts);
+                return title;
             }
-            catch (Exception e) { Log.ErrOnce("NFHub tab title", e); return "Tab"; }
+            catch (Exception e) { Log.ErrOnce("NFHub tab title", e); return saveTitle = "Tab"; }
         }
 
         // ------------------------------------------------------------ clicks (Btn: a number being typed counts first)
 
         static void OnTabClick(int i)
         {
-            try { if (i != _tabAt && i >= 0 && i < _tabs.Count) SwitchTab(i, $"tab {i + 1} of {_tabs.Count}"); }
+            try
+            {
+                if (i == _tabAt || i < 0 || i >= _tabs.Count) return;
+                SwitchTab(i, $"tab {i + 1} of {_tabs.Count}");
+                MarkTabsDirty("tab switch");   // 0.10.28: tabs.txt 2 s later (HubTabsSaved.cs)
+            }
             catch (Exception e) { Log.Err("NFHub tab", e); }
         }
 
         static void OnTabNew()
         {
-            try { NewTab(0, "new tab"); }
+            try { NewTab(0, "new tab"); }   // (NewTab marks tabs.txt dirty)
             catch (Exception e) { Log.Err("NFHub new tab", e); }
         }
 
@@ -271,6 +325,7 @@ namespace FM27CAPA
                 _tabsPaintedCount = -1;
                 PaintTabs();
                 TabLog($"closed tab {i + 1} ('{title}'), {_tabs.Count} left");
+                MarkTabsDirty("tab closed");   // 0.10.28
             }
             catch (Exception e) { Log.Err("NFHub close tab", e); }
         }
@@ -285,15 +340,18 @@ namespace FM27CAPA
             LoadTab(_tabs[k], why);
         }
 
-        /// A fresh tab (default filters and sorts, MEN: NewTabGender) in front. False: all 8 are in use.
-        static bool NewTab(int mode, string why)
+        /// A fresh tab (default filters and sorts, MEN: NewTabGender) in front. False: all 8 are in use. 0.10.28: init sets the
+        /// new tab's filters / sort / gender before its first query (Similar players: one query, no flash of a plain list).
+        static bool NewTab(int mode, string why, Action<ViewTab> init = null)
         {
             if (_tabs.Count >= MaxTabs) return false;
             SaveShownTab();
             var t = new ViewTab { Mode = mode, Gender = NewTabGender() };
+            init?.Invoke(t);   // before it is added: a throw leaves no half-made tab
             _tabs.Add(t);
             _tabAt = _tabs.Count - 1;
             LoadTab(t, $"{why} (tab {_tabAt + 1} of {_tabs.Count})");
+            MarkTabsDirty("new tab");   // 0.10.28: tabs.txt 2 s later (HubTabsSaved.cs)
             return true;
         }
 
@@ -308,7 +366,9 @@ namespace FM27CAPA
 
         const int NewTabWaits = -2;   // _gender of a new tab made before the player list was read (Gender: MEN until then)
 
-        /// The shown tab, as it is now, into its snapshot. From a switch and from Close (before its CloseDetail).
+        /// The shown tab, as it is now, into its snapshot. From a switch and from Close (before its CloseDetail). 0.10.28: the
+        /// side effects here (a number being typed, the name box, the mode's sort slot, the place's statics, the use count),
+        /// the state itself by the pure CaptureShown (HubTabsSaved.cs), which the save points use on a scratch tab.
         static void SaveShownTab()
         {
             try
@@ -321,41 +381,11 @@ namespace FM27CAPA
                     if (v != F.Name) { F.Name = v; _dirty = true; }
                 }
                 _modeSorts[ModeOf] = (_sort, _desc);   // the shown mode's slot is only written when the mode is left
-                Array.Copy(_modeSorts, t.Sorts, 3);    // elements: the static array stays the live one
-                t.Mode = ModeOf;
-                t.PlayerF = _playerF;   // read now: presets and Clear all replace the objects
-                t.StaffF = _staffF;
-                t.ClubF = _clubF;
-                t.Gender = _gender == NewTabWaits ? NewTabWaits : Gender;   // still waiting for the list: decided on its return
-                t.Find = _filterSearch?.value ?? "";
-                t.Panel = _panelOpen;
-                t.PanelOpenSig = _panelOpen ? _panelSig : null;
-                if (DetailOpen || !_tabPageHeld)
-                {
-                    var p = _detail;
-                    var s = _sdetail;
-                    t.DetailStaff = s != null;
-                    t.DetailIdx = p?.Index ?? s?.Index ?? -1;
-                    t.DetailUid = p?.Uid ?? s?.Uid ?? 0;
-                    t.DetailName = p?.Name ?? s?.Name;
-                    t.DetailK = t.DetailIdx >= 0 ? _detailK : -1;
-                    t.RolePos = p != null ? _rolePos : -1;
-                }
-                // (else: its page was saved before and isn't shown yet - it stays)
-                RememberPlace();
-                t.PlaceMode = _closedMode;
-                t.PlacePage = _closedPage;
-                t.PlaceIdx = _closedIdx;
-                t.PlaceScroll = _closedScroll;
-                t.PlaceSize = PageSize;
-                if (_dirty) { t.PlacePage = 0; t.PlaceIdx = -1; t.PlaceScroll = 0f; }   // a filter change not queried yet: page 1, as its query would
-                t.MarkIdx = _markIdx;
-                t.MarkMode = _markMode;
-                t.MarkStaff = _markStaff;
-                t.ListTitle = ListTitle();
-                t.Title = PageTitle() ?? t.ListTitle;
+                if (!_placeOnOpen) RememberPlace();    // (0.10.28: a place still waiting for the list stays as it was given)
+                CaptureShown(t);   // mode, filters, sorts, MEN / WOMEN / ALL, FIND, its page (a held one stays), place, mark, names
                 t.Used = ++_tabUse;
                 _tabPageHeld = false;
+                _tabPageWaits = false;   // 0.10.28: the next tab gets its own hold (ShowTabPage)
             }
             catch (Exception e) { Log.ErrOnce("NFHub save tab", e); }
         }
@@ -365,35 +395,18 @@ namespace FM27CAPA
         {
             // the shown tab's page, filter screen and FM requests go (answers already in stay cached for every tab)
             CloseFilterPanel();
+            CloseCompare("tab switch");   // 0.10.28: the picks are global, the overlay isn't
             CloseDetail();
             ReleaseBoardAsks();
             ReleaseValueAsks();
             _valueWaitSince = -1f;
             _valueTargets.Clear();
-            _dirty = _autoDirty = false;   // a change pending in the other tab must not send this one to page 1
-            _nextQuery = 0f;
             _enterWait = 0;
             _leftCommit = (int.MinValue, -10f);
-            _tabPageHeld = false;
-
-            _staffMode = t.Mode == 1;
-            _clubMode = t.Mode == 2;
-            _playerF = t.PlayerF;   // the backing fields: F's setter writes only the shown mode's slot
-            _staffF = t.StaffF;
-            _clubF = t.ClubF;
-            Array.Copy(t.Sorts, _modeSorts, 3);
-            (_sort, _desc) = _modeSorts[t.Mode];
-            if (_sort == SortKey.Role && (!_staffMode || F.Role == Staff.Role.Any)) (_sort, _desc) = (_staffMode ? SortKey.CA : SortKey.PA, true);
-            if (_sort == SortKey.PlayerRole && (_staffMode || F.RolePhase < 0)) (_sort, _desc) = (_staffMode || _clubMode ? SortKey.CA : SortKey.PA, true);   // 0.10.23
-            if (_sort == SortKey.Training && (!_staffMode || F.Train == Staff.Train.None)) (_sort, _desc) = (_staffMode ? SortKey.CA : SortKey.PA, true);   // 0.10.23
-            if (!SortableNow(_sort)) (_sort, _desc) = (SortKey.CA, true);   // as SetMode
-            _gender = t.Gender == NewTabWaits && MemReader.All != null ? NewTabGender() : t.Gender;   // (the list came meanwhile)
+            _tabUiStale = false;   // 0.10.28: this repaints the tree and FIND itself
+            _tabFindPending = null;
             if (!(_filterSearch is null)) _filterSearch.value = t.Find ?? "";
-            _filterSearchSeen = t.Find ?? "";
-            _markIdx = t.MarkIdx;
-            _markMode = t.MarkMode;
-            _markStaff = t.MarkStaff;
-            _detailK = -1;
+            LoadTabState(t);
             PlaceFromTab(t);
 
             // repaint now, in this click: the name box must show this tab's name before the next frame's poll reads it
@@ -418,6 +431,39 @@ namespace FM27CAPA
             UpdateStatus();   // the stepper's "12 / 240", the tab names
         }
 
+        /// 0.10.28: LoadTab's first half - a tab's state into the live statics only (no UI, no FM request, no query). Also a
+        /// tab set brought back while NFHub is closed (HubTabsSaved.cs: rule 3, Open paints it); never SetMode / SetGender /
+        /// SetPageSize (they reset the page or write the config).
+        static void LoadTabState(ViewTab t)
+        {
+            _dirty = _autoDirty = false;   // a change pending in the other tab must not send this one to page 1
+            _nextQuery = 0f;
+            _tabPageHeld = false;
+            _tabPageWaits = false;
+
+            _staffMode = t.Mode == 1;
+            _clubMode = t.Mode == 2;
+            _playerF = t.PlayerF;   // the backing fields: F's setter writes only the shown mode's slot
+            _staffF = t.StaffF;
+            _clubF = t.ClubF;
+            Array.Copy(t.Sorts, _modeSorts, 3);
+            (_sort, _desc) = _modeSorts[t.Mode];
+            if (_sort == SortKey.Role && (!_staffMode || F.Role == Staff.Role.Any)) (_sort, _desc) = (_staffMode ? SortKey.CA : SortKey.PA, true);
+            if (_sort == SortKey.PlayerRole && (_staffMode || F.RolePhase < 0)) (_sort, _desc) = (_staffMode || _clubMode ? SortKey.CA : SortKey.PA, true);   // 0.10.23
+            if (_sort == SortKey.Similar && (_staffMode || F.SimIdx < 0)) (_sort, _desc) = (_staffMode || _clubMode ? SortKey.CA : SortKey.PA, true);   // 0.10.28
+            if (_sort == SortKey.CaChange && (_staffMode || F.ChangeDir == 0)) (_sort, _desc) = (_staffMode || _clubMode ? SortKey.CA : SortKey.PA, true);   // 0.10.28
+            if (_sort == SortKey.Training && (!_staffMode || F.Train == Staff.Train.None)) (_sort, _desc) = (_staffMode ? SortKey.CA : SortKey.PA, true);   // 0.10.23
+            if (!SortableNow(_sort)) (_sort, _desc) = (SortKey.CA, true);   // as SetMode
+            // (the list came meanwhile; review R3-1: once TabsSavedTick handled it - else Hub.Tick decides it then)
+            _gender = t.Gender == NewTabWaits && MemReader.All != null && MemReader.IndexVersion == _tabListVer ? NewTabGender() : t.Gender;
+            _filterSearchSeen = t.Find ?? "";
+            _markIdx = t.MarkIdx;
+            _markMode = t.MarkMode;
+            _markStaff = t.MarkStaff;
+            _markRef = t.MarkRef;   // 0.10.28
+            _detailK = -1;
+        }
+
         /// The tab's place for the next query (Requery runs PlaceOnOpen while _placeOnOpen).
         static void PlaceFromTab(ViewTab t)
         {
@@ -435,14 +481,27 @@ namespace FM27CAPA
             _scrollToRow = -1;
             _scrollToY = -1f;
             _placeOnOpen = true;
+            _placeWaits = false;   // 0.10.28: a new place, not waiting yet (PlaceOnOpen)
         }
 
         /// The tab's open page again: the person found by Index (Uid as a check where both are known: FM-made youth read
-        /// 0 there). Not found (another read of the database): the tab shows its list.
+        /// 0 there). Not found (another read of the database): the tab shows its list. 0.10.28 (T22): while the list it needs
+        /// isn't read (Locating…, a re-read, right after a load) the page is held, not dropped - Hub.Tick opens it when the
+        /// list is there (TabPageWaitTick). This covers Open, a tab switch and FM's NFHUB button alike.
         static void ShowTabPage(ViewTab t)
         {
             int idx = t.DetailIdx;
             if (idx < 0) return;
+            if (!PageListReady(t.DetailStaff))
+            {
+                _tabPageHeld = true;
+                if (!_tabPageWaits)
+                {
+                    _tabPageWaits = true;
+                    TabLog($"tab {_tabAt + 1}: its page{(_placeWaits ? " and place" : "")} wait{(_placeWaits ? "" : "s")} for the player list");
+                }
+                return;
+            }
             bool ok = false;
             if (t.DetailStaff)
             {
@@ -464,6 +523,7 @@ namespace FM27CAPA
             // a page closed with ‹ Back can't come back from it (an open after FM dropped NFHub without a Close)
             t.DetailIdx = -1;
             t.DetailK = -1;
+            t.DetailRef = null;   // 0.10.28: the live page's is _detailRef now
             if (ok) return;
             TabLog($"the page of {t.DetailName} (index {idx}) isn't in the database read now - the tab shows its list");
             t.Title = t.ListTitle;
@@ -486,6 +546,7 @@ namespace FM27CAPA
         {
             foreach (var t in _tabs) t.ForgetPeople();
             _tabPageHeld = false;
+            _tabPageWaits = false;   // 0.10.28
             _tabsPaintedCount = -1;
         }
 
@@ -496,6 +557,7 @@ namespace FM27CAPA
         /// the shown tab takes him, as before tabs.
         static bool JumpTab(int idx, int uid, bool staff)
         {
+            ResolveRestored();   // 0.10.28: tabs brought back look for their people first (nothing to do once found)
             var shown = ShownTab;
             if (idx >= 0)
             {
@@ -523,13 +585,15 @@ namespace FM27CAPA
                         SwitchTab(k, $"FM's NFHUB button: tab {k + 1} of {_tabs.Count} shows him already");
                     }
                     PaintTabs();
+                    MarkTabsDirty("FM's NFHUB button");   // 0.10.28
                     return DetailOpen;   // (not found again: shown on this tab by the caller)
                 }
             }
             bool held = _tabPageHeld && shown.DetailIdx >= 0;
             bool plain = !DetailOpen && !held && ActiveFilters().Count == 0 && ModeOf == (staff ? 1 : 0);
-            if (!plain && NewTab(staff ? 1 : 0, "FM's NFHUB button")) return false;
-            if (held) { _tabPageHeld = false; shown.DetailIdx = -1; }   // all 8 in use: the shown tab's saved page goes
+            if (!plain && NewTab(staff ? 1 : 0, "FM's NFHUB button")) return false;   // (NewTab marks tabs.txt dirty)
+            if (held) { _tabPageHeld = false; _tabPageWaits = false; shown.DetailIdx = -1; shown.DetailRef = null; }   // all 8 in use: the shown tab's saved page goes
+            MarkTabsDirty("FM's NFHUB button");   // 0.10.28: the caller shows him on this tab (the write's producer takes the page then)
             return false;
         }
     }

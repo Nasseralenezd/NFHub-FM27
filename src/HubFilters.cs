@@ -91,6 +91,12 @@ namespace FM27CAPA
             Th.PrimaryButton(_filtersBtn);
             Ui.Margin(_filtersBtn, 14f, 0f, 0f, 0f);
             left.Add(_filtersBtn);
+            // 0.10.28: COMPARE (n) opens / closes the Compare overlay; hidden while nobody is picked (PaintCompareButtons)
+            _cmpTopBtn = Btn("COMPARE", ToggleCompare, -1f, 14f);
+            Ui.Margin(_cmpTopBtn, 8f, 0f, 0f, 0f);
+            _cmpTopBtn.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            left.Add(_cmpTopBtn);
+            _refreshers.Add(PaintCompareButtons);   // NFHub's open shows the picks kept from the last one
 
             var counts = new VisualElement();
             Ui.Column(counts);
@@ -99,8 +105,18 @@ namespace FM27CAPA
             _status = Th.Text("", 12f, Dim);
             // 0.10.16: one line - "2027" fell onto a line of its own (the column was squeezed with room to spare)
             _status.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
-            counts.Add(_count);
+            // 0.10.28: "Read again" (the user: read the save's list again without loading the save again) beside the match
+            // count, not the status line: the count is short, so the column (and the right group) keeps its width. When
+            // the list was read ("read today", "read 11 Sep"), "reading…" and a refusal ("again in 8 s") go in a short capped
+            // label after it - the status line keeps its pre-0.10.28 text (at 1,920 px it has about 40 px to spare)
+            var countRow = new VisualElement();
+            Ui.Row(countRow);
+            countRow.Add(_count);
+            countRow.Add(BuildReadAgainTop());
+            countRow.Add(BuildReadAgainNote());
+            counts.Add(countRow);
             counts.Add(_status);
+            counts.Add(BuildIntakeNote());   // 0.10.28: the intake radar (HubIntake.cs; the user: a short line in the top bar)
             counts.Add(BuildUpdateNote());   // 0.10.9: what the update check found
             left.Add(counts);
 
@@ -209,6 +225,7 @@ namespace FM27CAPA
             _clearAllBtn.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             Th.Link(_clearAllBtn);
             _chipsRow.Add(_clearAllBtn);
+            BuildMyChipsParts(_chipsRow);   // 0.10.28: the note of picks left out or waiting (HubMyPresets.cs; review R2-5: no "Save as preset" link here, D3)
             if (!Th.Skin) return _chipsRow;
 
             // Skin: the presets on the main screen, right of the active filters
@@ -255,6 +272,7 @@ namespace FM27CAPA
         /// A filter changed: refresh every control, re-run the query (page 1), redraw the chips.
         static void FiltersChanged(string why)
         {
+            MyFiltersChanged();   // 0.10.28: my presets' armed × and last word go
             RefreshAll();
             _dirty = true;
             RebuildChips();
@@ -263,15 +281,22 @@ namespace FM27CAPA
         static void ClearAllFilters()
         {
             F = NewFilters();
+            MyApplied(null);   // review R2-1: no own preset applied any more
             if (_staffMode && _sort is SortKey.Role or SortKey.Training) SetSort(SortKey.CA, true);
             if (!_staffMode && _sort == SortKey.PlayerRole) SetSort(RoleOffSort, true);   // 0.10.23
+            if (!_staffMode && _sort == SortKey.Similar) SetSort(RoleOffSort, true);   // 0.10.28: the Similar players target went too
+            if (!_staffMode && _sort == SortKey.CaChange) SetSort(RoleOffSort, true);   // 0.10.28: and CA change
             _logQuery = "filters cleared";
             FiltersChanged("clear all");
         }
 
         static void RebuildChips()
         {
+            MyResolveWaiting();   // 0.10.28: picks that waited for the list are found first, so the presets light on this pass
             PaintPresets();   // a preset stays lit while the filters are still the ones it set
+            UpdateTooGoodNote();   // 0.10.28: every query ends here, so a club found after FILTERS opened shows in its note
+            PaintBasicsCounts();   // 0.10.29 (BASICS B): each section's "N active · Clear" (steppers only re-query: this is where they show)
+            MyAfterChips();   // 0.10.28: the picks' note (chips row, FILTERS) and the open save strip (review R2-5: no chips-row link)
             if (_chipsRow is null) return;
             var list = ActiveFilters();
             _moreChip = -1;
@@ -326,23 +351,28 @@ namespace FM27CAPA
             var l = new List<(string, Action)>();
             var f = F;
             if (f.Name.Trim().Length > 0) l.Add(($"Name: {f.Name.Trim()}", () => F.Name = ""));
+            // 0.10.28, Similar players: first, so the tab's name starts with it ("Players: Like Haaland, P…")
+            if (!_staffMode && f.SimIdx >= 0) l.Add(("Like " + (f.SimName ?? "#" + f.SimIdx) + (_simMissing ? " (not found)" : ""), ClearSimilar));
             if (f.AgeMin > 14 || f.AgeMax < AgeTop) l.Add(("Age " + RangeText(f.AgeMin, f.AgeMax, 14, AgeTop) + (GameDate.Today.HasValue ? "" : " (waits for the in-game date)"), () => { F.AgeMin = 14; F.AgeMax = AgeTop; }));
             if (f.CaMin > 1 || f.CaMax < 200) l.Add(("CA " + RangeText(f.CaMin, f.CaMax, 1, 200), () => { F.CaMin = 1; F.CaMax = 200; }));
             if (f.PaMin > 1 || f.PaMax < 200) l.Add(("PA " + RangeText(f.PaMin, f.PaMax, 1, 200), () => { F.PaMin = 1; F.PaMax = 200; }));
             if (f.GrowthMin > 0) l.Add(($"Growth +{f.GrowthMin}", () => F.GrowthMin = 0));
             if (!_staffMode)
             {
+                if (f.ChangeDir != 0) l.Add((ChangeChip(f), ClearChange));   // 0.10.28: Risers / Fallers / CA change shown
                 if (f.Pos.Any(x => x))
                     l.Add(("Pos " + string.Join(", ", Enumerable.Range(0, 15).Where(i => f.Pos[i]).Select(i => MemReader.PosNames[i])) + $" ({PosLevel(f.PosMin)})",
                            () => { for (int i = 0; i < 15; i++) F.Pos[i] = false; }));
                 if (f.Foot != 0) l.Add(("Foot: " + FootNames[f.Foot], () => F.Foot = 0));
                 if (f.UnderMin > 0) l.Add(($"FM underrates +{f.UnderMin}", () => F.UnderMin = 0));
                 if (f.FreeAgents && !OneClub) l.Add(("Free agents", () => F.FreeAgents = false));   // CLUB (one club): not applied, so no chip (0.10.19)
+                if (f.TooGood && !OneClub) l.Add((TooGoodChip(), () => F.TooGood = false));   // 0.10.28: says the rule in use (HubTooGood.cs); CLUB: not applied, no chip
                 if (f.TransferListed) l.Add(("Transfer listed", () => F.TransferListed = false));
                 if (f.LoanListed) l.Add(("Listed for loan", () => F.LoanListed = false));
                 if (f.Loans == 1) l.Add(("Out on loan", () => F.Loans = 0));   // 0.10.17
                 if (f.Loans == 2) l.Add(("No players out on loan", () => F.Loans = 0));
                 if (f.Newgens) l.Add(("Newgens", () => F.Newgens = false));   // 0.10.22
+                if (f.Intake) l.Add((IntakeChip(), () => F.Intake = false));   // 0.10.28: New youth since <date> (HubIntake.cs)
                 if (f.RolePhase >= 0)   // 0.10.23
                     l.Add(("Role: " + RoleLabel(f.RolePhase == 0, f.RoleBit) + (f.RolePhase == 1 ? " (out of possession)" : "") + (f.RoleMin > 0 ? $" {f.RoleMin}+" : "")
                            + (RoleTablesOff ? " (off on this FM version)" : ""), ClearPlayerRole));
@@ -437,13 +467,16 @@ namespace FM27CAPA
 
         static void OpenFilterPanel()
         {
+            CloseCompare("filters");   // 0.10.28: one overlay at a time
             if (_filterPanel is null) return;
             // 0.10.20 check: the page stays, under the screen (a tab with a page kept losing it to FILTERS). Already open
             // (the "+N more" chip): the state it opened with stays the one Done compares with
             if (!_panelOpen) { _panelOverPage = DetailOpen; _panelSig = PanelSig(); }
+            if (!_panelOpen) _basicsQOpen = -1;   // 0.10.29 (BASICS B): every open starts with BASICS' "?" notes closed (RefreshAll paints them)
             RefreshTree();
             if (F.RolePhase >= 0) _rolePhaseShown = F.RolePhase;   // 0.10.23: the picker opens at the picked role's phase
             _panelOpen = true;
+            _layoutSince = -1f;   // 0.10.29 (BASICS B): the width line waits for this open's layout (FiltersLayoutCheck)
             Th.SheetPaint(_body, false);   // Skin: the screen is desk with its own sheets; the tabs above it on the desk too
             _filterPanel.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
             _filterPanel.BringToFront();
@@ -456,6 +489,7 @@ namespace FM27CAPA
 
         static void CloseFilterPanel()
         {
+            MyPanelClosed();   // 0.10.28: the save strip closes and lets go of the typing
             _panelOpen = false;
             if (!(_filterPanel is null)) _filterPanel.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             Th.SheetPaint(_body, true);
@@ -467,6 +501,8 @@ namespace FM27CAPA
             if (!_panelOpen || _filterSearch is null) return;
             // the index may publish (or refresh) while the screen is open
             if (!ReferenceEquals(MemReader.Nations, _treeNations) || !ReferenceEquals(MemReader.Clubs, _treeClubs)) RefreshTree();
+            MyPresetsTick();   // 0.10.28: the save strip follows the typed name; an unanswered "Delete?" goes back
+            FiltersLayoutCheck();   // 0.10.29 (BASICS B): one log line per mode with the columns' widths, once laid out
             var v = _filterSearch.value ?? "";
             if (v == _filterSearchSeen) return;
             _filterSearchSeen = v;
@@ -481,6 +517,8 @@ namespace FM27CAPA
             foreach (var (e, keys) in _catalogRows) Show(e, q.Length == 0 || keys.Contains(q));
             foreach (var (head, chipKeys) in _roleHeads) Show(head, q.Length == 0 || chipKeys.Any(k => k.Contains(q)));
             ShowRolePhases();   // 0.10.23: the role picker's in / out of possession blocks (not in _searchRows)
+            PaintMyPresets();   // 0.10.28: MY PRESETS (not in _searchRows: empty cells of the pool would show)
+            ShowBasicsSections(q);   // 0.10.29 (BASICS B): a section sheet hides while FIND shows none of its rows (after the rows and MY PRESETS)
             RefreshTree();   // nations, leagues and clubs that match FIND
         }
 
@@ -518,6 +556,7 @@ namespace FM27CAPA
             _panelCount = Th.Text("", 18f, Txt, true);
             Ui.Margin(_panelCount, 0f, 0f, 14f, 0f);
             right.Add(_panelCount);
+            right.Add(BuildMyHeadButton());   // 0.10.28: opens the save strip under the head (HubMyPresets.cs)
             right.Add(Btn("Reset all", ClearAllFilters, -1f, 13f));
             var done = Btn("Done", DoneFilterPanel, 90f, 14f);
             Ui.Box(done, Th.Hex("#F5C542", 0.25f), 4f, Th.Hex("#F5C542", 0.85f), 1f);
@@ -528,11 +567,14 @@ namespace FM27CAPA
             head.Add(left);
             head.Add(right);
             p.Add(head);
+            p.Add(BuildMyPanelNotes());   // 0.10.28: the picks' note and the last save's word, outside the columns' scroll
+            p.Add(BuildSaveStrip());      // 0.10.28: SAVE AS PRESET, hidden until opened
 
             var cols = new VisualElement();
             Ui.Row(cols, center: false);
             cols.style.flexGrow = new StyleFloat(1f);
             cols.style.alignItems = new StyleEnum<Align>(Align.Stretch);
+            _filterColsRow = cols;   // 0.10.29 (BASICS B): the width line's "room"
             cols.Add(BuildBasicsColumn());
             cols.Add(BuildPositionsColumn());
             cols.Add(BuildRoleColumn());
@@ -555,6 +597,7 @@ namespace FM27CAPA
             Ui.Pad(c, 14f, 12f);
             Ui.Margin(c, 0f, 0f, 12f, 0f);
             c.Add(Th.Text(title, 14f, Gold, true));
+            _filterCols.Add((title, c));   // 0.10.29 (BASICS B): for the one-time width line (FiltersLayoutCheck, HubBasics.cs)
             return c;
         }
 
@@ -564,15 +607,19 @@ namespace FM27CAPA
             return e;
         }
 
-        static VisualElement LabeledStepper(string label, Func<int> get, Action<int> set, int step, int min, int max, float labelWidth = 130f)
+        /// 0.10.29 (BASICS B): compact = BASICS' look - the 116px label column and the compact stepper (Stepper); the row is
+        /// returned open, so a caller can put a short tail and a "?" after the stepper.
+        static VisualElement LabeledStepper(string label, Func<int> get, Action<int> set, int step, int min, int max, float labelWidth = 130f, bool compact = false)
         {
             var row = new VisualElement();
             Ui.Row(row);
-            Ui.Margin(row, 0f, 3f, 0f, 3f);
+            if (compact) Ui.Margin(row, 0f, BasicsRowGap, 0f, 0f);
+            else Ui.Margin(row, 0f, 3f, 0f, 3f);
             var l = Th.Text(label, 13f, Txt);
-            l.style.width = new StyleLength(labelWidth);
+            l.style.width = new StyleLength(compact ? BasicsLabelW : labelWidth);
+            if (compact) l.style.flexShrink = new StyleFloat(0f);
             row.Add(l);
-            row.Add(Stepper(get, set, step, min, max));
+            row.Add(Stepper(get, set, step, min, max, null, compact));
             return row;
         }
 
@@ -614,133 +661,32 @@ namespace FM27CAPA
         /// 0.10.18: quick minimum buttons under CA and PA
         static readonly int[] AbilityQuick = { 100, 120, 140, 160, 180 };
 
+        /// 0.10.29 (BASICS B, the user's pick "B - New style"): five section sheets in one scroll - AGE · ABILITY, CA CHANGE ·
+        /// YOUTH, CLUB · CONTRACT, PERSONALITY (players and CLUB) and PRESETS (HubBasics.cs builds the sheets and their rows).
+        /// Every filter, note, FIND key and mode rule is the one from before; only the layout and the look changed. Mode
+        /// decides a wrapper, FIND the element in it, a "?" the note in that: never two of them on one element.
         static VisualElement BuildBasicsColumn()
         {
-            var col = FilterColumn("BASICS", 350f);
+            var col = FilterColumn("BASICS", 388f);
+            // the mockup's paper: 10px sides (FilterColumn's 14 left the sheets' bodies about 330px with FM's scroll bar shown;
+            // the range rows, quick bars and paired ticks need the room)
+            col.style.paddingLeft = new StyleLength(10f);
+            col.style.paddingRight = new StyleLength(10f);
             // scrolls when the screen is too short for everything (0.9.6 moved free agents and contract here)
             var basicsScroll = new ScrollView(ScrollViewMode.Vertical);
             basicsScroll.style.flexGrow = new StyleFloat(1f);
             Th.Scroll(basicsScroll);   // Skin: FM's thin scroll bar
             col.Add(basicsScroll);
             var c = basicsScroll.contentContainer;
-            c.Add(Heading("AGE · ABILITY"));
-            c.Add(Searchable(Range("Age", () => F.AgeMin, v => F.AgeMin = v, () => F.AgeMax, v => F.AgeMax = v, 1, 14, () => AgeTop), "age young old years"));
-            _ageNote = Th.Text("Ages start once FM has shown a player list (the in-game date comes from it).", 11f, Th.Hex("#F0A04B"));
-            _ageNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
-            c.Add(_ageNote);
-            c.Add(Searchable(Range("CA", () => F.CaMin, v => F.CaMin = v, () => F.CaMax, v => F.CaMax = v, 1, 1, 200, AbilityQuick), "ca current ability"));
-            c.Add(Searchable(Range("PA", () => F.PaMin, v => F.PaMin = v, () => F.PaMax, v => F.PaMax = v, 1, 1, 200, AbilityQuick), "pa potential ability"));
-            c.Add(Searchable(LabeledStepper("Growth (PA−CA) +", () => F.GrowthMin, v => F.GrowthMin = v, 1, 0, 100), "growth room improve potential +/-"));
-            // players stop growing at 28 (Model.GrowthEndAge); staff ability grows with experience at any age
-            var growNote = Th.Text($"players {Model.GrowthEndAge}+ count as no growth: FM's own potential estimate equals their current ability", 11f, Dim);
-            growNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
-            var growNoteWrap = new VisualElement();
-            growNoteWrap.Add(Searchable(growNote, "growth room improve potential +/- age old"));
-            _playerOnly.Add(growNoteWrap);
-            c.Add(growNoteWrap);
-
-            var foot = Searchable(LabeledChoices("Preferred foot", FootNames, () => F.Foot, v => F.Foot = v), "foot left right either two footed both weak");
-            var footWrap = new VisualElement();   // mode decides the wrapper, the search decides the inner box
-            footWrap.Add(foot);
-            _playerOnly.Add(footWrap);
-            c.Add(footWrap);
-            var under = new VisualElement();
-            Ui.Column(under);
-            under.Add(LabeledStepper("FM underrates +", () => F.UnderMin, v => F.UnderMin = v, 1, 0, 100));
-            var underNote = Th.Text($"true PA minus the PA FM's scouts believe in (the FM PA column); players under {Model.GrowthEndAge} only", 11f, Dim);
-            underNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
-            under.Add(underNote);
-            Searchable(under, "fm underrates underrated perceived estimate scout hidden gem");
-            var underWrap = new VisualElement();
-            underWrap.Add(under);
-            _playerOnly.Add(underWrap);
-            c.Add(underWrap);
-            // 0.10.22: newgens only (the players FM made in the save: PlayerInfo.Newgen)
-            var ngBox = new VisualElement();
-            Ui.Column(ngBox);
-            Ui.Margin(ngBox, 0f, 6f, 0f, 0f);
-            Button newgens = null;
-            newgens = Btn("Newgens only", () => { F.Newgens = !F.Newgens; FiltersChanged("newgens"); }, -1f, 12f);
-            newgens.style.alignSelf = new StyleEnum<Align>(Align.FlexStart);
-            _refreshers.Add(() => PaintChip(newgens, F.Newgens));
-            ngBox.Add(newgens);
-            var ngNote = Th.Text("players FM made itself in this save (youth intakes), not from the database; marked N in the list", 11f, Dim);
-            ngNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
-            ngBox.Add(ngNote);
-            Searchable(ngBox, "newgen newgens regen regens youth intake academy generated made by fm not database");
-            var ngWrap = new VisualElement();
-            ngWrap.Add(ngBox);
-            _playerOnly.Add(ngWrap);
-            c.Add(ngWrap);
-
+            c.Add(BuildBasicsAge());
+            // 0.10.28, Risers and fallers (HubRisers.cs) and 0.10.22 Newgens only / 0.10.28 New youth (HubIntake.cs)
+            c.Add(BasicsModeWrap(_playerOnly, BuildBasicsChange()));
             // club and contract (players; moved here in 0.9.6 - nation, league and club picks are in the tree)
-            var cc = new VisualElement();
-            Ui.Column(cc);
-            cc.Add(Heading("CLUB · CONTRACT"));
-            Button free = null;
-            free = Btn("Free agents only", () => { F.FreeAgents = !F.FreeAgents; if (F.FreeAgents) { F.Clubs.Clear(); F.Leagues.Clear(); F.LoanListed = F.TransferListed = false; if (F.Loans == 1) F.Loans = 0; } FiltersChanged("free agents"); }, -1f, 12f);
-            free.style.alignSelf = new StyleEnum<Align>(Align.FlexStart);
-            _refreshers.Add(() => PaintChip(free, F.FreeAgents));
-            var freeWrap = new VisualElement();   // mode decides the wrapper, the search decides the inner box
-            freeWrap.style.alignSelf = new StyleEnum<Align>(Align.FlexStart);
-            freeWrap.Add(Searchable(free, "free agent agents unattached no club without contract"));
-            _notClub.Add(freeWrap);   // CLUB: every player has the club
-            cc.Add(freeWrap);
-            // transfer / loan listings (0.9.22: transfer listed): both on = listed both ways
-            var lists = new VisualElement();
-            lists.style.flexDirection = new StyleEnum<FlexDirection>(FlexDirection.Row);
-            lists.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
-            Button transfer = null;
-            transfer = Btn("Transfer listed", () => { F.TransferListed = !F.TransferListed; if (F.TransferListed) { F.FreeAgents = false; MemReader.RefreshListedIfOlderThan(15); } FiltersChanged("transfer listed"); }, -1f, 12f);
-            Ui.Margin(transfer, 0f, 4f, 6f, 0f);
-            _refreshers.Add(() => PaintChip(transfer, F.TransferListed));
-            lists.Add(Searchable(transfer, "transfer listed for sale selling available transfer status"));
-            Button loan = null;
-            loan = Btn("Listed for loan", () => { F.LoanListed = !F.LoanListed; if (F.LoanListed) { F.FreeAgents = false; MemReader.RefreshListedIfOlderThan(15); } FiltersChanged("listed for loan"); }, -1f, 12f);
-            Ui.Margin(loan, 0f, 4f, 6f, 0f);
-            _refreshers.Add(() => PaintChip(loan, F.LoanListed));
-            lists.Add(Searchable(loan, "loan listed for loan available transfer status"));
-            cc.Add(lists);
-            // 0.10.17: players out on loan now (another club holds the contract), only them or none of them
-            var loans = new VisualElement();
-            loans.style.flexDirection = new StyleEnum<FlexDirection>(FlexDirection.Row);
-            loans.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
-            Button onLoan = null, noLoan = null;
-            onLoan = Btn("Out on loan", () => { F.Loans = F.Loans == 1 ? 0 : 1; if (F.Loans == 1) F.FreeAgents = false; FiltersChanged("out on loan"); }, -1f, 12f);
-            Ui.Margin(onLoan, 0f, 4f, 6f, 0f);
-            _refreshers.Add(() => PaintChip(onLoan, F.Loans == 1));
-            loans.Add(Searchable(onLoan, "on loan out on loan loanee loaned parent club borrowed"));
-            noLoan = Btn("Hide players out on loan", () => { F.Loans = F.Loans == 2 ? 0 : 2; FiltersChanged("no players out on loan"); }, -1f, 12f);
-            Ui.Margin(noLoan, 0f, 4f, 6f, 0f);
-            _refreshers.Add(() => PaintChip(noLoan, F.Loans == 2));
-            loans.Add(Searchable(noLoan, "on loan out on loan loanee loaned hide no loan players"));
-            cc.Add(loans);
-            var loanNote = Th.Text("players their club has transfer listed / listed for loan (read again each time NFHub opens); out on loan: playing for another club now", 11f, Dim);
-            loanNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
-            cc.Add(Searchable(loanNote, "loan listed for loan available transfer listed for sale status"));
-            var contract = new VisualElement();
-            Ui.Column(contract);
-            contract.Add(LabeledChoices("Contract ends within", ContractNames,
-                () => Math.Max(0, Array.IndexOf(ContractChoices, F.ContractMonths)), v => F.ContractMonths = ContractChoices[v]));
-            _contractNote = Th.Text("", 11f, Dim);
-            _contractNote.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
-            contract.Add(_contractNote);
-            _refreshers.Add(UpdateContractNote);
-            cc.Add(Searchable(contract, "contract expiry expiring ends end free transfer bosman pre contract"));
-            _playerOnly.Add(cc);
-            c.Add(cc);
-
-            var pers = BuildPersonalitySection();   // 0.9.22
-            _playerOnly.Add(pers);
-            c.Add(pers);
-
-            c.Add(Heading("PRESETS"));
-            var pp = PresetRow(PlayerPresets);
-            _playerOnly.Add(pp);
-            c.Add(pp);
-            var sp = PresetRow(StaffPresets);
-            _staffOnly.Add(sp);
-            c.Add(sp);
+            c.Add(BasicsModeWrap(_playerOnly, BuildBasicsClub()));
+            c.Add(BasicsModeWrap(_playerOnly, BuildPersonalitySection()));   // 0.9.22
+            c.Add(BuildBasicsPresets());
+            _refreshers.Add(PaintBasicsQs);       // the "?" notes (all closed until one is clicked)
+            _refreshers.Add(PaintBasicsCounts);   // each section's "N active · Clear" (RebuildChips too)
             return col;
         }
 
@@ -749,8 +695,14 @@ namespace FM27CAPA
             ("Wonderkids", () => { F.AgeMax = 21; F.PaMin = 160; SetSort(SortKey.PA, true); }),
             // 0.10.22: the best young players FM made in the save, by true PA (no PA floor: early in a save there are few)
             ("Young newgens", () => { F.Newgens = true; F.AgeMax = 21; SetSort(SortKey.PA, true); }),
+            // 0.10.28, the intake radar (HubIntake.cs): newgens FM made since last month's reading, best PA first; the top bar's
+            // note opens it as a tab (FILTERS only, like the Risers presets; in CLUB the club's own)
+            (IntakePreset, () => { F.Intake = true; SetSort(SortKey.PA, true); }),
             ("Hidden gems", () => { F.AgeMax = 23; F.CaMax = 130; F.PaMin = 150; SetSort(SortKey.Growth, true); }),
             ("Best now", () => { F.CaMin = 165; SetSort(SortKey.CA, true); }),
+            // 0.10.28: players better than the club that owns them (HubTooGood.cs: CA at least your club's level at a weaker
+            // club; with no club of yours 15+ above his own club's), best first; on the Skin main screen too (the user's choice)
+            ("Too good for club", () => { F.TooGood = true; SetSort(SortKey.CA, true); }),
             ("FM underrates", () => { F.UnderMin = 15; F.PaMin = 130; SetSort(SortKey.PA, true); }),
             ("Two-footed", () => { F.Foot = 3; F.CaMin = 120; SetSort(SortKey.CA, true); }),
             ("Contract ending", () => { F.ContractMonths = 12; F.CaMin = 120; SetSort(SortKey.CA, true); }),
@@ -760,6 +712,12 @@ namespace FM27CAPA
             ("Pro youngsters", () => { F.AgeMax = 23; F.PaMin = 140; foreach (var x in PersGroups[0].labels) F.PersLabels.Add(x); SetSort(SortKey.PA, true); }),
             // 0.9.22: the hidden attributes FILTERS → ATTRIBUTES already offers, in one click
             ("Reliable", () => { SetAttr(0, "Consistency", 15); SetAttr(1, "ImportantMatches", 15); SetAttr(2, "InjuryProneness", 8); F.CaMin = 120; SetSort(SortKey.CA, true); }),
+            // 0.10.28, Risers and fallers (FILTERS only, the user's choice): CA up / down since NFHub's earlier reading of this
+            // save, biggest change first; in CLUB the club's own players
+            ("Risers", () => { F.ChangeDir = 2; F.ChangeMin = 1; SetSort(SortKey.CaChange, true); }),
+            ("Fallers", () => { F.ChangeDir = 3; F.ChangeMin = 1; SetSort(SortKey.CaChange, false); }),
+            ("Young risers", () => { F.ChangeDir = 2; F.AgeMax = 21; SetSort(SortKey.CaChange, true); }),
+            ("Fading veterans", () => { F.ChangeDir = 3; F.AgeMin = 29; F.CaMin = 120; SetSort(SortKey.CaChange, false); }),
             ("Reset", () => SetSort(SortKey.PA, true)),
         };
 
@@ -773,7 +731,7 @@ namespace FM27CAPA
         };
 
         /// Skin: the presets shown on the main screen too (the rest stay in FILTERS).
-        static readonly string[] TopPresets = { "Wonderkids", "Young newgens", "Best now", "Contract ending", "Transfer listed", "Pro youngsters", "Reliable",
+        static readonly string[] TopPresets = { "Wonderkids", "Young newgens", "Best now", "Too good for club", "Contract ending", "Transfer listed", "Pro youngsters", "Reliable",
                                                 "Best managers", "Top coaches", "Top scouts", "Young talents" };
 
         /// A preset's attribute slot (players): key with its minimum (its maximum for "lower is better" ones).
@@ -798,19 +756,18 @@ namespace FM27CAPA
         static IEnumerable<string> PersOrder(HashSet<string> picked) =>
             PersGroups.SelectMany(g => g.labels).Where(picked.Contains).Concat(picked.Where(x => !PersGroups.Any(g => g.labels.Contains(x))));
 
+        /// BASICS' PERSONALITY section (players; 0.10.29, BASICS B: a section sheet with "N active · Clear", one short lead
+        /// with the whole note behind its "?", captions in small caps, smaller chips).
         static VisualElement BuildPersonalitySection()
         {
-            var box = new VisualElement();
-            Ui.Column(box);
-            box.Add(Heading("PERSONALITY"));
-            var note = Th.Text("FM's personality label, worked out by NFHub from the hidden values (FM shows it only once a player is scouted). " +
-                               "Pick one or more; none = any. Minimums for Professionalism, Ambition...: ATTRIBUTES → Personality.", 11f, Dim);
-            note.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
-            box.Add(Searchable(note, "personality character label hidden professionalism ambition"));
+            var sec = BasicsSheet("PERSONALITY", () => _staffMode ? 0 : F.PersLabels.Count, () => F.PersLabels.Clear());
+            var box = sec.Body;
+            var note = BasicsNote("FM's personality label, worked out by NFHub from the hidden values (FM shows it only once a player is scouted). " +
+                                  "Pick one or more; none = any. Minimums for Professionalism, Ambition...: ATTRIBUTES → Personality.");
+            box.Add(Searchable(LeadWithNote("FM's label, worked out from hidden values; none = any.", note), "personality character label hidden professionalism ambition"));
             foreach (var (group, labels) in PersGroups)
             {
-                var head = Th.Text(group, 12f, Dim);
-                Ui.Margin(head, 0f, 6f, 0f, 2f);
+                var head = BasicsCaption(group.ToUpperInvariant());   // the FIND keys below keep the group's own spelling
                 box.Add(head);
                 var keys = new List<string>();
                 var row = new VisualElement();
@@ -821,7 +778,7 @@ namespace FM27CAPA
                     string lb = label;
                     Button chip = null;
                     chip = Btn(lb, () => { if (!F.PersLabels.Remove(lb)) F.PersLabels.Add(lb); FiltersChanged("personality"); }, -1f, 12f);
-                    Ui.Margin(chip, 0f, 0f, 4f, 4f);
+                    BasicsChip(chip);
                     _refreshers.Add(() => PaintChip(chip, F.PersLabels.Contains(lb)));
                     string k = "personality " + lb + " " + group;
                     keys.Add(Fold(k));
@@ -830,13 +787,15 @@ namespace FM27CAPA
                 _roleHeads.Add((head, keys));   // the group's caption shows while FIND matches one of its labels
                 box.Add(row);
             }
-            var ng = Th.Text("Newgens only: FM gives these labels only to players it made in the save (marked N), so picking one lists newgens.", 11f, Dim);
-            ng.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
+            var ng = BasicsHint("Only newgens (N) get the Newgens only labels, so picking one lists newgens.");
+            Ui.Margin(ng, 0f, 1f, 0f, 0f);
             box.Add(Searchable(ng, "personality newgen regen slack casual temperamental"));
-            return box;
+            return EndBasicsSheet(sec);
         }
 
-        static VisualElement PresetRow((string label, Action apply)[] presets, bool searchable = true)
+        /// compact (0.10.29, BASICS B): BASICS' smaller chips (font 12, 6 x 1 padding, 3px apart); the main screen's row
+        /// (TopPresets) keeps the default look.
+        static VisualElement PresetRow((string label, Action apply)[] presets, bool searchable = true, bool compact = false)
         {
             var box = new VisualElement();
             box.style.flexDirection = new StyleEnum<FlexDirection>(FlexDirection.Row);
@@ -849,13 +808,23 @@ namespace FM27CAPA
                 var b = Btn(label, () =>
                 {
                     F = NewFilters();
+                    MyApplied(null);   // review R2-1: a built-in replaces the own preset applied before
                     a();
                     if (lights) _presetSig[lb] = FilterSig(F);
                     _logQuery = "preset " + lb;
                     FiltersChanged("preset");
                 });
-                Ui.Margin(b, 0f, 0f, 6f, 6f);
+                if (compact) BasicsChip(b);   // 0.10.29 (BASICS B)
+                else Ui.Margin(b, 0f, 0f, 6f, 6f);
                 _presets.Add((b, lb));
+                if (lb == "Too good for club")   // 0.10.28: not applied in CLUB (one club), so not offered there, like Free agents only
+                {
+                    var wrap = new VisualElement();   // mode decides the wrapper, FIND the button (FILTERS' copy)
+                    wrap.Add(searchable ? Searchable(b, "preset " + label) : b);
+                    _notClub.Add(wrap);
+                    box.Add(wrap);
+                    continue;
+                }
                 box.Add(searchable ? Searchable(b, "preset " + label) : b);   // the main screen's copies don't hide with FIND
             }
             return box;
@@ -875,6 +844,7 @@ namespace FM27CAPA
                 if (_presetSig.TryGetValue(label, out var sig)) { now ??= FilterSig(F); on = sig == now; }
                 PaintChip(b, on);
             }
+            PaintMyPresets();   // 0.10.28: and the user's own (lit by their own keys, HubMyPresets.cs)
         }
 
         /// Every filter value (not the sort), to compare two filter states.
@@ -886,7 +856,11 @@ namespace FM27CAPA
              .Append(',').Append(f.PosMin).Append(',').Append(f.Foot).Append(',').Append(f.UnderMin).Append(',').Append(f.ContractMonths)
              .Append(',').Append(f.Role).Append(',').Append(f.JobMatch).Append(',').Append(f.LoanListed).Append(',').Append(f.TransferListed).Append(',').Append(f.Loans).Append(',').Append(f.Newgens)
              .Append(',').Append(f.RolePhase >= 0 ? $"{f.RolePhase}.{f.RoleBit}.{f.RoleMin}" : "-")   // 0.10.23: no role = no trace
-             .Append(',').Append(f.Train != Staff.Train.None ? $"{f.Train}.{f.TrainMinHalves}" : "-").Append('|');   // 0.10.23: TRAINING ROLES
+             .Append(',').Append(f.Train != Staff.Train.None ? $"{f.Train}.{f.TrainMinHalves}" : "-")   // 0.10.23: TRAINING ROLES
+             .Append(',').Append(f.SimIdx >= 0 ? $"{f.SimIdx}.{f.SimUid}.{f.SimPos}" : "-")   // 0.10.28: Similar players' target (none = no trace)
+             .Append(',').Append(f.ChangeDir != 0 ? $"{f.ChangeDir}.{f.ChangeMin}" : "-")   // 0.10.28: CA change (off = no trace)
+             .Append(',').Append(f.TooGood ? "T" : "-")   // 0.10.28: Too good for club - the rule only, never a club or a CA
+             .Append(f.Intake ? ",I" : "").Append('|');   // 0.10.28: New youth (the intake radar) - the rule only; off = no trace
             foreach (var x in f.PersLabels.OrderBy(x => x, StringComparer.Ordinal)) s.Append(x).Append(',');
             s.Append('|');
             foreach (var x in f.Nations.OrderBy(x => x)) s.Append(x).Append(',');

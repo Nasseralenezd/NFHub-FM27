@@ -5,8 +5,10 @@ using UnityEngine.UIElements;
 
 namespace FM27CAPA
 {
-    /// "Click PA" popup: where each attribute could end up if the player reaches his PA.
+    /// "Click PA" popup: where each attribute could end up if the player reaches their PA.
     /// FM does not store future attributes, so this is an estimate (see Model below).
+    /// 0.10.28: opened by the PA tile only with PaTileClick = Popup; by default (Panel) the click shows the same numbers
+    /// inside FM's own attribute panel (AttrProjection, ProfileAttrs.cs). Both read Model.Inputs / Model.ProjectAttr.
     static class Projection
     {
         static VisualElement _pop, _body;
@@ -33,9 +35,7 @@ namespace FM27CAPA
         static void Open(PersonData pd, VisualElement anchor, VisualElement panel)
         {
             _pd = pd;
-            Game.Ensure(pd, "Age");
-            Game.Ensure(pd, "BestPositionShortString");
-            Game.Ensure(pd, "NaturalPositionShortString");
+            Model.EnsureInputs(pd);
             // True values come from game memory; the game's displayed values are the fallback.
             if (pd.Rec == null)
                 foreach (var a in Model.AllAttributes) Game.Ensure(pd, "Attribute" + a.Key + ".PropertyValue");
@@ -123,15 +123,16 @@ namespace FM27CAPA
             if (_pd == null || _pop is null) return;
             _shown = _pd.Version;
 
-            string pos = Val("BestPositionShortString") ?? Val("NaturalPositionShortString") ?? "";
-            int age = Game.ParseInt(Val("Age"), -1);
-            var group = Model.GroupFor(pos);
+            // 0.10.28: the same inputs as the numbers in FM's own attribute panel (ProfileAttrs), so both show one number
+            var inp = Model.Inputs(_pd);
+            string pos = inp.Pos;
+            int age = inp.Age;
+            var group = inp.Group;
             if (_builtGroup != group) BuildBody(group);
 
             int ca = _pd.CA, pa = _pd.PA;
-            int? knownAge = age > 0 ? age : (int?)null;
-            bool past = Model.PastGrowth(knownAge);
-            double g = Model.Growth(ca, pa, knownAge);
+            bool past = inp.Past;
+            double g = inp.G;
             _title.text = past ? $"ATTRIBUTES - PAST GROWING AGE ({age})" : pa > 0 ? $"PROJECTED ATTRIBUTES AT PA {pa}" : "PROJECTED ATTRIBUTES";
             _sub.text = $"CA {Show(ca)} → PA {Show(pa)}   ·   {(pos.Length > 0 ? pos : "position ?")} ({Model.GroupName(group)})   ·   age {(age > 0 ? age.ToString() : "?")}";
             var rec = _pd.Rec;
@@ -161,7 +162,7 @@ namespace FM27CAPA
                     // true 1-100 value from the game database
                     byte rv = rec.Attrs[ai];
                     cur = MemReader.Display(rv);
-                    proj = Math.Max(cur, MemReader.Display((byte)Math.Min(100, Math.Round(rv + (100 - rv) * g * w))));
+                    proj = Model.ProjectAttr(rv, g, w);
                 }
                 else
                 {
@@ -405,6 +406,53 @@ namespace FM27CAPA
             };
             return w * ageMod;
         }
+
+        /// What the projection needs to know about a player on FM's profile (0.10.28). The PA pop-up (Projection) and
+        /// the numbers in FM's own attribute panel (AttrProjection, ProfileAttrs.cs) both read it here, the same way,
+        /// so they show one number: the position group from FM's position text (BestPositionShortString, else
+        /// NaturalPositionShortString, as the pop-up always did; not the memory ratings NFHub's player page uses),
+        /// the age FM shows (Age), and the growth share from CA / PA.
+        public readonly struct Input
+        {
+            public readonly Group Group;
+            public readonly double G;          // Growth: share of the remaining headroom still to come (0: none)
+            public readonly int Age;           // FM's age, -1 unknown (Weight counts that as 24, Growth as not past)
+            public readonly string Pos;        // FM's position text, "" unknown
+            public readonly bool PosKnown;     // FM answered with a position text (else Group is the "" default)
+            public readonly bool AgeKnown;     // FM answered with an age
+            public readonly bool Past;         // past growing age (PastGrowth)
+
+            public Input(Group group, double g, int age, string pos, bool posKnown, bool ageKnown, bool past)
+            {
+                Group = group; G = g; Age = age; Pos = pos; PosKnown = posKnown; AgeKnown = ageKnown; Past = past;
+            }
+        }
+
+        /// Ask FM for what Inputs reads (no-op once asked).
+        public static void EnsureInputs(PersonData pd)
+        {
+            if (pd == null) return;
+            Game.Ensure(pd, "Age");
+            Game.Ensure(pd, "BestPositionShortString");
+            Game.Ensure(pd, "NaturalPositionShortString");
+        }
+
+        public static Input Inputs(PersonData pd)
+        {
+            string V(string p) => pd != null && pd.Vals.TryGetValue(p, out var s) ? s : null;
+            string best = V("BestPositionShortString"), nat = V("NaturalPositionShortString"), ageText = V("Age");
+            string pos = best ?? nat ?? "";
+            int age = Game.ParseInt(ageText, -1);
+            int? knownAge = age > 0 ? age : (int?)null;
+            int ca = pd?.CA ?? -1, pa = pd?.PA ?? -1;
+            return new Input(GroupFor(pos), Growth(ca, pa, knownAge), age, pos, best != null || nat != null, ageText != null, PastGrowth(knownAge));
+        }
+
+        /// A true 1-100 attribute value projected to PA, shown on FM's 1-20 scale (never below today's value):
+        /// rv + (100 - rv) * g * w. The PA pop-up and FM's attribute panel call this; NFHub's player page
+        /// (HubDetail.RenderDetailBody) has the same formula written out.
+        public static int ProjectAttr(byte rv, double g, double w)
+            => Math.Max(MemReader.Display(rv), MemReader.Display((byte)Math.Min(100, Math.Round(rv + (100 - rv) * g * w))));
 
         public static int Project(int cur, double g, double w)
         {

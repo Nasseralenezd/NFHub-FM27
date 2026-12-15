@@ -13,11 +13,11 @@ namespace FM27CAPA
     public class Plugin : BasePlugin
     {
         public const string GUID = "local.fm27.capa";
-        public const string VERSION = "0.10.28";
+        public const string VERSION = "1.0.0";
 
-        public static ConfigEntry<bool> CheckForUpdates, ShowProfileBadge, ShowInTables, UseAbilityColumns, SortByTrueValues, ShowHub, OpenProfileFromHub, HideBoardInStaffSearch, HubRoleRatings, RoleNumbersInProfile, PositionNumbersInProfile, StaffAttributeNumbers, FmFaces, LogChannels;
-        public static ConfigEntry<string> FacepackFolder, HubLook, CaPaColours, SkinPalette, HubGender, RoleModelAcceptedBuild, DateOrder;
-        public static ConfigEntry<int> HubRowsPerPage, RereadListMinutes;
+        public static ConfigEntry<bool> CheckForUpdates, ShowProfileBadge, ShowInTables, UseAbilityColumns, SortByTrueValues, ShowHub, OpenProfileFromHub, HideBoardInStaffSearch, HubRoleRatings, HubSimilarCompare, RoleNumbersInProfile, PositionNumbersInProfile, StaffAttributeNumbers, FmFaces, LogChannels, HubHistory, HubHistoryMonthlyRead, HubKeepTabs;
+        public static ConfigEntry<string> FacepackFolder, HubLook, CaPaColours, SkinPalette, HubGender, RoleModelAcceptedBuild, DateOrder, PaTileClick;
+        public static ConfigEntry<int> HubRowsPerPage, RereadListMinutes, HubSimilarTop, HubChangeMonths;
 
         public override void Load()
         {
@@ -67,6 +67,53 @@ namespace FM27CAPA
                     new AcceptableValueList<string>("Men", "Women", "All")));
             HubRoleRatings = Config.Bind("General", "HubRoleRatings", true,
                 "Show FM's role ratings (in and out of possession, best first) in the NFHub player detail. Off: nothing is asked.");
+            // 0.10.28: Similar players (a new tab of the most alike players) and Compare (up to 3 players side by side)
+            HubSimilarCompare = Config.Bind("General", "HubSimilarCompare", true,
+                "Similar players and Compare buttons in NFHub");
+            HubSimilarTop = Config.Bind("General", "HubSimilarTop", 200,
+                "Similar players keeps this many of the most alike players (0 = all that pass the filters)");
+            // 0.10.28: Risers and fallers - one CA reading per in-game month of each save (History.cs)
+            HubHistory = Config.Bind("General", "HubHistory", true,
+                "Risers and fallers: NFHub keeps about one reading of every player's CA per in-game month of each save (in the " +
+                "'history' folder next to the mod, about 0.4 MB a reading for a normal save; the newest 36 months of up to 20 " +
+                "saves are kept) and shows how much each player's CA went up or down since an earlier reading of the same save. " +
+                "It also keeps one reading of every player's attributes per save (about 0.6 MB for a small save, up to about " +
+                "7 MB for a very big one) for the Changes button on NFHub's player page. The first time a save is loaded there " +
+                "is only one reading, so changes show from a later one. The same readings feed the intake radar (the 'N new youth " +
+                "since ...' line in NFHub's top bar and the New youth filter). Off: nothing is read, written or shown.");
+            HubChangeMonths = Config.Bind("General", "HubChangeMonths", 0,
+                new ConfigDescription("Risers and fallers compare with NFHub's reading of about this many in-game months back " +
+                    "(1, 3 or 12). 0: since NFHub's first reading of the save (since first seen). Without a reading that old, " +
+                    "the oldest one is used. Takes effect the next time the player list is read.",
+                    new AcceptableValueList<int>(0, 1, 3, 12)));
+            HubHistoryMonthlyRead = Config.Bind("General", "HubHistoryMonthlyRead", false,
+                "Off: NFHub takes a CA reading whenever it reads the player list anyway - when a save is loaded, when NFHub is " +
+                "opened in a new in-game month, or with Read again. On: NFHub also reads the list by itself (about a second, in " +
+                "the background) when a new in-game month starts, and once FM's exact date is known after a read without it.");
+            History.Init(dir);
+            History.Enabled = HubHistory.Value;
+            History.WindowMonths = HubChangeMonths.Value;
+            History.MonthlyRead = HubHistoryMonthlyRead.Value;
+            HubHistory.SettingChanged += (_, _) => History.Enabled = HubHistory.Value;
+            HubChangeMonths.SettingChanged += (_, _) => History.WindowMonths = HubChangeMonths.Value;
+            HubHistoryMonthlyRead.SettingChanged += (_, _) => History.MonthlyRead = HubHistoryMonthlyRead.Value;
+            // 0.10.28: own presets and tabs that come back after an FM restart (SavedText.cs, SavedStore.cs, HubSaved.cs), in
+            // <plugin>\nfhub (updates keep it). Presets are kept whatever this says
+            HubKeepTabs = Config.Bind("General", "HubKeepTabs", true,
+                "NFHub's tabs come back after FM is restarted: each save opens with the tabs you left in it (a new save starts with " +
+                "one plain tab), on the same page and place, with the player or staff page that was open. They are kept in the " +
+                "'nfhub' folder next to the mod (tabs.txt; people are kept by their unique ids, never by name; your search text is kept " +
+                "as typed, and a Similar players tab's list name can name its player). Off: every FM start begins with " +
+                "one plain tab, and the tab file is not read or written. Your own presets are kept either way. Read when FM starts.");
+            try
+            {
+                SavedText.WrittenBy = VERSION;
+                SavedText.VocabSource = Hub.SavedWords;   // FM's names for the value checks, asked on the first read (Hub is built then)
+                SavedStore.Init(dir, FM27CAPA.Log.W);
+                SavedStore.Load(SavedStore.Presets);
+                if (HubKeepTabs.Value) SavedStore.Load(SavedStore.Tabs);   // off: never read, so never written (WritesOn)
+            }
+            catch (Exception e) { FM27CAPA.Log.Err("NFHub saved files", e); }
             RoleNumbersInProfile = Config.Bind("General", "RoleNumbersInProfile", true,
                 "Show FM's number (20 = 5 stars) next to the stars of FM's own role table on a player's profile, and NFHub's own (blue) where FM shows no roles (needs ShowProfileBadge).");
             // 0.10.23 (the user, on a staff profile: "numbers, not words")
@@ -74,6 +121,14 @@ namespace FM27CAPA
                 "On FM's staff profile, its hover card, FM's staff tables (Club > Staff) and the coach panel of Training > Coach Assignments, where FM shows a staff attribute as a word (Good, Competent, Reasonable...), show its true 1-20 value from memory instead, in NFHub's attribute colours (only where most of FM's words fit the values). On Coach Assignments also FM's stars for each training category as a number from 1 to 5, right of the stars.");
             PositionNumbersInProfile = Config.Bind("General", "PositionNumbersInProfile", true,
                 "Write the player's position numbers (1-20, as on NFHub's pitch) on the dots of FM's own pitch on a player's profile (needs ShowProfileBadge), and on a small pitch over the mini pitch of FM's player card.");
+            // 0.10.28 (the user, 14 Dec 2026): the projected attributes inside FM's own attribute panel, after a click on the PA tile
+            PaTileClick = Config.Bind("General", "PaTileClick", "Panel",
+                new ConfigDescription("What a click on the POTENTIAL ABILITY tile on a player's profile does (needs ShowProfileBadge). " +
+                    "Panel: shows or hides NFHub's projected numbers inside FM's own attribute panel (a small '›17' after FM's number: " +
+                    "where the attribute could be when the player reaches their PA). It stays on while you step through players, " +
+                    "until you click again or load another save; the tile says when nothing can show (age 28+, PA not above CA, " +
+                    "window too narrow...). Popup: opens NFHub's projection pop-up, as before 1.0.0. Ctrl+F6 does the same as the click.",
+                    new AcceptableValueList<string>("Panel", "Popup")));
             // 0.10.0: NFHub fits the skin (Jonukas Skin Enhanced, Dark Paper); "Classic" is the look of 0.9.22
             HubLook = Config.Bind("Look", "HubLook", "Skin",
                 new ConfigDescription("NFHub look. Skin: paper sheets, cream ink, blue accents and the skin's own fonts, made to fit " +
@@ -154,6 +209,8 @@ namespace FM27CAPA
             return pid == MyPid;
         }
 
+        int _escAwayLogs;
+
         void Update()
         {
             try
@@ -183,8 +240,15 @@ namespace FM27CAPA
                 HubTab.Tick();
                 bool esc = Down(VK_ESCAPE);
                 bool enter = Down(VK_RETURN);   // 0.10.18: backup for ending a number typed into an NFHub box
-                bool focused = (esc && !_esc) || (enter && !_enter) ? GameFocused() : false;
-                Hub.Tick(esc && !_esc && focused, enter && !_enter && focused);
+                bool escNew = esc && !_esc, enterNew = enter && !_enter;
+                bool focused = escNew || enterNew ? GameFocused() : false;
+                // 0.10.28: an Esc pressed while another window is in front isn't NFHub's. Say so, the first few times:
+                // two Esc presses that seemed to miss in a test (15 Dec) were most likely sent before FM was in front.
+                if (escNew && !focused && Hub.IsOpen && _escAwayLogs++ < 4)
+                    Log.W("key: Esc ignored - FM isn't the window in front");
+                Hub.Tick(escNew && focused, enterNew && focused);
+                // 0.10.28: NFHub's saved files (presets, tabs) written when due - in its own try: a disk problem never stops the rest
+                try { SavedStore.Tick(Time.realtimeSinceStartup); } catch (Exception e) { Log.ErrOnce("NFHub saved files", e); }
                 _enter = enter;
                 _esc = esc;
 

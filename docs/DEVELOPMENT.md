@@ -8,8 +8,10 @@ BepInEx 6 (IL2CPP) plugin for Football Manager 27 that shows players' true
 - **Player profile:** CA / PA tiles in the header (next to the ability stars when
   Jonukas Skin Enhanced is installed).
 - **Click PA** (or press **Ctrl+F6**): projected attributes at PA. This is an estimate,
-  because FM doesn't store future attributes. It also lists hidden attributes. From age 28
-  it projects no growth (see "Growth stops at 28" under NFHub).
+  because FM doesn't store future attributes. From age 28 it projects no growth (see "Growth stops at 28" under
+  NFHub). Since 1.0.0 the click (config `PaTileClick = Panel`, the default) writes the projected value after each
+  number in FM's own attribute panel, on and off ("Projected attributes in FM's own panel" under NFHub);
+  `PaTileClick = Popup` opens the pop-up of before, which also lists hidden attributes.
 - **Player tables:** where the table has FM's *Ability* and *Potential* columns (e.g. the
   Player Database), the true CA and PA are shown there, replacing the star estimate, and
   those headers get a gold CA / PA tag. A table with an *Ability* column but no *Potential* column (the
@@ -33,13 +35,14 @@ BepInEx 6 (IL2CPP) plugin for Football Manager 27 that shows players' true
 3. Unzip `FM27CAPA-<version>.zip` into the game folder too: it puts the mod at `BepInEx\plugins\FM27CAPA\FM27CAPA.dll`.
 4. Start FM (the first start with BepInEx takes a few minutes longer). `README - FM27CAPA.txt` in the zip explains the rest.
 
-Made on FM27 27.1.1 (Steam, Windows). The mod only reads the game; it never changes a save.
+Made on FM27 27.1.1; 1.0.0 is for FM's update of 15 December 2026 (Steam, Windows). The mod only reads the game; it never changes a save.
 
 **Updates (0.10.9, `src/Updater.cs`).** When FM starts, the mod reads this repo's latest release from its release page (`/releases/latest` redirects to the tag; 0.10.11: not GitHub's API, whose 60 requests an hour per connection ran out)
 (config `[Update] CheckForUpdates`; NFHub's refresh button asks at any time). A newer `FM27CAPA.dll` is downloaded,
 checked (the SHA-256 in the release's `FM27CAPA.dll.sha256`, size, assembly name) and put in place: Windows lets the loaded DLL be renamed but not
 overwritten, so it becomes `FM27CAPA.dll.old` (deleted at the next start) and the new file takes its name. A note at the
 top right of FM's screen, a gold dot on the NFHUB tab and a line in NFHub say "restart the game to install it".
+Since 1.0.0 the top-right note is hidden while NFHub is open; NFHub's line says it.
 A release needs the assets `FM27CAPA.dll` and `FM27CAPA.dll.sha256` (`<sha256>  FM27CAPA.dll`) and a tag `v<version>` higher than `Plugin.VERSION`.
 
 ## How it reads the values
@@ -90,6 +93,29 @@ The distance isn't a constant. It comes from FM's C++ run-time type information:
 
 Table discovery still learns the player type from a plain player only. Read the old way, no "player + staff"
 object passes as a player (0 of 10,182), so it can't take their type for the player type.
+**Staff type (1.0.0, `MemIndex.BuildStaff`).** Staff are the people of one object type. The table pass collects,
+per type, every non-player record that passes `ParseStaff` (CA / PA 1-200, a birth date, staff attributes in range);
+BuildStaff then picks:
+1. the type whose RTTI class (`ClassOf` + `Pretty`) is `ACTUAL_NON_PLAYER`, FM's staff class, with 20+ records and
+   4 of 5 of the first 50 named;
+2. else the old rule: the type with the most records (1,000+, 40 of the first 50 named), skipping
+   `NotStaffClasses` (`ACTUAL_PERSON_BASE`, `RETIRED_PERSON_NAME_*`, `VIRTUAL_PLAYER`, `AGENT`, `JOURNALIST`,
+   `OFFICIAL`, `SUPPORT_STAFF` - not built on ACTUAL_NON_PLAYER, its person part 0x88 into the object, staff
+   0x100); a type whose class can't be read still counts. The log says why step 1 failed (no such type, under 20
+   records, or too few named).
+
+Why: on the user's Leeds save (14 Dec 2026, only the English Premier League loaded) FM keeps light
+`ACTUAL_PERSON_BASE` records for the people of the nations not loaded: 102,111 objects, about 32,700 passing
+ParseStaff, against 19,597 `ACTUAL_NON_PLAYER` staff. The old rule (biggest type only) took those strangers as the
+staff list, so no staff member on FM's screens was found (FM's staff screens kept words, the STAFF tab, staff tiles,
+job-rating scale and hover card were wrong or empty). Other classes in that Leeds probe (objects, not ParseStaff
+passes): `HUMAN_NON_PLAYER` 4 (human managers, built on ACTUAL_NON_PLAYER, own layout, fail ParseStaff - in no list,
+as before), `SUPPORT_STAFF` 2,464, `OFFICIAL` 1,846, `JOURNALIST` 602, `AGENT` 594, `ACTUAL_PLAYER_AND_NON_PLAYER`
+161 (read as players). On a full-database save (read-only probe, 14 Dec, 247,808 slots) `ACTUAL_NON_PLAYER` is the
+ONLY type with records passing ParseStaff (62,122, 50 of the first 50 named; no ACTUAL_PERSON_BASE there; 0 of 5,156
+SUPPORT_STAFF, 37,340 RETIRED_PERSON_NAME_STRINGS, 3,974 OFFICIAL pass), so both rules pick the same type. capa.log: "mem: staff type ACTUAL_NON_PLAYER (n staff
+records), picked by FM's class name; other staff-like types: ACTUAL_PERSON_BASE n, …" (or "not recognised" with
+the counts).
 
 The person table is on the heap, so it's found once per session by a background scan
 (about 2 s). Slot ≠ index in general: when people are removed FM closes the gaps (later
@@ -127,7 +153,8 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
 - **Skin** (default) fits Jonukas Skin Enhanced, Dark Paper:
   - paper sheets on the desk, cream ink and FM-blue accents, square corners
   - PLAYERS / STAFF / CLUB and ROWS as the skin's underlined tabs, FILTERS and Done as FM's blue button
-  - active filters as blue felt-tip chips, and six presets next to them on the main screen
+  - active filters as blue felt-tip chips, and the main presets next to them on the main screen (`TopPresets`: 8 for
+    players, 4 for staff)
   - 28px rows with a rule under each; CA / PA in the skin's number font with a 3px bar (value out of 200,
     in the number's colour)
   - a blue mark on the row opened last, and a colour key under the list
@@ -215,6 +242,15 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     (once per save), so the button reads NATION before its first click. Outside CLUB it only repaints the button, the
     tree and the status (the list shown isn't re-queried) and tries once per open; a CLUB click keeps its own 5 retries
     (`_clubRetries`, `_noJob` "no job" verdict after them). The lookup's FM requests are released once it is answered.
+    Since 1.0.0, while Too good for club is on in PLAYERS, the lookup outside CLUB also runs once per NFHub open
+    when the job is already known: ClubTick counts it as over only once it has taken in this open's answer (`_jobTv`,
+    compared by reference, so it holds when a player page's TeamTick answered first). In a dual-job save (a club and
+    a national team) `_myClub` / `_myNation` therefore follow the context FM is in when NFHub opens (built 14 Dec,
+    not yet run in game), and a new club or nation re-runs the list through Tick's Too good key check (the lookup
+    itself still only repaints outside CLUB). Cost: the usual 3 FM requests per open (plus the nation's 4 when the
+    team changed), and once per open the line "NFHub roles: the manager's team from …" (in a national context with
+    the same team also "NFHub nation: … kept"). With the switch off, or in STAFF, nothing changes: once per save, as
+    before.
   - The profile's NFHUB button leaves CLUB / NATION for a player who isn't in that list (and for a name search).
 - **Tabs (0.10.20**, `src/HubTabs.cs`; the user: "+" opens a new tab, a click switches, "×" closes). A row between the
   top sheet and the list, right above the column titles and above a player / staff page (it can't sit in the results
@@ -233,15 +269,20 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     (`_closed*` + `PlaceOnOpen`; a ROWS change meanwhile keeps the same first row), then shows the tab's page again
     (`MemReader.ByIndex` / `StaffByIndex`, and the pitch dot picked in it). A page no longer found leaves the tab on its list.
   - **NFHub closed and opened:** Close saves the shown tab the same way, so the next open comes back on its page (before
-    0.10.20 every open showed the results). Another save: every tab forgets its page, place and marked row (filters stay).
+    0.10.20 every open showed the results). Another save: every tab forgets its page, place and marked row; its filters
+    stay, but since 1.0.0 their club / league / nation picks are found again by name in the new save, and with
+    HubKeepTabs the new save's own tabs take their place (none saved: one plain tab; tabs opened or changed after the
+    switch are kept with them). See "Saved files" below.
   - **FM's NFHUB button** (player / staff profile): a tab already on that person (Index, Uid as a check) comes to the
     front: the shown tab if it is one, else the one left last (`ViewTab.Used`), never on a filter screen left open there.
     Else the person gets a new tab, so the shown list stays. The shown tab takes him when it has nothing to lose (no page
     open, no filter, and the matching mode: PLAYERS for a player, STAFF for staff; never a CLUB / NATION list) or when
     all 8 are in use.
-  - Not kept: the scroll inside a player / staff page (one scroll view each, shared), tabs across FM restarts. A VALUE
+  - Not kept: the scroll inside a player / staff page (one scroll view each, shared). Since 1.0.0 tabs come back after
+    an FM restart, one set per save (see "Saved files" below). A VALUE
     sort still goes back to page 1 when FM's last values come in (as before tabs).
-  - capa.log "NFHub view tab:" (switch, new, close), and "NFHub view tab N: M matches" for the tab's query.
+  - capa.log "NFHub view tab:" (switch, new, close; since 1.0.0 also the saved tabs: brought back, merged, saved,
+    waiting pages), and "NFHub view tab N: M matches" for the tab's query.
 - **Status line:** how many players (or staff) are in the database, and the in-game date NFHub uses for ages,
   growth up to 28, contract dates and staff job re-asks (`GameDate.Today`). The date is FM's own top-bar date when
   NFHub can read it, shown as it is ("in-game date 22 Aug 2026", since 0.10.5); until then an estimate from players'
@@ -273,10 +314,27 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   - **Basics:** age, CA and PA ranges; growth (PA−CA) minimum (players 28+ count as 0); preferred
     foot (left, right, or either = both feet 15+, as the player detail says); **FM underrates** (true
     PA minus the PA FM's scouts believe, at least N; players under 28 only); presets (Wonderkids =
-    age ≤ 21 and true PA 160+, Hidden gems, Best now, FM underrates, Two-footed, Contract ending,
-    Transfer listed, Loan listed, Pro youngsters, Reliable, Reset); since 0.9.6 also **Free agents only**
-    and **Contract ends within** (CLUB · CONTRACT); since 0.9.22 **PERSONALITY** (below). The
+    age ≤ 21 and true PA 160+, Young newgens, New youth, Hidden gems, Best now, Too good for club, FM underrates,
+    Two-footed, Contract ending, Transfer listed, Loan listed, Pro youngsters, Reliable, Risers, Fallers, Young risers,
+    Fading veterans, Reset); since 0.9.6 also **Free agents only**
+    and **Contract ends within** (CLUB · CONTRACT), since 1.0.0 **Too good for club** (below), **CA change** and
+    **New youth** (see Risers and fallers, Intake radar) and **MY PRESETS**, the
+    user's own (see "Saved files" below); since 0.9.22 **PERSONALITY** (below). The
     column scrolls when the screen is short.
+    - **Layout (1.0.0, `src/HubBasics.cs`, the user's pick "B - New style").** Five section sheets in one scroll:
+      AGE · ABILITY (every mode), CA CHANGE · YOUTH (CA change with Read again; Newgens only beside New youth),
+      CLUB · CONTRACT, PERSONALITY (these three in PLAYERS and CLUB only) and PRESETS (built-in, then MY PRESETS).
+      While a sheet has filters on in the shown mode, its header shows "N active" and a Clear. That Clear resets only
+      the sheet's own filters (a CHANGE sort goes back). Every filter, FIND key, mode rule and note updater is the one
+      from before; only the layout and the look changed. FIND hides a whole sheet when none of its rows match. The
+      column is 388 px wide (350 before). capa.log "NFHub filters layout (<mode>)" says once per mode whether the
+      columns fit the screen. The rows:
+      - compact steppers (a 116 px label column, an 84 px − number + well)
+      - joined bars for the CA / PA quick minimums and the one-of-a-few choices (Preferred foot, CA change, Contract
+        ends within)
+      - tick rows with a one-line hint
+      - a "?" at a row's right that opens its long note under the row (one at a time, all closed when FILTERS opens);
+        warnings stay on screen
   - **Positions:** a pitch of the 15 positions; a player matches if he can play any picked one.
     The rating needed is selectable: natural 18+, accomplished 15+ or any 10+.
   - **Nationality · League · Club** (0.9.6, one tree; it replaced the nation and club lists). At
@@ -325,7 +383,7 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   - Shown as an N stamp after the name in the list (Skin legend explains it), NEWGEN on the player page (FM's
     answer wins there once it comes), NEWGEN after the CA number on FM's own player profile (the badge; the user:
     "in his FM profile dosent say anything" - FM never shows it), all in sky blue (the user's pick; Skin's Accent,
-    Th.Fm's blue on light paper), the **Newgens only** switch (FILTERS, AGE · ABILITY; chip "Newgens"), the
+    Th.Fm's blue on light paper), the **Newgens only** switch (FILTERS, CA CHANGE · YOUTH; chip "Newgens"), the
     **Young newgens** preset (newgen, age ≤ 21, best PA first; also on the Skin main screen) and the newgen-only
     personality labels (FILTERS → PERSONALITY, group "Newgens only").
   - Check (`HubNewgen.cs`): once per save, while NFHub is open, FM is asked "Regenerated" about about 250
@@ -391,6 +449,52 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   distinct (answer, memory state) pairs are logged raw as "NFHub loan answer <path>: …", "no value"
   included; the answers are only recorded in FM's callback and judged when the detail is left (FM may
   answer "no value" first), each player once per path; club names go through Clean() (link data).
+- **Too good for club** (1.0.0, players; `src/HubTooGood.cs`): a switch in CLUB · CONTRACT under Free agents only
+  (the two switch each other off), its chip, and the preset **Too good for club** (best CA first; on the Skin main
+  screen too, after Best now). `Filters.TooGood` holds only the rule, never a club id or a CA: tabs keep their
+  Filters across a save switch. Each query works out the reference once before the loop (`TooGoodPrepare`, with a
+  table of every club's root club, its level and players built once per club list), and the check runs right after
+  Free agents only.
+  - **Rule A** (your club known, `_myClub`): CA ≥ your level, rounded, **and** his club's level < yours. A level is
+    `ClubInfo.Strength`, the best 11 CA average of the players there (MemIndex); yours is your root club's
+    (`MemReader.ClubRoot`; your own club's if the root has no ClubInfo). Chip "Too good for club (Leeds 131+)".
+  - **Fallback** (no club known: a national-only save, no job, the national side of a dual job, or before the club
+    is found / while FM can't make references yet): CA ≥ his club's level + 15. Chip "Too good for club (15+ over
+    own club)". Never an empty "waits" list: the chip and the FILTERS note ("Now: …") say which rule is in use.
+    The note is also set by Tick's 0.3 s check while FILTERS is open (`UpdateTooGoodNote`, in its own try; an
+    unchanged text isn't set again), so it follows the club or nation NFHub has found (one found after FILTERS opened
+    too) also with the switch off; a club found re-runs the list itself only through the key check below, while the
+    switch is on. A dual job: while the switch is on, the job is asked again on every NFHub open (the 1.0.0 part of
+    the job lookup under CLUB / NATION), so opening NFHub in the national team's context is enough for the fallback
+    (chip "Too good for club (15+ over own club)", note "Now: you have no club: national team Norway - CA 15+ above
+    his own club"), and the next open in the club's context goes back to rule A at the club's level (capa.log "NFHub
+    club: the manager's team <id> -> <club> (…)"). A club or nation found then re-runs the list through Tick's key
+    check.
+  - **His club = the owner**, `ClubRoot(ContractClub ≥ 0 ? ContractClub : Club)`: a loanee is judged at the club
+    that loaned him out, a B team player at the parent club - the club he would be bought from and the squad he has
+    to get into, not where he is parked.
+  - **Left out**, each counted: your own players (his club's root is yours, or he plays at your club or your B team:
+    loaned in), free agents, an unknown club (no ClubInfo), clubs with under 11 listed players (`ClubInfo.Players`;
+    a small database lists about 9 a club, so such a level is a few names, not a squad) and, under rule A, the other
+    gender than your club (`ClubInfo.Female`) whatever MEN / WOMEN / ALL says - a WOMEN list with a men's club is
+    empty and the chip and note say "your club is a men's club". The fallback follows MEN / WOMEN / ALL.
+  - Hidden and not applied in CLUB (one club), like Free agents only: the switch, the chip and both copies of the
+    preset (`PresetRow` puts them in `_notClub`). NATION applies it (the fallback: the nation's players too good for
+    their clubs).
+  - Tick re-runs the list when the reference changes (the rule, your root club, its level, the club list): outside
+    CLUB nothing else re-runs it when `_myClub` arrives (with the switch on, a job change found by the once-per-open
+    lookup re-runs it the same way). capa.log, one line per new reference (at most 30 a game session) with the
+    tallies of the query that used it: "NFHub too good: rule A - your club Leeds United (club 394) level 131.4
+    (best 11 CA); kept N of M with CA 131+; left out own A, free agents B, small clubs C (<11 players), other gender
+    D, unknown club E, at a club as strong or stronger F" (rule A tallies only players at the CA bar or above), or
+    "NFHub too good: rule: CA 15+ above his own club (you have no club: national team Norway); kept N of M; left out
+    free agents B, small clubs C (<11 players), unknown club E, not 15+ above his club F". The counts are after the
+    filters checked before it (in NATION its nation, gender, newgens, CA / PA, growth, CA change, FM underrates,
+    nations, clubs / leagues, free agents); later filters (listings, loans, contract, age, positions, foot,
+    attributes, personality, name, role, Similar) are not reflected.
+  - Simulated on a 124,641-player dump (grouped by the club a player plays for: the dump has no contract club): a
+    club of level 131 keeps about 260 players, 145 about 105, 160 about 27; the fallback about 320. 4,949 of 7,448
+    clubs list under 11 players.
 - **Number steppers** (0.10.18, every − n + in FILTERS): `Btn(..., repeat: true)` gives the button Unity's
   repeating `Clickable(action, 400, 80)` (one step on press, then every 80 ms after 400 ms while the pointer
   stays on it; it replaces the Button's own Clickable, so no `add_clicked`). Steps land on the step's grid
@@ -504,6 +608,43 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   person reference built from `DatabaseReferenceField = 0x01000000 + Index` (enabled only
   after the rule held for real players, then name-checked once per loaded save).
 - Esc, the Close button, the NFHUB tab or clicking any FM screen closes it.
+  **FM moving to another screen (1.0.0, `FmNavigated`).** NFHub closes when a new screen panel shows in one of FM's
+  screen layers (`FmWatchLayers`: #MenuBody, #ReportBody, #CardBody, ... - their direct `.panel` children, on screen and
+  50 px or bigger; FM parks a hidden one at x -50000), or when a profile / tool it was opened over closes (`FmOverLayers`
+  #ReportBody, #Report; not #CardBody / #Card, empty in every dump: gone or parked on 2 watch passes in a row, a fade
+  alone doesn't count - FM's Back or the top-bar tab of the screen under it add no panel). The snapshot is taken at open
+  and again for 0.75 s and at least 3 watch passes; the profiles watched ("the base": shown ones only) on the pass
+  after, logged once per open and when it changes (30 a run): "NFHub watch: over PlayerReport (#ReportBody) - NFHub
+  closes when FM closes it (FM's Back)". The base is dropped and taken again ("taken again after ..." in that line):
+  - 0.9 s after an Esc NFHub used and stayed open for (a page back to the list, FILTERS, Compare, a number box, the
+    own-preset save strip: `ReSettle`). FM gets the same key - its Esc is Navigation/CloseCardPC and Global/Cancel -
+    and may close the profile under NFHub. The new-panel rule keeps running (an FM tab clicked then still closes it);
+  - while FM's processing card or a loading screen is up and 0.6 s after (Continue, Save: FM may close a profile then).
+  No profile counts as closed, and no base is taken, while no screen under it is there (FM minimized, a display change).
+  Not covered: FM showing another person in the same panel element (not seen; unknown).
+  Until FM's 9 Dec 2026 update FM marked shown panels `.panel--visible`
+  and NFHub watched that class; the update dropped it (0 of the 10 UI dumps after it), so from then until 1.0.0 FM
+  moving to another screen (a top-bar tab, Back) left NFHub open over it. FM's pop-up layers (a menu, the Save
+  processing card, a Quit? dialog, a loading screen) don't close it.
+- **Where NFHub sits (1.0.0, `PlaceRoot`).** FM's main UI document is a stack of layers, bottom to top: #Background,
+  #MenuTitle (top bar), #MenuBody (a screen), #MenuBodyMatch, #Menu, #ReportBody / #Report (a profile), #CardBody / #Card,
+  then the pop-up layers #Overlay, #Tooltip, #Ribbon, #Tutorial, #ModalDialog, #Notification, #ProcessingCard, the
+  loading screens, #Watermark / #Version and #FloatingElement (top-bar menus such as the gear's Save / Load / Quit,
+  dropdowns, hover tips and cards). Before 1.0.0 NFHub was added last and brought to the front, over all of them:
+  the gear menu opened behind it (the user had to close NFHub to see it). Now it is inserted right after the
+  highest screen layer found (normally #Card), so FM's menus, dialogs and loading screens show over it; none found
+  (another FM build): over everything, as before, with a log line. The log names the layers above it once per run.
+  - *Click check.* 1 s after each open (put off while anything is in #FloatingElement / #ModalDialog) NFHub picks 5
+    points of itself (middle, corners 12 px in). If one FM layer over it that is not a pop-up layer takes 3 or more,
+    NFHub goes over everything for that open and says so. Idle pop-up layers let clicks through (FM's own screens sit
+    under them), so this is a safety net only.
+  - *Esc with an FM menu open.* FM closes its menu on Esc in its input update, before the runner's Update sees the
+    key (the same order as Unity's TextField above). `FmPopupTrack` notes every frame an FM menu, dropdown (a
+    non-tooltip child of `.floating-element-root` in #FloatingElement) or dialog (#ModalDialog) is open; an Esc while
+    one is open, or was 0-2 frames before, is FM's: NFHub stays as it is. Logged the first 3 times.
+  - When an FM menu first opens over NFHub, the shown tab goes to tabs.txt if it changed (`TabsCheck`): the gear's
+    Quit Game is two clicks away now and NFHub gets no close on a quit.
+  - The update note (top right, `Updater`) is hidden while NFHub is open; NFHub's top bar says the same.
 - **Typing doesn't trigger FM's shortcuts** (0.9.3; before, "H" in the name box opened FMPedia).
   NFHub blocks what FM's own edit boxes block (native disassembly):
   - FM's boxes call `InputManager.OnExclusiveInputBegin/End` (`BindableEditBox.OnEditStarted` /
@@ -511,7 +652,8 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     `m_actionMapsToDisableOnExclusiveInput`: "GameWorld", where FMPedia and the page shortcuts live,
     and "Navigation". FM does this under one shared key and flag.
   - NFHub must not share that switch, because its End would clear an FM box's block, and FM's End
-    would clear NFHub's. So while NFHub's name box or the filter screen's FIND box has the focus, NFHub
+    would clear NFHub's. So while NFHub's name box, the filter screen's FIND box or (1.0.0) its Save as preset
+    name box has the focus, NFHub
     calls `InputManager.BlockActionMap` for the same maps under its own `InputRequestKey`. It calls
     `UnblockActionMap` when the box loses the focus or NFHub closes.
   - FM keeps a set of keys per action, so an action stays disabled while any key blocks it.
@@ -544,6 +686,59 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     - **the positions on a pitch** (attack at the top): a numbered dot for every rating of
       10+, coloured like FM (18+ green), the best one ringed;
     - CA, PA, growth ("none" from 28) and FM's stored perceived PA in a column.
+  - **Live numbers (1.0.0, the CA fix).** The page showed the list's record (`PlayerInfo.Rec`: read at save load, in
+    a new in-game month or with Read again), while the CA tile on FM's profile (`ProfileBadge`) reads the player live
+    every 30 s. FM changes CA during the month (a newgen went 103 → 104 between in-game 7 and 11 Aug), so the page said
+    103 next to FM's 104. Now:
+    - `MemReader.ReadNow(p)` reads his record from his object (`p.Ptr`), checked against the list's stored index and
+      unique id and shift-aware (`AtObj`: the same shift-aware read `IndexStillReadable` does, plus the stored-index
+      check); null when it no longer reads as him.
+      Main thread only: `AtObj` reads into the `_rec` buffer Game.Tick's lookups share. `Parse` copies what it keeps
+      into a new record with its own arrays, so the page can keep it. No counters, no "mem lookup" lines.
+    - `HubDetail` keeps it apart (`_dLive`, tied to the object it was read for; `Shown(p)` = the live record, else
+      `p.Rec`). It is read in `ShowDetail` before anything is drawn and again every 30 s in `DetailTick` (`LiveTick`),
+      and at once on every NFHub open (`Open` sets `_dLiveAt = 0`: FM's NFHUB button can land on a tab already showing
+      him, which doesn't show the page again).
+      The body is drawn again (it rebuilds the attribute rows) and NFHub's role estimate worked out again only when
+      CA, PA, FM's perceived PA, an attribute, a position, or FM's cached best role in / out of possession or natural
+      role (`BestIp` / `BestOop` / `NaturalRole`, which RoleModel reads) changed (`SameNumbers`). A failed read keeps
+      what the page shows (no flipping between live and list numbers); the open's read failing shows the list's until
+      a later read works. `CloseDetail` clears it. Nothing is ever written into `p.Rec`: sorts, filters, Compare and
+      the index thread (`History.FromList` in AfterPublish) read it.
+    - Everything on the page with his numbers uses the shown record: the CA / PA / growth / perceived PA tiles, the
+      attributes and PA arrows, the pitch dots and "Best:" line, the starting position (the gold ring and the role
+      tables FM is asked for: `RoleStartPos`'s best position and a Similar list's "plays there" 10+ check; ShowDetail
+      reads him live before it picks the position, so the ring and "Best:" agree; a role-search page still opens at
+      the position the list rated him at, `p.RolePos`), the hidden line, the feet, Determination / Leadership for
+      NFHub's personality label, NFHub's role estimate (`RateBoth(..., rec:)` from `ComputeRoles` only; Compare and
+      FM's profile keep the list's) and the "only from position rating 12" note. The CA change label is measured from
+      the same earlier reading: live CA − (list CA − `CaChg`). The attribute marks use `AttrChangeShown` (HubRisers.cs:
+      History.AttrChange's rule on the shown byte; History.AttrChange reads `p.Rec` and History.cs is left alone, the
+      test project builds it with stubs).
+    - **The note.** While the live CA or PA differs from the list's, a dim 10 px line under the CA value says
+      "list 103 · read 7 Aug" ("list PA 148 …" / "list 103, PA 148 …" when PA differs). The date is the list's as the
+      top bar words it (`ListReadDate(false)`: FM's exact date, "≈" for NFHub's estimate, or "today"; never "read N
+      min ago", because the line is drawn only with the body and its minutes would stand still. With no game date
+      known it says just "list 103"; the top bar keeps its minutes, repainted every 0.3 s), or "an earlier read" for a
+      page whose player isn't in the list read since. It is there because the list, its CA filters, sorts, CHANGE,
+      Compare and Similar players still go by 103: they must agree with the rows and the order they show, which a live
+      read of the shown rows alone would break. Read again (or the read in a new in-game month) brings the list up to
+      date and the line goes. The tile grows by the line (about 13 px) only while it shows.
+    - **A page of an earlier list.** When a new list is published while the page is open (Read again, a new month,
+      FM's NFHUB button opening NFHub in a new month: the page was picked before the read started), `SwapStalePage`
+      moves it to his entry in the new list (same index, same unique id), once per list, the way a tab's page is shown
+      again (`ShowTabPage`: the picked pitch dot kept; ShowDetail leaves the body's scroll alone). Before, the page
+      kept the old object and hid its CA change and attribute marks ("open the player again"). Not in the new list:
+      the page keeps the old entry (the Changes chip says "not in the list read again").
+    - The role search's page check (`CheckListAgainstPage`) is skipped while the page's numbers differ from the
+      list's (`LiveDiffers`, which includes FM's cached best / natural role): the list scored him with the old ones,
+      so a "MISMATCH" would say nothing about the model.
+    - capa.log: "NFHub detail: <name> (index N, CA 103 (live 104), PA 200 (live 200))" ("live not readable" when the
+      read failed; "; live differs: 2 attributes" when only those moved); "NFHub detail: <name> changed while open -
+      CA 103 -> 104" (and PA, perceived PA, attributes, positions, "FM's best / natural role" when they moved);
+      "NFHub detail: <name> - the list was read again, the page moves to its new entry (list CA 103 -> 104)";
+      "… isn't in the list read again - the page keeps the earlier list's entry"; "… no longer reads as him - the
+      page keeps the numbers it shows" (once a page).
   - **Role ratings** (0.9.7; numbers and other clubs' players fixed in 0.9.8, numbers for every player in 0.9.9): FM's own table of the roles of a position, IN POSSESSION and OUT OF
     POSSESSION, best first, with FM's stars and FM's own number (20 = 5 stars, 19 = 4.5 ... 11 = 0.5; 1-10 youth scale). Click a dot on the pitch to
     switch position (gold ring; the best position first). Config `HubRoleRatings = false` turns it off.
@@ -589,6 +784,51 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
     - **NFHUB button** (0.9.19, needs `ShowHub`): on the player profile left of the CA tile ("OPEN IN NFHUB ›"), on the
       staff profile left of FM's Actions button. It opens NFHub straight on that person's detail (players or STAFF mode);
       someone not in NFHub's index is searched by name instead. capa.log "NFHub button".
+      **Room check on the player profile (14 Dec 2026, `ProfileBadge.FitBadge`).** The badge (button + CA + PA, about
+      421 px) is placed absolutely at the right end of Jonukas's name row (`.pf-namenszeile`, `right: 24`) and nothing
+      made room for it: an unscouted player's stars block carries the skin's "Unknown" and "Scout player" box (about 95 px
+      wider), so with a long name the button covered them and took their clicks (UI dump of 14 Dec: the skin's blocks
+      end at x 1015, the badge starts at 966). The user picked: the button stays left of CA (their spot of 5 Dec)
+      whenever it fits, else a small chip above the tiles; if even the tiles don't fit, they are hidden too. Review
+      fix (14 Dec): the CA tile goes first and the PA tile stays while it fits alone (it is the on / off switch and
+      the state caption of NFHub's numbers in FM's attribute panel); only when even the PA tile doesn't fit are both
+      hidden.
+      - Measured on every 0.25 s pass and in the 0.05 s look between them (the skin lays the row out again on FM's
+        prev / next without a new badge). Skin edge = the largest right end of the row's other children (shown, not
+        absolute, not ours). The button keeps 12 px clear of it (button room = the badge's right end - skin edge -
+        12 px), the tiles only 4 px (tiles room = the badge's right end - skin edge - 4 px; review fix: with 12 px the
+        tiles were hidden with nothing touching them), so they are hidden only when they would really touch the
+        skin's blocks. Button = its width + 10, tiles = CA + 10 + PA, PA alone = its width (its 10 px left margin is
+        empty space in the badge), each the width last measured while shown (defaults 136 / 286 / 139), so a hidden
+        element (width 0) can't flip the fit back; our pieces never move the skin's blocks. Back to a roomier fit only
+        with 4 px to spare, and only for the person and skin edge the fit was decided for (`_fitFor`, `_fitEdge`, review
+        fix): a new person (FM's prev / next, another profile), or a first pass that still measured the last player's
+        row, is decided without the 4 px.
+      - Fit 0: as before (the button room holds button + tiles). Fit 1 (the tiles room holds the tiles, the button room
+        doesn't hold both): the button is hidden and a compact "NFHUB ›" chip (`#capa-hub-chip`: the staff profile's
+        button at 13 px, 24 px tall, `Th.Fm` gold, repainted when FM's paper changes; the same click) sits just above
+        the tiles, right-aligned with them. Fit 2 (the tiles room is less than the tiles but holds the PA tile alone):
+        the CA tile is hidden too and the PA tile stays at the right end; the chip stays. Fit 3 (not even the PA tile
+        fits): both tiles are hidden, the chip stays. `ShowHub` off: no chip, only fit 0 (the tiles room holds the
+        tiles), 2 or 3. With `PaTileClick = Popup` and the PA tile hidden (fit 3; Ctrl+F6 still works) the pop-up hangs
+        off the badge, which spans the name row's height (a hidden tile's rect is 0 x 0 at the row's top), so it opens
+        below the name row, not over the name. The vanilla (no Jonukas) spot is left as it was (no dump of it exists).
+      - The chip is a child of the name row's parent (`.pf-lage`), added after `.pf-st-reihe` and brought to the front
+        whenever it isn't the last child: that strip (the status flags, y 111..133 across the row's whole width) is a
+        later sibling of the name row, so a chip hanging off the badge would sit under it and never get a click. If the
+        flags reach the chip's left edge, it goes right after the last flag. It lives outside the badge, so it is hidden
+        on every early exit of the pass, on `Detach` (no profile), with `ShowHub` off and on the vanilla header.
+      - capa.log, once per person and fit, after the fit held for 2 passes: "profile badge: NFHUB button moved above the
+        tiles for <id> (room 360 px for the button (12 px clear), room 368 px for the tiles (4 px clear), the skin's
+        blocks end at x 1015 (.pf-hk-sterne); button and tiles need 423, tiles 287)", "profile badge: CA tile hidden
+        for <id>, PA tile kept, NFHUB above it (room 280 px for the tiles (4 px clear), ...; tiles need 287, PA alone
+        139)", "profile badge: CA / PA tiles hidden for <id>, NFHUB above them (...; tiles need 287, PA alone 139)",
+        "profile badge: NFHUB button back left of the CA tile for <id> (room n px for the button (12 px clear), ...;
+        button and tiles need 423)" ("; chip after the status flags (they end at x n)" when so, only while the NFHUB
+        button is on). With `ShowHub` off the fit 2 / 3 lines have no "NFHUB above it / them" and end with "; NFHUB
+        button off", and the way back to fit 0 logs "profile badge: CA / PA tiles shown again for <id> (room n px for
+        the tiles (4 px clear), ...; tiles need 287; NFHUB button off)". "profile badge: NFHUB chip attached #n (in
+        .pf-lage, k children)". A failure: "profile badge fit" (once), and the badge shows as before.
     - **Numbers for every player** (0.9.9, `src/RoleModel.cs`, `RoleData.cs`, `RoleLive.cs`): where FM gives none, NFHub
       works them out with FM's own formula and shows them in **blue**. FM's own answer always wins.
       - Fit = attributes by role (key 16, preferable 4, unwanted 3 as 100 minus the attribute), cut by the position
@@ -845,6 +1085,748 @@ player in the database (true CA/PA, ages from dates of birth in memory, names fr
   `ProgressionSummary` ("Has improved over the last three months."), a coach's 3-month verdict, not numbers.
   So FM keeps no usable CA history for the database; risers / fallers need NFHub's own snapshots. The probes were
   removed again (same version).
+- **Similar players and Compare (1.0.0, `src/Similar.cs`, `src/HubSimilar.cs`, `src/HubCompare.cs`).** Memory only:
+  no FM request, nothing written. Config `HubSimilarCompare` (true; false hides the page's **Similar players** and
+  **+ Compare** and the top bar's COMPARE (n)) and `HubSimilarTop` (200; 0 = keep every player that passes the filters).
+  - **The score** (`Similar.Score10`, pure, no Unity): shape, not level. Over the scored attributes with weights w
+    (W = Σw), on the raw 1-100 values: the target's weighted mean mT = Σw·t / W and devT = t − mT (kept on the
+    target); for a candidate mC = Σw·c / W and d = √(Σw·((c − mC) − devT)² / W); score = clamp(round(1000 −
+    PerRaw·d), 0, 1000) in tenths of a percent, shown as (score + 5) / 10 %. 5 raw points = 1 FM point, so PerRaw 20
+    = each 1-20 point apart on average takes 10% off; 100% = the same strong and weak points. -1 (not compared): a
+    man and a woman, a keeper and an outfielder (each by their best position, `BestPos`: SW skipped, a keeper wins a
+    tie), or W = 0. CA and PA are not in it: the CA / PA columns and the PA chip handle level.
+  - **Attribute sets** (MemReader.AttrOrder indices; checked against Model at the first list, capa.log "attribute
+    sets match the player page (36 outfield, 38 keeper)"): outfield 36 = Technical {27 0 1 2 22 35 3 4 30 5 7 8 9 23}
+    + Mental {45 17 43 52 53 18 51 26 40 6 20 28 10 29} + Physical {34 46 42 39 50 38 37 36}; keeper 38 = Goalkeeping
+    {12 13 14 31 22 11 15 19 7 33 21 32 16 35 8 23} + Mental + Physical. Never scored: the feet 24 / 25, hidden
+    41 44 47 48 49, the 8 personality values, and for outfielders the 11 keeper-only ones (`KeeperOnly`). Compare
+    shows all of them.
+  - **Weights** (`Similar.Build`, once per target). With trusted role tables (`RoleModelOk()`): up to 2
+    in-possession roles FM offers at the position (`RoleData.IpAt`): the player's natural role first when it is one of them,
+    then the highest `RoleModel.Fit` (internal since 1.0.0; a tie: the lower bit); and 1 out-of-possession role
+    (`OopAt`, highest Fit) at `OopFactor` 0.5. A role shares FM's table weights out over its lists: key 16 / |Key|
+    each, preferable 4 / |Pref|, unwanted 3 / |Inv| but never more than a key attribute's share (Centre-Back's only
+    unwanted attribute, Passing, would outweigh its keys). w = `Floor` 0.5 + the roles' sum (one role adds 23 in all,
+    so the floor is about a quarter). The key set = the roles' key attributes that are scored (Compare's bright
+    captions and "Best in"). Without trusted role tables (another FM build): w = 0.5 + 3
+    on the key attributes of NFHub's position group (`Model.Weight(group, attr, 24) == 1.0`; GK 0, CB 1 / 3, FB 2 / 4
+    / 13 / 14, DM 5, CM 7, ST 12, AM the rest), and those are the key set. Constants in one place (Similar.cs):
+    `PerRaw` 20, `Floor` 0.5, `OopFactor` 0.5, `IpRoles` 2.
+  - **The button** (`StartSimilar`): the position is the page's ring (a pitch dot the user clicked), else
+    `BestPosition`. A new PLAYERS tab (`NewTab(mode, why, init)`: init sets the filters before its one query) with
+    removable chips: Like <name> (the target by Index + Uid in `Filters.SimIdx / SimUid / SimPos / SimName`, never the
+    object), Pos <pos> 15+ (10+ when the target is below 15 there), PA at least max(1, CA − 20), and Foot left / right at ML,
+    MR, AML, AMR unless two-footed (both 15+, or equal raw: `WideFoot`); the target's own gender; sort SIMILAR, highest first.
+    All 8 tabs in use: a note on the page, nothing replaced. Compare empty: the target goes into slot 1.
+  - **The query** (`Requery`, the role search's template): `SimPrepare` first (the target through
+    `MemReader.ByIndex` + `SamePerson`; not found: the chip says "(not found)", the tab name leaves that out, nothing
+    is scored, the sort falls back). The score is the LAST test of the loop: only players every other filter keeps,
+    never the target itself. Then `CapSimilar` (`Similar.Cap`: score, then CA, then Index; the found count, best, 10th, last
+    kept, p50 / p90 / p99 for the note and the log; cut to HubSimilarTop), then the user's sort. Stamp cache:
+    `PlayerInfo.SimKey / SimScore` hold a score for `_simStamp`, which goes up when the target, its position, the
+    player list (a new array) or RoleModelOk() change, and on another save (never 0: a new PlayerInfo has SimKey 0).
+    Back on a Similar tab on the same list nothing is scored again. With no target and a new list read, the old
+    target and list are let go (`SimDropOldList`; Compare's `_cmpAllSeen` too while nobody is picked). Sort fallback
+    when the target goes (chip ×, not found, Clear all, a preset, STAFF): ROLE while a role is picked, else PA (CA
+    in CLUB). A row opens the player's page at the compared position when his shown (live) rating there is 10+, else
+    at his shown best position (`RoleStartPos`). Speed (smoke test, 105,327 players): all scored in 29 ms, a target
+    built in 0.003 ms, a list with the button's chips 0.6-9 ms.
+  - **Columns** on a 1,920 px screen: a row gets 1,920 − 2 × 16 (NFHub's sides) − 2 × 1 (Skin: the sheet's hairline)
+    − 2 × 8 (Skin: the list's sides) − 8 (Skin: FM's scroll bar) − 2 × 10 (the row's sides) = 1,842 px (Classic: no
+    sheet edge or list sides, Unity's ~13 px bar: 1,855). Cols without ROLE, SIMILAR and CHANGE: 1,774. One function
+    owns the room the three extra columns take, `SyncOptionalColumns` (HubRisers.cs, called last in RenderPage,
+    RenderStaffPage and ShowModeSections; staff untouched): PLAYING TIME (190) hides while 2 or more of SIMILAR (72),
+    ROLE (136) and CHANGE (72, after PA) show; CLUB gives up 8 px while SIMILAR or CHANGE shows, 30 px while all three
+    do (`ClubTrimOne / ClubTrimAll`). Skin sums: SIMILAR 1,838, CHANGE 1,838, ROLE + SIMILAR 1,784, CHANGE + SIMILAR
+    1,720, CHANGE + ROLE 1,784, all three 1,834; ROLE alone 1,910, unchanged by 1.0.0 (the four states before CHANGE
+    come out as they were).
+    The cell: "87%" in the tier colour of 2 × the % (85%+ = the top step, light paper too), Skin
+    number font and bar; "–" when not scored for this target. A note line under the list (`SimilarNoteText`) names
+    the target, the position, the target's CA / PA, how many are kept of how many, what 100% means and which roles weighted it.
+  - **Compare** (`HubCompare.cs`): up to 3 picks, global across tabs, by Index + Uid; slot 1 is the reference,
+    Remove moves the others left. The picks stay when NFHub closes and on a tab or mode switch, are found again after
+    a new list read, and go on another save. An overlay built once in Hub.Open's first build (Skin: `Th.Sheet`,
+    opaque paper, never `SheetPaint`; Classic: a dark box with a gold edge); the list or page under it isn't touched.
+    Closed by ‹ Back, Esc (after a number box and FILTERS, before the page), the top bar, a tab or mode switch,
+    FILTERS, Open page, FM's NFHUB button, NFHub's close and no player list; Hub.Tick's detach check counts it as
+    open state. While it shows, the rows behind it ask FM nothing (`FetchVisibleRows`, `RoleCellsTick`).
+    - Head: photo (face pack or initials, no FM picture), name, NEWGEN, age and foot, best positions (15+, up to 4),
+      club and loan, nation, contract end, value. The value is FM's as a row or the player's page already got it
+      (`CachedValueText`; the page's `TransferValueRange` answer is kept with `NoteValue`), "–" otherwise, repainted
+      every second.
+    - Rows: ABILITY (CA, PA, FM's PA (estimate), Growth, Like <first player> = the Similar % against slot 1, built at
+      the position a Similar tab of theirs compares at, else their best; Best in N of K), TECHNICAL, GOALKEEPING (only with
+      a keeper picked), MENTAL, PHYSICAL, HIDDEN, FEET, PERSONALITY (a fresh `Personality.Read`, else the snapshot).
+    - Layout: heads and rows in one block (caption 190 + 3 × 250 px, plus 16 px for the scroll bar) in the middle of
+      the screen; heads and rows start at the same left edge, so each value sits under its head. Skin CA / PA rows are
+      30 px with the number lifted 4 px, so the value bar (centred by its width) sits under the digits, not through them.
+    - Marks (`Similar.MarkBest`): a 2 px outline, no fill (Skin: the skin blue `MarkerEdge`; Classic: gold), on the
+      best value(s) of a row, so the number keeps its colour (a filled Marker box made red numbers hard to read); at least 2 known values; every tied best;
+      none when all are equal. Lower is better: Injury Proneness, Dirtiness, Controversy. Never marked: the
+      tendencies (Eccentricity, Rushing Out, Punching), the feet, FM's PA, Like, Best in. Bright captions = slot 1's
+      key set. Best in N of K: N = the key attributes the player is marked best in, K = the key attributes a row can mark (a
+      Sweeper Keeper's Rushing Out is key but never marked).
+    - No "As <role> (<pos>)" row (`CmpRoleRowOn` false; the plan had one). For a player FM rates itself (well
+      scouted, a national team's pool) the player page shows FM's own gold number or range, and Compare can't tell
+      which players those are without asking FM, so NFHub's blue number could disagree with the page. A dim note
+      points to the pages. The code stays (RateBoth, only once the page's team check holds, with a note that FM's own
+      number can differ) for a one-line switch back.
+  - capa.log (capped like the other lines):
+    - "NFHub similar: start from X (index n) at ST: tab 3 of 3 (men), filters Pos ST (15+), PA 167+, Foot any;
+      compare slot 1 = X" / "all 8 tabs are in use - nothing changed (X)"
+    - "NFHub similar: weights for X at ST from <roles> (in possession) + <role> (out of possession); heaviest
+      Finishing 4.5, ... (36 attributes)", or "from NFHub's striker key attributes (role tables off on this FM version)"
+    - "NFHub similar: X at ST: 2,310 of 98,123 players compared, 2,310 scored now, kept 200 (best 91%, 10th 84%,
+      200th 63%); all compared p50 58% p90 74% p99 86%; query 2.1 ms; top 10: ..."
+    - "NFHub similar: X (index n) isn't in the player list read now - chip shows (not found), sort back to PA" (the
+      sort part only when the list was sorted by SIMILAR), "cleared (chip) - sort back to PA", "target cleared in N
+      tabs (another save)"
+    - "NFHub compare: added X (index n), 2 of 3" / "removed X, 1 of 3" / "full (3): X not added - compare opened"
+    - "NFHub compare: opened (top bar | full) over the page | the list: names; like X -, 91%, 88%; no role numbers;
+      best in 10 / 3 / 1 of 14 key attributes; values 3 of 3 known"
+    - "NFHub compare: closed - <why>", "slot 2 lost after a new player list (X, index n)" / "3 of 3 picks found
+      again after a new player list", "cleared (Clear button | another save)"
+  - Smoke test (offline, outside the repo and the game): a .NET 10 console app compiles the shipped `Similar.cs`,
+    `RoleModel.cs` and `RoleData.cs` (with stubs) and runs them over a TSV dump of a live save's 105,327 players: the
+    attribute sets against Model, the role model check, speed, the look-alike lists of well-known players (strikers,
+    wingers, a centre-back, a keeper, a midfielder), the gates and rules (a keeper compares 38 attributes, a player
+    against themselves = 100%, a left-footed winger's foot chip, a page position kept, 2 + 1 roles, the striker fallback set, top 0 keeps
+    all, the % rounding). 39 checks, all pass.
+  - Unsure: the % scale (PerRaw 20) is a first guess. Read log line 4 (p50 / p90 / p99 and the top 10) for a
+    striker, a keeper and a winger and tune PerRaw; with the cap, only the % text depends on it, not who is kept or
+    the order. On the smoke test's save a star's best look-alike is 78-89% and the median of those compared 63-78%.
+- **Risers and fallers (1.0.0, `src/History.cs`, `src/HubRisers.cs`).** FM keeps no usable CA history (History probe
+  above), so NFHub keeps its own: a reading of every player's CA, about one per in-game month and save line, and
+  `PlayerInfo.CaChg` = CA now − CA in an earlier reading of the same save. Game memory is only read; the only files
+  written are NFHub's own in its history folder. History.cs has no Unity / FM code (the offline harness compiles it).
+  - **Config:** `HubHistory` (true; false = nothing read, written or shown: state Off), `HubChangeMonths` (0; 0 / 1 / 3
+    / 12, `AcceptableValueList`), `HubHistoryMonthlyRead` (false). Their SettingChanged handlers set History's statics;
+    a list read takes Enabled and WindowMonths when it starts (EnsureIndex, main thread).
+  - **Folders:** `<plugin>\history\c_<8 hex>\` per career; if the mod's folder can't be written,
+    `%LOCALAPPDATA%\FM27CAPA\history` (logged without the path: it holds the Windows user name); neither: off for the
+    launch (state NoFolder). A history folder deleted while FM runs is found or made again at the next list read (it
+    used to fail every list until a restart). The updater and install.ps1 only replace the DLL, so the folder survives
+    updates.
+  - **career.bin** (LE): 'NFHC', u16 fmt 1, u32 career id, i64 updated (UTC ticks), u8 n ≤ 32, n × {i32 uid, u32 hash}
+    = the 32 lowest-uid named newgens of the latest write (it rolls, so fill-ins who retire are followed). The folder
+    is storage only; it never proves a file belongs to a save.
+  - **A reading** `<yyyy>-<MM>_<fp8>.nfs`, one per in-game month and save line (fp8 = FNV-1a over the 32 newest named
+    newgens' uid + hash, so a sibling branch's month gets its own file). LE: 0 'NFHS', 4 u16 fmt 1, 6 u8 body kind (0
+    raw, 1 GZip), 7 u16 year, 9 u16 day of year (as FM's memory holds it, 1-based), 11 u8 date from (1 memory, 2 top
+    bar), 12 i32 players, 16 i32 newgens, 20 i32 newest newgen's uid, 24 u32 game_plugin SizeOfImage, 28 u32 its
+    TimeDateStamp, 32 i64 written (UTC ticks), 40 u8 m ≤ 32 + m × {i32 uid, u32 hash} (the tips), i32 body length, the
+    body, then 'END1' + i32 players + u32 FNV-1a of the uncompressed body. Body: uids ascending as LEB128 deltas, then
+    columns CA u8, PA i16, birth year u16, birth day u16, flags u8 (bit 0 newgen, bit 1 woman); the 16-bit columns as
+    byte planes (low bytes, then high: about 11% smaller after GZip). Decode checks every value (CA 1-200, PA ±200,
+    day 1-366 and a real date, flags, the newgen count, the checksum, a 13 B/player inflate cap). Damaged: renamed
+    `.bad` once, logged once. Another fmt or body kind (another NFHub version), GZip missing at runtime, or locked:
+    skipped and kept, never renamed. A file whose date isn't its name's month: `.bad`.
+  - **Fingerprint** = FNV-1a 32 over the UTF-16LE chars of "First|Last|DobYear|DobDay" (never string.GetHashCode); a
+    newgen without both names is left out. No names, paths or the Windows user name on disk or in capa.log
+    (`History.Scrub` for exceptions: IO errors as type + HRESULT only).
+  - **Career match:** for each `c_*\career.bin`, its newgens looked up in this list: same = present, still a newgen,
+    same hash; different = someone else, or no newgen any more. Match: same ≥ max(6, ⌈0.75 × comparable⌉) and
+    different ≤ 2; the most same wins. None: a new folder at the first write. Works because FM hands newgen uids out
+    from a counter: offline, 5,587 of 5,587 newgen uids shared by two saves of one database were other people.
+  - **Line check per file** (the proof a file belongs to this save line): (a) of its tips present in this list ≤ 2
+    are someone else (a non-newgen now counts); (b) ≤ 2 tips are absent with a uid above this list's newest newgen
+    (along one line the counter only grows); then, after decoding, (c) ≥ 50 uids are newgens on both sides and ≤ 2 of
+    them have another birth date (absolute: a sibling branch with dozens of new people since the fork fails) and (d)
+    birth-date mismatches among all shared uids ≤ 0.5%. (a)/(b) fail: skipped before decoding; (c)/(d): the next
+    older candidate is tried. Skips are logged with their counts.
+  - **Baseline** (`Candidates`), D = the list's exact in-game date: files that pass, dated ≥ 7 in-game days before D;
+    files dated after D (a newer save, unsaved play) are never used and never touched. Window 0 (default, "since
+    first seen"): the oldest (within its month the latest written). Window W: the newest dated on or before D − W
+    months + 10 days, by date then written (a 1.0.0 review fix: by "written" first, an older save loaded later beat
+    the newer reading of the same month; an abandoned branch's reading fails (a)/(b) against this list once either
+    branch made new people); none that old: the younger ones oldest first, `OnlySince` ("none that old yet").
+  - **Per player:** a value only for a uid > 0 that is once in the list and in the baseline with the same birth date
+    and newgen flag; otherwise `PlayerInfo.NoChg` (short.MinValue, shown '–'). A uid twice in the list: '–' for every
+    copy and left out of the file. Players gone since the baseline (retired, removed, staff now) are never fallers,
+    only counted. CaChg is filled for every player at once at the end of BeforePublish (any problem: all stay NoChg).
+  - **Tripwire:** against the newest same-line reading ≤ 62 days old: 2% or more of ≥ 100 matched players changed by
+    25+ CA → state Misread, no changes, nothing written, p99 |dCA| logged (an FM update moved something?). Also runs
+    with no baseline.
+  - **Dating:** known builds: FM's memory date (`GameDateAddr()` on the main thread in EnsureIndex,
+    `ReadGameDateAt` before and after the scan on the index thread; the same = exact, DateFrom 1). Snap.GameDay takes
+    it when the top-bar date wasn't known yet (RereadIfNewMonth then compares with the read's own month). Unknown
+    builds: FM's top-bar date (DateFrom 2) only when it was exact and unchanged for 10 s when the read started
+    (`GameDate.FromFmSteady`) and is still the same after the scan (`GameDate.TopBarTicks`, published by every TickUi
+    poll; a 1.0.0 review fix: a read during day processing was stamped with a date up to days old); otherwise no
+    date. No exact date: state NoDate, nothing written. MainTick's catch-up read only with HubHistoryMonthlyRead.
+  - **Write rules** (`WriteRule`): an exact date; a full read (not partial); ≥ 90% of the players of the newest
+    same-line reading ≤ 45 days old; ≥ 100 newgens (`MinNewgens`; fewer: state FewNewgens, no baseline either); the
+    tripwire passed; the save (Generation) unchanged up to the write. About one reading per month and line: a
+    same-month reading of this line dated before D is replaced, only one whose body proved the line; the line's
+    first reading is never replaced within its month (so "since first seen" stays put); a same-date or later reading
+    of the month blocks the write. A same-month file that can't be verified now stays beside the new one, so a month
+    can hold two files of one line. Atomic: `<name>.tmp` (FileShare.None, Flush(true)), then File.Move; `.tmp` files
+    older than 10 minutes swept at the launch's first write. A partial read still shows changes.
+  - **Retention** (after each write, counted from D: a 1.0.0 review fix - counted from the folder's newest month, an
+    older save of the career had each reading deleted right after it was written): every month after D's month is
+    kept (a later point of the career); of the months up to D's, the newest 36 and the folder's first month are kept;
+    older readings go, never the one just written. HistInfo.Readings counts the readings still on disk. Only names
+    `^\d{4}-\d{2}_[0-9a-f]{8}\.nfs$` are ever deleted. Known trade-off: retention is per folder, not per save line,
+    so while a branch 36+ in-game months ahead of another is played, the other branch's months before that window go
+    (the folder's first month stays); the older branch is safe while it is the one played.
+  - **20 career folders** (`CapCareers`, after a new folder's first write): the folders whose career.bin `updated`
+    is oldest go, never the current one; a career.bin that is there but can't be read (another NFHub version,
+    damaged) is skipped and kept (review fix: it ranked as the oldest and was deleted first); a folder without one
+    ranks by its newest file; too few left to remove: logged, over the cap. `RemoveCareer` deletes only NFHub's own
+    files, then the folder if empty.
+  - **Sizes** (in game, FM's runtime, GZip Fastest: about 3.9 B a player): 413 KB a reading for 106,862 players,
+    so about 0.7 MB for a 180k-player database. The offline harness (.NET 10) compresses worse: 4.8 B a player, 519 KB for 105k and 839 KB for 180k (raw without
+    GZip about 1.6 MB); encode 11 ms, decode 6 ms for 180k. About 37 readings per save line: 15-26 MB at 105k-180k;
+    an older branch of the same career and months after D add to that; at most 20 saves. BeforePublish about 25 ms
+    and the write about 30 ms for 171k players (offline). (Before 14 Dec this said 519 KB / 4.8 B - the harness
+    figure, not the game's.)
+  - **Threading:** no new thread. BeforePublish (own try/catch) on the "FM27CAPA-index" thread after the half-list
+    check and before `_snap = new Snap`: career match, headers (512 bytes each), baseline decode, CaChg; it returns a
+    HistInfo that travels on the Snap (`MemReader.Hist`, null like All). AfterPublish (own try/catch) after the "index
+    built" log: the write, career.bin, CapCareers, Retention, then Readings / Saved / SaveWhy (the UI re-reads them;
+    `_indexBuilding` stays set meanwhile). An exception there turns writes off for the launch, never "mem: index
+    failed". History logs only through `MemReader.Q`. Main thread: `History.MainTick` from Game.Tick after
+    GameDate.TickUi (every 5 s: FM's memory date against its top-bar date once per list; with HubHistoryMonthlyRead a
+    read at the month turn - the date still for 10 s, at most every 10 minutes, not in the first minute after a save
+    change - and the unknown-build catch-up), `History.ResetSession` from GameRefs.NoteSession.
+  - **UI** (HubRisers.cs, built once; renders change text / colour / display only, every text through Th.G):
+    `Filters.ChangeDir` (0 off, 1 Show, 2 Risers, 3 Fallers) and `ChangeMin` (1-50); FilterSig adds "dir.min" only
+    when on. The CHANGE cell: "+6", "-3" (an ASCII "-": the skin's number font isn't proven to have U+2212, and a
+    dropped glyph would show a fall of 3 as "3"), "0", "–", coloured through Th.Hex (+5 and up #4CD68A, +1..+4
+    #A8DE6E, 0 and '–' Dim, −1..−4 #F0A04B, −5 and down #E06C5A), so light paper, dark paper and Classic follow.
+    Sort CaChange: '–' last both ways; Risers high-first, Fallers low-first. When CA change goes off the sort goes
+    back through `ChgOffSort` (SIMILAR while a target is set, else ROLE while a role is picked, else the mode's own);
+    while Risers or Fallers is on, `RoleOffSort` / `SimOffSort` go back to CHANGE (`SortBack`: Fallers low-first; a
+    review fix). The chip: "Risers since 11 Jul 2027", "Fallers −3 since …", "CA change since …", or " (waits for an
+    earlier reading)" / " (waits for FM's date)" / " (waits: CA history is off)" / " (waits: see the note)" by state
+    (ListTitle cuts " (waits"). A note line under the headers (NoWrap, ellipsis) with Read again; FILTERS → BASICS:
+    Off / Show / Risers / Fallers, "by at least", a readings note (re-read whenever Saved, Readings, a read or a
+    refusal changes) and Read again. Presets Risers, Fallers, Young risers (21 and under), Fading veterans (29+, CA
+    120+) in FILTERS → BASICS → PRESETS only. The player page: "+6 since Jul 2027" (11 px) beside CURRENT ABILITY, hidden for a
+    page from an older list (since the live page, 1.0.0: to the CA the page shows, see Player detail). Compare: a
+    "CA change since Jul 2027" row after Growth, marks on.
+  - **Read again:** one handler (`ReadAgainClick`) for the top bar (after the match count, hidden without a list),
+    the note line and FILTERS: `MemReader.ForceReread("Read again pressed", 20, out refused)` (the automatic reads keep
+    120 s). A manual read is a normal list read, so it may keep a reading. The status line keeps its pre-1.0.0 text:
+    a 76 px capped label after the top-bar button says "read today", "read 11 Sep" (no year: the status line under it
+    has it; "≈" with only NFHub's estimate), "read 5 min ago", "reading…", or after a refusal "again in 8 s" counting down every 0.3 s status refresh until Read again works (first in-game run showed it frozen), or "already reading" for 6 s (review
+    fix: "· list read …" and the refusal in the NoWrap status line pushed the top bar 50-90 px, with a refusal about
+    250 px, past a 1,920 px screen).
+  - **Columns** (`SyncOptionalColumns`, see Similar's Columns above; Skin room 1,842 px):
+
+    | Extra columns shown | PLAYING TIME | CLUB | Sum |
+    |---|---|---|---|
+    | none | shown | 260 | 1,774 |
+    | SIMILAR | shown | 252 | 1,838 |
+    | CHANGE | shown | 252 | 1,838 |
+    | ROLE | shown | 260 | 1,910 (over, as since 0.10.23) |
+    | ROLE + SIMILAR | hidden | 252 | 1,784 |
+    | CHANGE + SIMILAR | hidden | 252 | 1,720 |
+    | CHANGE + ROLE | hidden | 252 | 1,784 |
+    | all three | hidden | 230 | 1,834 |
+
+  - **capa.log** (numbers, dates, hashes and file names only):
+    - "history: list date 2027-09-11 from FM's memory (the same before and after the read)" / "from FM's top bar" (+
+      " - the read ended early (partial): changes shown, nothing written") / "history: no exact in-game date for this
+      list - no changes, nothing written" / "history: FM's top-bar date changed during the read - no exact date for
+      this list"
+    - "history: career c_1a2b3c4d (lowest newgens: 31 same, 0 different of 32 kept)" / "no career folder matches this
+      save (3 checked) - a new one is made at the first reading written"; "history: 7 readings in c_1a2b3c4d: 4 usable,
+      1 dated after this list, 1 another save line (tips up to 9 different or newer), 1 too recent (under 7 days)"
+    - "history: baseline 2027-07-11 (since first seen | window 3 months[, none that old: the oldest]): 101,203 in
+      both, 21,345 up, 9,876 down, 3,210 not in it, 2,950 gone since, 0 date-of-birth mismatches, newgen check 18,402
+      shared / 0 different; 23 ms" / "no earlier reading of this save line at least 7 days older than this list - no
+      changes yet" / "skipped 2027-08_ab12cd34.nfs - another save line (newgens: …)"
+    - "history: wrote c_1a2b3c4d/2027-09_9f8e7d6c.nfs - 106,862 players, 413 KB, 31 ms (replaces 1 earlier reading of
+      this month)" / "history: not written - partial read | 88% of the last reading's players (…) | same date already
+      kept | a later reading of this month is kept | the first reading of this save is kept for its month | tripwire
+      (p99 |dCA| 31) | …"
+    - "history: the changes look wrong - … (p99 |dCA| 31): no changes, nothing written (FM update?)", "history: 87
+      newgens - too few to tell this save apart from others", "history: removed 3 old files (36-month rule)",
+      "history: removed 1 save history written longest ago (20-folder rule)[; 1 folder with a career.bin NFHub can't
+      read now kept]", "history: new career folder c_…", "… is damaged (…) - renamed .bad", "… is another NFHub
+      version's reading - skipped, kept on disk", "history: GZip isn't available (…) - readings are written
+      uncompressed this launch", "history: using the local app-data folder (the mod's folder can't be written)",
+      "history: off for this launch - …", "history: the history folder is gone - made again", "history: writes off
+      for this launch - IOException 0x…"
+    - MainTick: "history: FM's memory date 2027-10-02 = top-bar date 2027-10-02" (or "differs from its top-bar date …
+      by 1 day": then the memory day's base is 0 - fix `ReadGameDateAt` / `History.ToDate`)
+    - UI: "NFHub ca change: shown, since 2027-07-11 (list 2027-10-02, window 0): … up, … down, … the same, … without a
+      value" / "shown, no changes yet (NoEarlier) - …"; "mem: reading the player list again - Read again pressed",
+      "mem: Read again refused - the list was read 12 s ago - try again in 8 s"
+  - **Tests** (offline, outside the repo and the game): `histtest`, a .NET 10 console app that compiles the shipped
+    History.cs with small stubs and checks the hooks in MemIndex / MemReader / RoleLive / Plugin / Game / GameRefs /
+    build.sh as source text, over two player dumps of one database (this user's save, 105,327 players after deduping
+    by index, and another save's 180,033): the format (round trip, every truncation, damage, other versions, day
+    366), the two saves never matching, exact changes after 10% gone / 5% new / CA changes, forged sibling lines,
+    births 2040-2060, the window, retention and the 20-folder rule, the tripwire, raw bodies, folder fallback, write
+    rules, Read again / MainTick, capa.log privacy, plus the review fixes (an older branch's readings kept, unreadable
+    career.bin kept, a deleted folder made again, window 1 by date and the abandoned-branch case) and the line-check
+    limits (2 vs 3 tips someone else, a tip no newgen any more, 2 vs 3 career newgens, 0.4% vs 0.6% birth dates, 42
+    shared newgens, another birth date, a uid twice, a file in the wrong month). 162 checks for the CA readings;
+    with the attribute readings (see "Attribute changes" below) 278, all pass. `mutate.js` plants 33 deliberate bugs
+    in a copy of History.cs (window, tripwire, line checks, career match, retention, the 20-folder rule, write rules,
+    other versions, Saved); every one makes the harness fail.
+  - **Unsure until the first in-game runs:** the memory date's day-of-year base (the MainTick line above); GZip on
+    FM's .NET 6 runtime (falls back to raw, logged once); the hooks have only been compiled and checked as text; the
+    unknown-build top-bar dating can't be tested offline; nobody has seen the CHANGE column, the notes, the chip, the
+    page label, the Compare row or the top bar's Read again note in Skin light, Skin dark or Classic.
+- **Attribute changes (1.0.0, `src/History.cs`, `src/HubRisers.cs`, `src/HubDetail.cs`).** The user's 14 Dec
+  choices: storage option A (one attribute reading per save line, the .nfs untouched) and UI option 1 ('+2' / '-1'
+  after each value on NFHub's player page while "Changes" is on), both clicks (a "Changes" chip and the CA change
+  label), players 28+ only after the click, Compare later. Game memory is only read (the values come from the list's
+  `p.Rec.Attrs` snapshot; the player page's marks, since the live page, from the value it shows: `AttrChangeShown`);
+  the only files written are NFHub's own .nfa files in the career folder.
+  - **Why a new file and not .nfs format 2:** `History.Fmt` is also career.bin's format (ReadCareer / CareerBytes):
+    bumping it makes every career.bin unreadable, MatchCareer opens new folders and the CA history is cut off. A spare
+    .nfs flag bit is no good either: this build's and older builds' Decode reject unknown bits and rename the file
+    `.bad`. So the .nfs stays format 1 byte for byte (the harness compares it with the encoder from before, 180k /
+    105k / 60k players, raw and GZip) and an older NFHub after a rollback keeps its whole CA history: its `*.nfs`
+    glob and MonthName regex never see an .nfa.
+  - **The file** `<yyyy>-<MM>_<fp8>.nfa` in the same `c_<8 hex>` folder: the .nfs header byte for byte but magic
+    'NFHA' and u16 `AttrFmt` 1 at 4 (its own constant, never Fmt); body kind 0 raw / 1 GZip Fastest. Body: the fmt-1
+    body of its own players (uids LEB128 deltas, CA, PA planes, birth year / day planes, flags), then 54 planes of RAW
+    1-100 bytes, attribute-major in `MemReader.AttrOrder` order (8 + 54 = 62 bytes a player after the uids). The same
+    'END1' trailer and FNV-1a over the whole uncompressed body; atomic tmp + move. Raw, not 1-20: about 26-30% more
+    on a file that exists once per save, but it stays right if `Display()` ever changes. Decode checks a 62 × n tail,
+    an inflate cap of n × 67 + 64 and every attribute 1-100; damaged → `.bad`; another AttrFmt or body kind → another
+    NFHub version's (skipped, kept). No names: ids, CA, PA, birth dates, flags and attributes only.
+  - **Baseline:** its own, picked like the CA one (`Candidates`: ≥ 7 in-game days before the list, the same window
+    rules, `HubChangeMonths`) from the .nfa files only, with the same line check (CheckTips + CheckBody) and the same
+    per-player rule as Deltas (uid once, same birth date, same newgen flag). Only the chosen file is inflated. Its date
+    is `HistInfo.AttrBaseDate`, which can differ from the CA BaseDate (a save whose .nfs readings started before its
+    first .nfa, as with the development builds before attribute readings), so every caption names its own date.
+  - **Index thread** (`BeforePublish` = the old body as `BeforePublishCa`, then `Attributes` for CA states Changes or
+    NoEarlier with an exact date; own try/catch): `AttrDeltas` fills one shared player-major `byte[] HistInfo.AttrThen`
+    (rows × 54) and `AttrRowUid`; after a generation check every `PlayerInfo.AttrRow` / `AttrUp` / `AttrDown` is set
+    at once. Any failure: every row back to -1, `AttrState` Failed, CA untouched. The UI only does O(1) lookups:
+    `History.AttrThen(p, k)` / `AttrChange(p, k)` (Display(now) − Display(then), so the mark always agrees with the
+    number beside it; with the stale-page guard `ReferenceEquals(MemReader.ByIndex(p.Index), p)`), `HistInfo.AttrThenRaw`.
+    `AttrUp` / `AttrDown` count all 54 (goalkeeping and hidden ones too), not the page's counts.
+  - **Write rule** (`AttrWriteRule`, the .nfs gates: an exact date, a full read, ≥ 100 newgens, the tripwire passed,
+    the 90% rule against .nfs and .nfa readings ≤ 45 days old, HubHistory on): window 0 writes only when the save line
+    has no proven .nfa dated up to D - so normally ONE per save line, written at the first list read after the update
+    (save load, Read again or a new month) even when the .nfs isn't ("same date already kept"). Window W > 0: also one
+    per month; a later same-month reading replaces an earlier one whose body proved the line, never the line's first.
+    Written in AfterPublish after the .nfs (`WriteCa`, then `WriteAttr`, each with its own try/catch;
+    `_attrWritesOff` only stops the .nfa). Review fix (14 Dec): the line's first .nfa up to D (`w.AttrFirstFile`) is
+    found before the partial / 90% gates; before, a partial or under-90% read set `HistInfo.AttrFirst` to null and the
+    page said "No attribute reading of this save yet" although one was kept.
+  - **Retention** (`AttrRetention`, after an .nfa write): kept are every .nfa dated after D (another branch), the
+    folder's first month, this line's first one, the baseline in use and with W > 0 the newest W + 2 months up to D.
+    Of the rest only files whose body proved THIS line are deleted (at W = 0 the other .nfa files up to D are other
+    save lines' baselines). The 36-month CA rule globs only `*.nfs` and never removes an .nfa. RemoveCareer,
+    NewestWrite (so CapCareers), SweepTmp and Quarantine know the .nfa name. After switching `HubChangeMonths` from
+    W > 0 back to 0, the extra monthly files stay until the next .nfa write (rare at W = 0).
+  - **HistInfo:** `AttrState` (Changes, NoEarlier, Failed, or the CA part's Off / NoFolder / NoDate / FewNewgens /
+    Misread / SaveChanged), `AttrWhy`, `AttrBaseDate`, `AttrOnlySince`, `AttrFirst`, `AttrSaved` / `AttrSaveWhy`, the
+    counts (AttrInBoth, AttrChanged, AttrNotInBase, AttrDobMismatch, AttrGone), `HasAttrChanges`. AttrFirst, AttrWhy
+    and AttrSaved change after publish (WriteAttr): the UI reads them on every paint. When this list's own reading is
+    to be the first, AttrFirst is its date before the write and taken back if the write doesn't happen. So on a save
+    with only fmt-1 readings, the first read with this build already says "Attribute changes show from <D + 7>
+    (first attribute reading <D>) - press Read again or open NFHub then."; "No attribute reading of this save yet:
+    NFHub keeps one from the next list read; …" shows only while no .nfa of the line is kept and this list's own isn't
+    written either: a partial or under-90% read, another save loaded meanwhile, too few players with attributes, or a
+    failed write. (Without an exact date the attribute part doesn't run: AttrState is NoDate with the CA part's note.)
+    `HistInfo.Serial` (a number per HistInfo) is what the UI's statics keep (review fix: statics that held a HistInfo
+    kept an old list's 6-10 MB of AttrThen alive for the session).
+  - **The page** (HubRisers.cs "the player page: attribute changes", HubDetail.cs): the heading row is "ATTRIBUTES"
+    (fixed text, FontStrong), the "Changes" chip, the dim "no marks" words, then the mode words (`_dAttrMode`: "(now
+    → at PA)" / "(now, change since 14 Jan 2027)" / hidden past growing age and while Changes shows no marks).
+    Everything that changes with the mode comes after the chip, so the chip never moves when it is clicked (14 Dec in
+    game: the heading lost "(now → at PA)" before the chip, the chip jumped 45 px left and a 2nd click missed). The
+    chip is built once (`Btn` + `PaintChip`: Th.Chip in Skin, the gold box in Classic), "Changes since
+    Jan 2027" (the attribute baseline's month) or "Changes"; dimmed (opacity 0.45) when this page can show no marks
+    (no baseline, the player has no then-row, or the page is from an older list), still clickable. The choice is a
+    static (`_attrChg`): it stays through the page arrows, Back and tabs; it isn't reset by another save. The CA change
+    label ("-12 since Jul 2026") sits in a see-through Button (`HeadTile`'s 5-argument form); its click only turns
+    Changes on. While on: a 30 px slot after each value with "+2" / "-1" (ASCII, 12 px bold; nothing for 0) in Th.Hex
+    colours (+1 #A8DE6E, +2 and up #4CD68A, -1 #F0A04B, -2 and down #E06C5A); the PA arrows are hidden (same slot);
+    the hidden line gets " (+1)", the feet "L 12 (+1) · R 17"; the mode words "(now, change since 14 Jan 2027)"; the note "n up, m down, k the same since <date> (NFHub's own readings). The mark after a value is its
+    change on FM's 1-20 scale." (+ "Click Changes again for the arrows to PA." under 28). The counts cover only what
+    the page shows: the player's columns (a keeper's own), the 5 hidden attributes and both feet, each once. A row is
+    150 + 26 + 6 + 30 = 212 px of the column's fixed 250, so the columns and ROLES keep their widths.
+  - **No marks:** a few dim words beside the chip ("not yet - see the note below", "none for this player…", "not in
+    the list read again") and the full reason in the note (`AttrNoMarks`; History's NoEarlier sentence as it is, every
+    other reason as "Attribute changes: <why>." - a review fix: "NFHub can't write its history folder" ran into the
+    next sentence). Review fix (14 Dec): with Changes OFF too, a dimmed chip gets its words and the note's last line
+    says why (the user's "chip dimmed + note saying when changes will show"; it used to say nothing until a click).
+  - **Repaint:** `AttrChangesTick` (from DetailTick) compares `AttrSigNow` - HistInfo.Serial, AttrState, AttrFirst
+    ticks, AttrSaved, whether the page is from the current list, on / off, the player - and draws the page again when
+    it changes (the note moves from "show from …" to marks after a later read; a Read again with the page open hid
+    marks and the CA label: "open the player again from the list" - since the live page, `SwapStalePage` moves the
+    page to his new entry and they come back; for a player not found at his place (index and unique id) in the new
+    list, the chip says "not in the list read again" and the note "Attribute changes: he wasn't found in the player
+    list read since this page was opened."). The signature is saved first in RenderDetailBody, so an error can't
+    redraw every frame; CloseDetail clears it.
+  - **Sizes and times** (.nfa; harness on .NET 10, GZip Fastest): 105,327 players 5,260 KB (51 B a player), encode
+    46 ms, decode 23 ms, list read to publish with the baseline 78 ms, AttrThen 5.4 MB kept; 180,033 players 9,288 KB,
+    93 / 46 / 152 ms, 9.3 MB. .NET 10 compresses worse than FM's runtime (the .nfs: 4.8 B a player there, 3.9 B in
+    game), and node's zlib level 1 (which matches FM's within 0.05%) gives about 3.9 MB / 7.0 MB, about 0.6 MB for a
+    16k-player database. One file per save line at W = 0; worst case 20 careers × 7 MB. At W = 3 (first + 5 months)
+    about 23 / 42 MB per career (105k / 180k). The first in-game "history: wrote … .nfa - …" line will confirm.
+  - **capa.log** (dates and counts only): "history: N attribute readings in c_…: u usable, a dated after this list, o
+    another save line, r too recent (under 7 days)", "history: attribute baseline 2027-07-11 (since first seen) -
+    60,100 players, 3,128 with a change; … not in it, … gone since, … date-of-birth mismatches; 40 ms" / "no attribute
+    reading of this save line at least 7 days older than this list - no attribute changes yet", "history: wrote
+    c_…/2027-07_….nfa - 60,100 players, 3,128 KB, 51 ms[; n players without attributes left out]" / "attribute reading
+    not written - <why>", "removed n old attribute readings (kept: the first, …)", "attribute writes off for this
+    launch - …", "attribute changes failed for this list - …"; UI: "NFHub attribute changes: on (Changes chip | CA
+    change label[, was already]) - since … / no attribute baseline (NoEarlier)", "NFHub attribute changes: marks shown,
+    since … - this page n up, m down, k the same" (at most 30 lines a session).
+  - **Tests:** histtest sections 16-23 (the .nfs bytes as before, .nfa round trip and damage, one per save line even
+    when the .nfs isn't written - the user's case: a fmt-1-only career gets one .nfa at the next read -, exact
+    then-values for 161,967 matched players of 180k, another career's or line's .nfa never used or touched, retention
+    at W 0 / 1 / 3, failures and the CA part's states, a rollback to the build before), plus the 14 Dec review checks:
+    a partial and an under-90% read 3 days after the first .nfa name it in the note; an older save loaded at W 1 keeps
+    the later readings; another save's earlier .nfa doesn't cost the line its first; at W 0 an older save of the line
+    writes its own .nfa; another save loaded between the CA and the attribute part (`History.BeforeAttrForTests`, null
+    in the game) leaves no rows and writes nothing. 278 checks, all pass. Six planted bugs (the storage-1 fix undone
+    for the partial and the 90% gate, the "dated after D", "line's first" and "dated up to D" guards removed, the
+    attribute generation check removed) each make it fail.
+  - **Open in-game checks:** the first "wrote … .nfa" line (size and time on FM's runtime); the dimmed chip with its
+    words and note on the live save, then marks after a Read again 7+ in-game days later; the chip as Th.Chip / gold
+    box and its 0.45 dimming, and the mark colours (light green on light paper) in Skin dark, Skin light and Classic;
+    the heading row about 5 px taller with the chip; the CA tile's height and no hover / press paint on its
+    see-through button; Read again with a page open.
+- **Intake radar (1.0.0, `src/HubIntake.cs`, `src/History.cs`).** The 15 Dec idea "after youth intake day, the top bar
+  says '214 new youth players since 1 Mar, best PA 171: name (club)'. One click opens them as a tab, best PA first, and it
+  works for rival leagues too" - the user: "add this". Picks: "Top bar, short line (Recommended)" and "Last month's reading
+  (Recommended)".
+  - **The anchor** (`History.IntakeAnchor`, on the index thread in `BeforePublishCa`, only when `ctx.Gen == MemReader.Generation`):
+    among this save line's readings (LineOk) dated strictly before the list with `MaxNewgenUid > 0`, the newest one dated
+    before the first of the list's month - or the line's first reading (kept for its month by `WriteRule`). So a same-month
+    re-read (which replaces that month's reading) never moves it, and the date holds all month (unless an older save of
+    this career, dated after the anchor and before this month, is read meanwhile: its reading replaces the anchor or is
+    newer than it). The line's first reading is found as
+    WriteRule finds it (oldest first, body-checked). The anchor's body is loaded
+    (`LoadBody`): one whose body is damaged (renamed .bad) or another save line's is passed over for the next older one,
+    the same on every read; one that can't be read now (GZip missing, locked) counts by its header. `HistInfo.IntakeSince` /
+    `IntakeUid` (its newest newgen's unique id) / `IntakeKnown` (its own players with a higher unique id, sorted; usually
+    none); `IntakeWhy` says why there is none (`WhyIntakeNone`, or the history's own `Why`). Readings are never partial;
+    the current list can be (`Partial`).
+  - **New youth** (`Hub.IntakeKeep`): unique id above `IntakeUid`, not in `IntakeKnown`, and (newgen bit, person +0x18 &
+    0x08, or made in this FM session, 0 at uid +0x10). FM's newgen unique ids only grow along a save line. Whether FM
+    sets the newgen bit on players it makes during the session isn't proven, hence the `||`; and since a reading's
+    `MaxNewgenUid` counts bit players only, `IntakeKnown` keeps a reading taken after such an intake (same session) from
+    counting those players again later (review 15 Dec). The capa.log line "NFHub intake radar: N new youth since …: a
+    with the newgen bit, b made in this FM session (c of them with the bit); ages …" tells (numbers only). Whether
+    everything above the floor is youth (not other generated players) isn't proven either: the age bands in that line
+    tell. History's own line counts bit players of both genders; the UI's counts the shown MEN / WOMEN / ALL.
+  - **The filter:** `Filters.Intake` (players and CLUB; Requery takes `IntakeNow()`, nobody without an anchor), chip "New
+    youth since 13 Jul 2026" or "New youth (waits …)", FILTERS › BASICS switch beside Newgens only (CA CHANGE · YOUTH; its note behind "?"), preset
+    **New youth** (FILTERS only, best PA first). Saved as `intake=1` (`yes` / `true` read too; `SavedText`; RecSig and
+    FilterSig add a mark only when on, so older presets and tabs keep their signatures). No date or unique id is saved:
+    the rule is, so a saved tab follows the current anchor.
+  - **The top bar:** a Button (`Th.Link`, NoWrap, ellipsis, max 340 px) in the counts column between the status and the
+    update note. `IntakeNoteTick` (from `UpdateStatus`) counts once per list, history serial and MEN / WOMEN / ALL. Shown
+    while the count is above 0, the read is whole and, for the shown MEN / WOMEN / ALL, the anchor moved or the count
+    grew, or the best player (unique id, PA) differs, since it was last opened (`_intakeSeen`, by gender and anchor,
+    memory only; the best player catches a replayed intake with the same or a smaller count). Opened = the line clicked and its
+    list shown, or the radar's own whole list in front (PLAYERS with only New youth on; a league-, club- or CLUB-narrowed
+    New youth list doesn't count). Click: to an open radar tab of that gender (a hidden tab's gender resolved as
+    LoadTabState does), else `NewTab` with New youth, PA sort and the shown gender (tab name "New youth"); with 8 tabs it
+    says so for 6 s and the line stays (review round 2: a refused click isn't "opened"). The best player's name is shown only there, never in capa.log or on
+    disk.
+  - **Tests:** histtest section 25 (first load, same date, same month, next month, same-month replacement, the month
+    after, an older save, partial, no date, off, another save meanwhile, tripwire, too few newgens, another career,
+    players without the bit in the anchor, a damaged anchor, both also beyond the tripwire's 62 days, a sibling line's
+    reading older than the line's first, an older save of the anchor's month) - 309 all pass, and two broken copies of IntakeAnchor (no body check;
+    the first reading by header only) each fail their cases; savedtest 1347 all pass (the intake key, a
+    bad value, kept with free agents).
+- **Projected attributes in FM's own panel (1.0.0, `src/ProfileAttrs.cs`, `src/ProfileBadge.cs`,
+  `src/Projection.cs`).** The user's 14 Dec choice (option A, "12 ›17"): after a click on NFHub's PA tile on FM's
+  player profile, each row of FM's attribute panel gets a small "›17" right after FM's number: where the attribute
+  could be at PA, in the colour FM gives that number on the same panel (see "The label"). Rows that don't grow get an empty slot of the same width, so FM's
+  numbers stay in one line. FM's own number (`#badge-text`), its element, font and style are never touched.
+  - **On / off:** config `PaTileClick` (General, `Panel` | `Popup`, default Panel). Panel: the tile click (and
+    Ctrl+F6) switches the numbers; Popup: the pop-up of before. The on state stays while the user steps through
+    players with FM's prev / next; it goes off on a new save (`pd.Session` changes), an FM restart, or PaTileClick =
+    Popup. Only the profile's Overview panel (not the hover card or the Training screen).
+  - **The numbers:** `Model.Inputs(pd)` / `EnsureInputs` / `ProjectAttr(rv, g, w)` hold the pop-up's maths
+    (unchanged, default `Math.Round`), so panel and pop-up agree: FM's BestPositionShortString, else
+    NaturalPositionShortString (`GroupFor`), and FM's Age. The panel waits up to 2.5 s for FM's answer after the
+    click or a new player. NFHub's own player page uses `GroupFromRatings` and `GameDate.AgeOf`, so for a versatile
+    player its arrows can differ.
+  - **FM's rows** (UI dumps of 30 Nov and 5 Dec; checked again on FM's 9 Dec build with three 14 Dec dumps - a
+    scouted player of another club with ranges '11-17', an own goalkeeper and an own outfielder: same structure, all 47
+    row labels known to `Model.AllAttributes`, number group 28 px (45-48 px with a range or the training arrow),
+    smallest name-to-number gap 78 px on 'Rushing Out (Tendency)', so the ~35 px slot fits):
+    `#PlayerAttributesBlock` > … > [BindableSwitchElement `.attributes-row-number-key` | `-preference` | `-oop`
+    variants] > `#non-clickable-attributes_row` | `#clickable-attributes_row` `.attributes-row-number` > [VisualElement >
+    SIText `#text` 'Crossing'] + [the number group, last child, `.row-direction-normal`: SIImage (training arrow) >
+    BindingRemapper > … > SIText `#badge-text`]. The keeper panel is `#IsGoalkeeper` > `#Goalkeeper` / `#Outfielder`
+    (only the active case built). FM's 14 Dec staff panel moved to `#container` > `#attribute-name` +
+    `#adjectives-badge`, so the search is from the name up: `#text` or `#attribute-name` → the nearest ancestor (7
+    levels) named `*attributes_row` or `container`, or with an `attributes-row-number*` class, at most 48 px high; the
+    number is `#badge-text`, else `#attribute-value` (`#value-text`, FM's Goalkeeper / Outfield rating, is skipped);
+    the number group is the row's child that holds it. Scope: `#PlayerAttributesBlock` under `ProfileBadge.FindPanel`
+    only, never MainRoot. A number group laid out as a column: nothing painted, logged.
+  - **The label** `capa-atpa`: the last child of FM's number group, in its flow; width round(2.1 × size + 4), 4 px
+    left margin, size 0.75 × FM's `#badge-text` size (13 px if unknown, never under 10; the skin's 17 → 13), bold,
+    NoWrap, ignores the mouse. Colour (`ColourOf`): FM's own colour for that number, read from FM's `#badge-text`
+    of this pass's rows (exact numbers only) - the same value if FM shows it, else the colour of FM's nearest numbers
+    below and above if they have one (FM's colours go in steps, each colour one unbroken run of values - true for the Jonukas profiles and the built-in one - so this holds wherever FM's steps are), else a number
+    of the same band of the skin's colour profile (`Th.FmAttrBand`), else the profile's colour as written (`Th.FmOwnAttr`, `BandText`: not
+    lifted; the profile is read once in Classic too - HubLook changes only NFHub's look, the skin colours FM's
+    numbers either way). So "›12" matches FM's "12" on any paper and in Classic, the key / preferable marker strokes
+    included. Not `Th.FmStaffAttr`: that is NFHub's own pages' colour (the profile's 15 #920000 is lifted to #BC625D
+    on dark paper; NFHub's 4 steps in Classic). The first development build used it, and on the marker strokes swapped to
+    FM's white ink below 2:1 against guessed light tints (#E8C531 / #6E9FD3); the real strokes are dark and
+    see-through, so "›12" came out white beside FM's yellow "10" (14 Dec in game) - both removed. Logged once per
+    person (6 at most): "label colours from FM's own numbers - e values exact, w between two of one colour, b by band, p from the skin profile; FM
+    shows 15=#920000 12=#FCD110 …".
+  - **Guards, every 0.25 s pass** (ProfileBadge.Step, main thread, never in FM's callbacks, own try/catch with
+    `Log.ErrOnce`): identity - FM's numbers against the memory values, ≥ 6 rows compared and 3 of 4 agree within 1 (a
+    scouting range a-b agrees in [a - 1, b + 1]); with 6+ masked rows the few exact ones must fit and the rows must be
+    shown 1 s and unchanged 0.5 s; a disagreement must last 3 passes. A new player: everything blanked in that pass,
+    painted from the next. Room - the smallest gap between a name's natural width (`MeasureTextSize`) and FM's number
+    group must keep 4 px with the slot in (the slot counted only while the label isn't laid out, so it doesn't
+    flicker). NFHub open: nothing done (a player first seen then counts as new once NFHub closes - review fix). A
+    profile whose person is unknown: all labels hidden. FM's rows there but none laid out for 2 s (a collapsed block,
+    another tab over it): "Attributes not shown" (review fix: "…" for ever).
+  - **No elements kept:** labels are found by name in FM's rows each pass; only the `IntPtr`s of painted panels
+    (`_dirty`) are kept, so a second `#PlayerReport` is swept too and "off" costs nothing. Review fixes: the set is
+    cleared only at 1,024 (it was 16, which could forget a live panel with numbers on it); `ProfileBadge.QuickLook`
+    checks the profile's person every 0.05 s while numbers are painted and hides them at once on another person (FM's
+    prev / next rebinds the rows in place; before, the old numbers sat on the new player's rows for up to 0.25 s).
+  - **The tile:** while on, the PA tile's frame turns gold and its caption says the state: gold "ATTRIBUTES AT PA:
+    ON", grey "ATTRIBUTES AT PA: …", amber "No growth (age 31)", "PA not above CA", "Too little growth", "Unknown to
+    NFHub", "FM's numbers differ", "Window too narrow", "Attributes not shown", "Panel not readable". Review fix: the
+    badge is anchored on the right with an auto width, so each caption's own width moved the NFHUB button and the CA
+    tile sideways on every step; now the captions are short and the tile keeps the width it had when switched on
+    (at least 138 px, `LockPaWidth`), with "…" past it.
+  - **capa.log** (person ids and counts, no names; capped): "projection in profile: on / off (PA tile | PaTileClick =
+    Popup | another save loaded)", one line per person and state ("projection in profile: <id> Shown: found n rows
+    (names …), number groups m, badge font 17px -> label 13px, slot 31px; row #…, number #badge-text, group Row,
+    marked rows k (…); FM/memory agree x/y, hidden by FM h, unknown u; age a, 'ST' = striker, g of n rows grow,
+    smallest gap px"), no room, unknown row labels, no `#PlayerAttributesBlock`, rows not laid out, no rows found (a
+    few of FM's numbers and known attribute names with their parents), where the label colours came from.
+  - **Open in-game checks:** the first "projection in profile: <id> …" line decides the selectors (Unreadable, "no
+    #PlayerAttributesBlock" or "number group is a column" → a Ctrl+F8 dump of a player's Overview, only with the
+    user's OK and never while an anti-cheat game runs); a young outfield player with PA well above CA on dark and light paper;
+    one of the user's own players (training arrow in the number group); a keeper (tightest rows, "Rushing Out
+    (Tendency)"); a poorly scouted player (ranges / masks); a 28+ player and one with PA not above CA; stepping with
+    FM's prev / next (no old numbers on the new player); a narrow window and back; NFHub opened and closed over the
+    profile; click again hides every label; PaTileClick = Popup; another save; panel = pop-up numbers for 3 players;
+    key (yellow) and preferable (blue) rows on dark and light paper; HubLook = Classic; the labels stay put for 30 s
+    (FM doesn't rebuild its group); the 0.75 × font size; the tile's captions fit (no "…") and the NFHUB button stays
+    put in a narrow window.
+- **Saved files: own presets and tabs (1.0.0, `src/SavedText.cs`, `src/SavedStore.cs`, `src/HubSaved.cs`,
+  `src/HubMyPresets.cs`, `src/HubTabsSaved.cs`).** The user's 15 Dec picks: their own presets (save, apply, rename,
+  delete; one list for all saves) and tabs that come back after an FM restart, one set per save. Game memory is only
+  read; the only files written are NFHub's own two.
+  - **Files and folder:** `presets.txt` (the user's work, written only on save, replace, rename and delete) and
+    `tabs.txt` (written often), so a damaged tab file can never cost presets. Folder by History's probe-write rule:
+    `<plugin>\nfhub` (beside `history`, never inside a `c_*` folder: RemoveCareer / CapCareers would trip over it), else
+    `%LOCALAPPDATA%\FM27CAPA\nfhub`, else off for the launch. Reads look in both and take the newer copy (a launch that
+    could only write the other folder must not lose to an older copy); writes go to the chosen folder. install.ps1 and
+    the updater only replace the DLL, so the folder survives updates.
+  - **Format** (`SavedText`: no Unity, FM or BepInEx code, so the offline harness compiles the very file): UTF-8 without
+    BOM, `\n` (`\r\n` read too). A header line `NFHUB PRESETS 1` / `NFHUB TABS 1`, `written-by=1.0.0`, then
+    `key=value` lines and blocks `[preset]`, `[tabset]` > `[tab]`, `[filters players|staff|club]`, each closed by its
+    own `[end]`. Repeated keys carry lists. Free text goes through `SavedText.Esc` (`% | , =`, control characters,
+    U+2028/2029 and white space at the ends as %XX; `Unesc` also reads the `Uri.EscapeDataString` form). Numbers in the
+    invariant culture, bools 1 / 0, enums, positions, attributes, jobs and roles by name (all-digit text refused), so a
+    reorder of NFHub's enums can't change what a file means. Only values that differ from the kind's defaults are
+    written. A key or block this NFHub doesn't know is kept and written back byte for byte (an older NFHub after a
+    rollback doesn't erase a newer one's fields). The header number goes up only when an existing key changes meaning; a
+    file with a higher number is read but not written that launch.
+  - **Value checks on read** (`ReadFilters`): ranges clamped; contract months, the position rating, the role minimum
+    and the training halves snapped to the values the UI offers; foot 0-3; an unknown staff attribute, personality
+    label, position, job or training dropped and counted (each was a crash trap in a query or a chip: `Staff.ByKey`,
+    `FootNames[f.Foot]`); then normalised as the UI does (Free agents clears clubs, leagues and listings, no role = no
+    role minimum...). Missing keys are the kind's defaults (staff AgeMax 90, JobMatch on). Caps: presets 256 KB, tabs
+    1 MB (40 sets of 8 tabs), 8,192 characters a line, 256 keys a block, 4 levels. A file over its cap counts as locked:
+    kept as it is, not read, not written. `WriteFilters` never writes a block over 256 lines (Parse would drop the whole
+    `[preset]` / `[tabset]`): the picks written last go first (clubs, then leagues, nations, personality labels), it
+    returns how many, and MySave / TabToBlock log it ("N picks not saved - over the 256-line limit").
+  - **Writes** (`SavedStore`, main thread only): a click or a tab event calls `MarkDirty(file, producer, delay, now,
+    tag)`, and `SavedStore.Tick` in `Runner.Update` (after `Hub.Tick`, in its own try) writes when due: presets on the
+    next frame, tabs 2 s after the last change (30 s at most while changes keep coming) and at once when NFHub closes.
+    The producer runs once, on the main thread; a failed write keeps its text for the retry. Atomic: `.tmp`,
+    `Flush(true)`, `File.Move(tmp, file, true)`, as History; `.tmp` files older than 10 minutes are swept. A sharing
+    violation is tried again; 3 failures in a row turn that file's writes off for the launch (one capa.log line, an
+    amber note in FILTERS). Never on a worker thread (an exception there ends FM), never inside an FM binding callback.
+    There is no quit hook, so while NFHub is open a 60 s check (the 0.3 s watch block) writes the shown tabs, from a
+    side-effect-free capture, when they changed: FM closed with NFHub open loses at most a minute.
+  - **Safety:** nothing is written for a file before its first read this launch, or after a read that found it locked,
+    too big or a newer NFHub's. Damaged (a bad header, or no block readable): renamed `.bad`, the `.bak` loaded, else
+    an empty start. Some blocks bad: the good ones are kept and the original is copied to `.bad` once before the first
+    rewrite; if that copy fails and the file read is the one being rewritten, the write fails too (tried again, off
+    after 3), so it is never written over without the copy. A `[tabset]` that can't be read as a set (no readable
+    career, no `[tab]`) is kept as it is and written back. `.bak` is the copy a clean launch read, made at that launch's
+    first write (not the previous write, which would be replaced within seconds).
+  - **Own presets** (`HubMyPresets.cs`; D3-D8):
+    - **Save as preset** before Reset all in the FILTERS head (both looks) - the only way in: the main screen's chips
+      row has no link (D3: main screen unchanged; review R2-5), only the D11 / T12 notes. It opens a strip between the
+      head and the columns: a name box (24 characters; always filled with a name made from the chips, "Age up to 21, PA
+      160+", without Name and Like, following filter changes until the user types; never the lit preset's name (review
+      R2-4: that made Save / Enter a one-key Replace); a built-in name gets " (mine)", a taken one " 2", so it never opens
+      on Replace), **Save** (**Replace** when the typed name is one of the user's presets of that kind, case ignored: the
+      same block, place and id, unknown lines kept), **Rename** (only while one of the user's presets is lit and the
+      typed name is new; it changes the `name=` line only), **Cancel**, and a Dim line of what is saved and what isn't.
+    - **Replace** never writes a reduced preset (T10, review R2-3): with the list read, the old preset's club / league /
+      nation picks that aren't in this save (tested as QuietFilters does, not resolved) are added to the new record;
+      values this FM couldn't read go with the old filters block, and the log names them.
+    - Enter in the box saves 2 frames later (the runner sees the key a frame before UI Toolkit's dispatch). Esc while
+      the strip is open closes the strip only, decided by "strip open", not by focus (Unity's TextField can take Esc
+      first: the 0.10.21 trap); a second Esc closes FILTERS. Never a save on an edit end or on leaving the box. The box
+      is in `UpdateTyping`, so FM's shortcuts pause while a name is typed.
+    - **MY PRESETS** under PRESETS in BASICS (both looks): a fixed pool of 20 cells (name + ×) built once, repainted for
+      the shown kind. × turns into amber "Delete?" for 4 s (armed by the preset's id); a second click deletes. 20 player
+      + 20 staff presets. Names: trimmed, 1-24 characters, unique per kind (case ignored), never a built-in label of that
+      kind or "Reset". Each has a stable `id=` (`next=` in the header), so a rename keeps its light and the tab names.
+      FIND matches "preset my own <name>". A block NFHub can't show (an unknown kind, no name, a name used twice, past
+      20 of a kind) stays in the file untouched.
+    - **What one keeps** (D8): its kind (`players` = PLAYERS and CLUB / NATION, or `staff`), the filters and the shown
+      sort (a Similar sort becomes the mode's default). Not the name box, MEN / WOMEN / ALL or a Like target. Saved in
+      one-club CLUB: only what the chips show (no clubs, leagues, Free agents or Too good); there, presets that use Free
+      agents or Too good are hidden.
+    - **Apply** (in try/catch): `FromRec` with the kind's defaults, `RefreshListedIfOlderThan(15)` for Transfer / Loan
+      listed, the saved sort through LoadTab's guards and `SortableNow`, then `FiltersChanged("my preset")`. Mode, MEN /
+      WOMEN / ALL, ROWS and the tab stay.
+    - **Lit** like a built-in, but from its own dictionary keyed `my:p:<id>` / `my:s:<id>` (never the bare label): each
+      is `FilterSig` of the preset's own Filters with its places found quietly in the list read now, worked out again
+      when `IndexVersion`, the presets or "list read" change, and after a save switch. A preset with places has no
+      signature (never lit) until the list is read, and none lights while the shown filters hold picks that wait for it
+      (`F.Pending`, not in FilterSig; review R2-2). Two presets can differ only by sort and light together; the one named
+      in the title and Rename's target is the one applied, saved or renamed last (`_myAppliedId` + its Filters object,
+      while it still matches; a tab or mode switch, Clear all, a built-in or deleting it forget it), else the one whose
+      sort is shown, else the first (review R2-1). `ListTitle` names a tab after an own preset first.
+    - **Hooks:** HubSaved.cs declares four `static partial void` hooks that HubMyPresets.cs implements and the Hub calls
+      (an unimplemented partial call compiles to nothing): `MyPresetBoxFocused` (UpdateTyping), `MyPresetKeys`
+      (Hub.Tick after NumBoxTick, `else if (taken) { }` in the Esc ladder before FILTERS), `MyPresetTitle` (ListTitle,
+      first), `MyPresetsSessionReset` (ResetSession).
+  - **Tabs, one set per save** (`HubTabsSaved.cs`; D1, D2, D9 and the review's addendum):
+    - **Which save:** History's career id (`MemReader.Hist?.CareerId`), cached as `_tabCareer` whenever a list is
+      published. It can't be read in `ResetSession`: the snapshot that holds it is dropped before (`Invalidate` ->
+      `DropIndex`). It is 0 with the history off, no folder, fewer than 100 newgens or no exact date; those saves share
+      one set (`career=0`).
+    - **tabs.txt:** one `[tabset]` per career (`career=<8 hex>`, `last=` the UTC date it was last used, `shown=` 1-based,
+      `used=` the last-left order JumpTab picks by), each with up to 8 `[tab]` blocks. At most 40 career sets: the
+      oldest by `last=` goes (logged), never the shared set or the one being written.
+    - **A tab:** mode, the three sorts, MEN / WOMEN / ALL, the FIND text, its place (`mode|page|rows per page|scroll in
+      rows|follows the mark`: rows, not pixels, because RowH is 28 in Skin and 34 in Classic), the marked row and the
+      page as person references (with the page's pitch position), `list-title` (`ViewTab.SaveTitle`: the list title
+      without the name box's quoted text, review R5-3; the filters' `name=` keeps it), `preset=` (a built-in label: on
+      restore `_presetSig[label]` is seeded again, never for "Reset"), and the three modes' filters. Never a page title,
+      DetailName or SimName; the list title may name a Similar target ("Like Haaland") as its chip does. DetailK and
+      Compare's picks are not kept.
+    - **The plan** (`SavedText.PlanTabs`, pure, so the harness tests it), on each save's first list (`TabsSavedTick`:
+      every frame before Hub.Tick's "not open" return, and in Open before the first build): **Replace** (the tabs are
+      untouched since FM start, or carried from the save before and none of them touched: the saved set takes their
+      place), **Merge** (the user changed them while the list was read: theirs stay first, the saved tabs used most
+      recently fill up to 8, the rest counted and logged), **Adopt** (no saved set: the user's tabs become this career's
+      set), **Plain** (no saved set and the tabs were carried, none touched: one plain tab; the old save's tabs never
+      become the new save's set), **Flip** (0 -> X: a brand-new career gets its id at its first history write; its tabs
+      become X's set and the shared set isn't touched again), **Stay**, **Wait** (no list yet: changes stay in memory).
+      "Untouched" = `TabsSig()` as at FM start: the tab count and each tab's `TabSig` (mode, MEN / WOMEN / ALL, page /
+      mark open, the three FilterSigs). The shown tab's index is not in it (review R1-1: a tab click is no change), and
+      sorts are left out on purpose (a Similar sort falls back by itself after a switch).
+    - **Carried tabs** (ADDENDUM A, review R1-1: `TabStart.CarriedEdited`): at a save switch every tab is marked
+      `Carried` with its `CarriedSig` (its TabSig then). On the new save's first list `TabStartNow` lists "yours": the
+      tabs made after the switch (FM's NFHUB button included) and the carried ones whose TabSig moved (the shown one from
+      a fresh capture, never its snapshot). None: Carried (Replace or Plain). Some: only those stay (`TabPlan.KeepTabs`,
+      in tab order, 8 at most): Merge with the saved set's most recently used tabs after them, or Adopt of just those;
+      every other carried tab closes (`KeepOnly`: the shown tab stays when it is kept, else the first kept one is
+      loaded). Clicking between carried tabs or closing them is no change. The marks are cleared after every plan. A
+      list published mid-frame (index thread) can't make carried tabs look changed: MyResolveWaiting and the NewTabWaits
+      gender line wait until TabsSavedTick has planned that list (`IndexVersion == _tabListVer`; review R3-1 / R4-1 /
+      R2-6), and the picks are then found by ResolveAllPending (`_autoDirty`, the waiting place kept).
+    - Closed, a plan is applied data-only (`LoadTabState`: statics and `_tabs`, no UI) and Open paints it; open, it is a
+      tab switch (LoadTab) in the same frame.
+    - **Write guard** (`SavedText.CanWrite`): no write while the career is unknown, nor before the plan ran for that
+      career in this save (`_restoreCheckedFor`), so a plain tab never overwrites a saved set. Every write serialises
+      the whole `TabSetFile` kept in memory; the producer holds the career it was made for, and a pending write of
+      another career is flushed first, never written as the new one's.
+    - **Saved:** on a tab click, close or new tab, both JumpTab paths and Close other tabs (2 s later), on NFHub's Close
+      (at once), by the 60 s check, and at a save switch (below).
+    - **Pages and places wait for the list:** `ShowTabPage` holds a tab's page while its mode's list is null (before, it
+      cleared `DetailIdx` and the page was lost), `PlaceOnOpen` keeps the place, and DetailTick / StaffDetailTick move
+      an open page into the shown tab (held) when the list goes; `TabPageWaitTick` opens it again when the list is back.
+      A user change of the filters, sort or MEN / WOMEN / ALL drops a waiting place, not a page.
+    - **Close other tabs** (D9): a pooled Btn at the end of the tab row (Th.Link in Skin, Btn's own box in Classic),
+      shown with 2+ tabs; only the shown tab stays, as it is.
+    - `HubKeepTabs=false`: tabs.txt is never read, so SavedStore never writes it; the waits and the save-switch fix
+      still run.
+  - **Another save in the same FM run (D10).** `MemReader.NewSession` has already dropped the old list when
+    `ResetSession` runs, so no name can be looked up then. First `TabsBeforeSwitch` writes the old save's set now
+    (`FlushNow`, not a later producer) under its cached career, from the snapshots, the captured people and the
+    PlaceBook. Last `TabsAfterSwitch` turns every club / league / nation id of the live Filters and every tab's into a
+    Pending reference from the PlaceBook (`PlacesToPending`), clears the book, marks every tab carried (with its TabSig:
+    "Carried tabs" above) and drops the own presets' signatures. The bug it fixes: tabs kept the raw ids, and ids are
+    per save (Leeds United is club 394 in c_1a2b3c4d and 426 in c_5e6f7a8b in the logs), so a Leeds pick filtered on
+    another club or showed "club #394". The PlaceBook (`(kind, id) -> reference`) is filled on every Requery /
+    RequeryStaff with a list, over every Filters (`NoteAllPlaces`), when a reference is found, and when a preset is
+    saved.
+  - **Clubs, leagues, nations** (`PlaceRef`): `nation=id|code|name`, `club=id|country code|short|name`,
+    `league=id|nation code|short|name`. `SavedText.ResolvePlace` against the list read now: the id when its folded name
+    or short name matches and the codes agree (review R1-4, this step only: when both are known; presets, the shared
+    set and carried tabs come from another save, where the id can belong to another item), else the one item with that
+    folded name (narrowed by the country code; leagues by short name and code), else left out. Waiting references
+    (`Filters.Pending`, not in FilterSig) filter nothing until found (no "club #394" chip; a Dim "N picks wait for the
+    player list"). Each match by name and each drop is logged. A preset is never written back reduced. All of a kind
+    left out: that filter isn't applied (the list widens) and the amber D11 note says so ("Leeds United isn't in this
+    save - shown without its club filter", `Filters.PlaceNote`), on the chips row and under the FILTERS head, until the
+    filters change. A name that matches more than one item is dropped too, with its own words (review R5-2: "X matches
+    2 clubs in this save - shown without its club filter; pick it again"; two or more: "... each match more than one
+    club ..."), and the apply log counts it as "left out (the name matches more than one)", not "not in this save".
+  - **People** (`PersonRef`, tabs only): `uid|fingerprint (8 hex, or -)|birth year|birth day|newgen|staff|index hint`.
+    The fingerprint is History's `PersonHash` (FNV-1a over "First|Last|Y|D"). Found through the new `MemReader.ByUid`
+    / `StaffByUid`, which refuse uid ≤ 0 and a uid that appears twice (newgen uids repeat across careers), and taken
+    only with the same fingerprint (none: the same birth date and newgen flag). Captured when a page opens, a row is
+    marked or a Similar target is set (ADDENDUM B), never at write time. Index is a hint only (it is per save). Not
+    found: left out and logged; the tab shows its list.
+  - **capa.log** (capped, never a path or the Windows user name: `SavedStore.Scrub`, IO errors as type + HRESULT):
+    "NFHub saved files: using the mod folder", "presets.txt - 3 player / 1 staff presets read (written by 1.0.0)",
+    "wrote tabs.txt (1,234 bytes, 2 ms)" (the first 20, then every 50th), damaged / locked / newer lines; "NFHub saved:
+    club 'Leeds United' (id 394 in the file) is id 426 in this save - found by name" (100); "NFHub my preset: saved /
+    replaced / renamed / deleted / applied / refused ..." (200); "NFHub view tab: this save's tabs (career c_1a2b3c4d):
+    4 tabs brought back, tab 2 shown", "no saved tabs for this save (...) - it starts with one plain tab", "you changed
+    the tabs while the list was read: kept yours, added 3 tabs saved (1 left out: 8 tabs max)", "saved the tabs of
+    career c_... before the save switch (5 tabs)", "save switch: N club / league / nation picks wait for the new save's
+    list", "restored people: ...", "tab sets: 41 saves, the oldest (last used ...) dropped", "tabs saved (why), N tabs
+    of career c_..." (60); "mem: N unique ids appear twice - left out of the uid lookup". After the review: "you changed
+    1 tab after the save switch: kept yours, added 3 saved tabs; 7 carried tabs closed", "no saved tabs for this save
+    (career c_...) - kept 1 tab you made or changed after the save switch as this save's tabs; 7 carried tabs closed",
+    "tabs merged: list '...'" / "kept for this save: list '...'" (the kept tab loaded), "N picks of a tab not saved -
+    over the 256-line limit of a filter (said once)"; "NFHub my preset: '...': N picks not saved - over the 256-line
+    limit of a preset", "'...' replaced - N club / league / nation picks not in this save kept in it (...)", "'...'
+    replaced - what this FM couldn't use in it goes from the file: ..."; "NFHub saved files: presets.txt: the .bad copy
+    couldn't be made (IOException 0x...) - not written over without it".
+  - **Privacy:** no person names on disk: people are uid + fingerprint. What is kept as typed: a preset's name, the
+    name box and FIND text of a tab (the name box in the filters' `name=` only), and its list title (which can say
+    "Like Haaland"; since the review it leaves out the name box's quoted text: `ViewTab.SaveTitle`).
+  - **Tests** (offline, outside the repo and the game): `savedtest`, a .NET 10 console app like histtest. It compiles the
+    shipped SavedText.cs, SavedStore.cs and History.cs with small stubs and reads the rest of `src` as text. Under
+    en-US, de-DE and tr-TR: 5,000 random records per kind round trip (a file NFHub wrote is written again byte for
+    byte), defaults, about 70 bad values, 10 MB lines, 20,000 fuzzed files, escaping, versions and unknown keys, the
+    store (folder fallback, no write before the read, debounce, `.bak` / `.bad`, a locked file, too big, newer, a crash
+    between `.tmp` and the move, the tmp sweep), the resolver (Leeds 394 -> 426), people (10,000 names hashed as
+    History.PersonHash does), the tab plan (FM start, X -> Y with and without a set, the shared set, 0 -> X, 41 sets, a
+    plain tab never overwriting a set, the merge) and capa.log privacy. Source checks: every `Filters` field mapped in
+    ToRec / FromRec / CopyFilters, Pending and PlaceNote not in FilterSig, the hooks, the Plugin wiring, ByUid's
+    duplicate rule, line endings. 1,326 checks pass on the merged tree after the review fixes (the 256-line cap, carried
+    tabs the user edited, a kept rejected `[tabset]`, the `.bad` copy rule, codes in the resolver's first step);
+    `mutate.js` plants 39 deliberate bugs and each makes it fail. The own presets' text side (`MyPresetsText`) has 36
+    more checks (x 3 cultures) in a separate copy.
+  - **Known issues (review, not fixed):**
+    - R1-6: a crafted tabs.txt of many thousand tiny `[tabset]` blocks (under the 1 MB cap) makes the twin check and
+      the 40-set cap quadratic: a long freeze at the first tab write. NFHub itself never writes more than 41 sets.
+    - R1-7: when the newer of the two folders' copies is damaged and no `.bak` parses, the other folder's main file
+      isn't tried; the first write can then replace that good copy without a `.bak` (rare: needs both `.bak` missing).
+    - R5-1: presets past 20 of a kind (hand-edited or shared file) stay hidden; after a delete, a new preset lands after
+      the hidden one in the file and is the one hidden at the next launch (nothing is lost on disk).
+    - R1-4 (the rest): a single by-name match (a club's full name, a league's short name) isn't checked against the
+      code, so a pick whose own item is missing can land on another country's same-named one, logged "found by name".
+  - **Unsure until the first in-game runs:** everything on the game side has only been compiled and checked as text
+    (HubSaved.cs, HubMyPresets.cs, HubTabsSaved.cs, and the plans as ApplyPlan carries them out): the strip, MY PRESETS
+    and Close other tabs on light paper, dark paper and in Classic; the box's focus on the frame the strip opens; Enter
+    and Esc in the box; a saved preset lighting after its apply (its log line says when the signature and the filters
+    differ); a restore while NFHub is open or closed; a page and place waiting through "Locating…"; the save-switch
+    write; the 60 s check; Leeds found by name in the other save; nation and league ids across saves; after a save
+    switch, a tab clicked or edited before the new list (only the edited one kept, NFHub open and closed).
 
 ### Staff search
 

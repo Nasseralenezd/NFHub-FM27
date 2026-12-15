@@ -68,6 +68,7 @@ namespace FM27CAPA
             _discovery = _lastCandidate = null;
             _distinctFailsInRow = 0;
             MemReader.NewSession();      // the old save's table and index must not be shown or self-tested
+            History.ResetSession();      // 0.10.28: the CA history's month watch starts over for the new save
             // the early start works for the new save too (unique ids are the same in every save of a
             // database); give the old save's memory a few seconds to go first
             if (MemReader.LastUid >= 0) { _bootUid = MemReader.LastUid; _bootIndex = MemReader.LastIndex; }   // 0 = unusable: no early start
@@ -681,6 +682,27 @@ namespace FM27CAPA
         /// last exact one), or not known yet.
         public static bool FromFm => _uiDate.HasValue;
 
+        // 0.10.28, CA history on an FM build whose memory date NFHub doesn't know: the top-bar date is a list read's date
+        // only while FM isn't moving through days. _uiTicks: _uiDate for any thread (ticks of the date, 0 = none);
+        // _uiChangedAt: when a poll first saw it (realtime, main thread)
+        static long _uiTicks;
+        static float _uiChangedAt = -1000f;
+
+        /// 0.10.28: FM's exact top-bar date as the last poll read it, for the index thread (ticks of the date; 0 = none).
+        public static long TopBarTicks => System.Threading.Interlocked.Read(ref _uiTicks);
+
+        /// 0.10.28: FromFm, and the same date for 10 s or more (two polls in a row saw it): FM isn't processing days. Main thread.
+        public static bool FromFmSteady => _uiDate.HasValue && Time.realtimeSinceStartup - _uiChangedAt >= 10f;
+
+        /// 0.10.28: after every poll, publish _uiDate for the index thread and note when it changed.
+        static void NoteUi(float now)
+        {
+            long t = _uiDate.HasValue ? _uiDate.Value.Date.Ticks : 0L;
+            if (t == System.Threading.Interlocked.Read(ref _uiTicks)) return;
+            System.Threading.Interlocked.Exchange(ref _uiTicks, t);
+            _uiChangedAt = now;
+        }
+
         /// Another save was loaded: its date and players are different.
         public static void ResetSession()
         {
@@ -692,6 +714,7 @@ namespace FM27CAPA
             _lastExact = null;
             _missPolls = 0;
             _ambLogged = _missLogged = false;
+            System.Threading.Interlocked.Exchange(ref _uiTicks, 0L);   // 0.10.28
         }
 
         /// Every few seconds: read the date text in FM's top bar (#WeekDay 'SAT' + #Month '7/25/2026'). FM's own date
@@ -789,6 +812,7 @@ namespace FM27CAPA
                 }
             }
             catch (Exception e) { Log.ErrOnce("GameDate ui", e); }
+            finally { NoteUi(now); }   // 0.10.28: every poll, whichever way it ended
         }
 
         static string TextOf(VisualElement e)

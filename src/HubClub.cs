@@ -23,6 +23,7 @@ namespace FM27CAPA
         static PlayerInfo _holder;      // any player with a contract: FM's answer about it names the manager
         static int _clubRetries;        // lookups asked again after one timed out (per NFHub open)
         static float _clubRetryAt;
+        static TypedValue _jobTv;       // 0.10.28: the team answer ClubTick last took in (Too good for club: once per open)
 
         // 0.10.19: the national team the manager runs (asked only when his team is no club's first team)
         static int _myNation = -1;      // NationInfo id, -1 not known
@@ -57,6 +58,7 @@ namespace FM27CAPA
             _holder = null;
             _clubRetries = 0;
             _clubRetryAt = 0f;
+            _jobTv = null;
             ForgetNation();
         }
 
@@ -99,8 +101,14 @@ namespace FM27CAPA
             // only in CLUB): only the button, the tree and the status follow. One try per open there: no answer in time
             // (_teamStep / _natStep 9) waits for the next open (Open resets both), and a CLUB click still gets all 5 retries
             // of its own (_clubRetries only moves in CLUB; _noJob is set outside it only by FM's own "no team" answers).
+            // 0.10.28: while Too good for club is on in PLAYERS its rule follows the job FM is in now (a dual job: the club
+            // or the national team), so outside CLUB the job is then looked up once per open as well: not over until this
+            // open's answer was taken in here (Open's ForgetTeam asks again; a player page's TeamTick can answer first, so
+            // the answer itself is compared). A new club or nation re-runs the list through Tick's TooGoodKey check.
             bool lookupOver = _myClub >= 0 || _myNation >= 0 || _noJob || _natStep == 9 || _teamStep == 9;
-            if (!_clubMode && lookupOver)
+            bool followJob = F.TooGood && !_staffMode;   // (outside CLUB OneClub is false: Tick's own condition)
+            bool tookThisOpen = _teamStep == 9 || (_teamStep == 3 && ReferenceEquals(_teamTv, _jobTv));
+            if (!_clubMode && lookupOver && (!followJob || tookThisOpen))
             {
                 // left CLUB before FM answered (no detail asking): let the lookup finish or time out, so its requests are released;
                 // answered: released now, also under a player page (the job lookup of 0.10.20 check finishes there too)
@@ -157,6 +165,7 @@ namespace FM27CAPA
                     // detail) cleared `why` while it asked, and the same team id then left "Finding the club…" for good.
                     if (_myClub < 0) why = NationWhy(now);
                 }
+                _jobTv = _teamTv;   // this answer is taken in (the gate above, 0.10.28)
             }
             else if (_teamStep == 9 && _clubMode)   // (outside CLUB: one try per open, this frame's timeout included)
             {

@@ -427,6 +427,7 @@ namespace FM27CAPA
             float now = Time.realtimeSinceStartup;
             BootTick(now);
             GameDate.TickUi(now);
+            History.MainTick(now, GameDate.Today, GameDate.FromFm);   // 0.10.28: CA history (never throws; every 5 s)
             if (MemReader.TakeTableLost()) Rediscover("person table unreadable (another save loaded?)");
             var st = MemReader.State;
 

@@ -83,8 +83,9 @@ namespace FM27CAPA
 
         static string PosList(int mask) => string.Join(" ", Enumerable.Range(0, 15).Where(i => (mask >> i & 1) != 0).Select(i => MemReader.PosNames[i]));
 
-        /// The sort a list goes back to when its role goes: CLUB lists sort by CA, the others by PA (the modes' own defaults).
-        static SortKey RoleOffSort => _clubMode ? SortKey.CA : SortKey.PA;
+        /// The sort a list goes back to when its role goes: CHANGE while FILTERS' CA change keeps Risers or Fallers (0.10.28;
+        /// SortBack sorts Fallers low-first), else CLUB lists sort by CA, the others by PA (the modes' own defaults).
+        static SortKey RoleOffSort => !_staffMode && F.ChangeDir >= 2 ? SortKey.CaChange : _clubMode ? SortKey.CA : SortKey.PA;
 
         /// A role chip in FILTERS (a UI event): on, or off when it is the picked one.
         static void PickPlayerRole(bool ip, int bit)
@@ -111,18 +112,24 @@ namespace FM27CAPA
         {
             F.RolePhase = -1;
             F.RoleBit = F.RoleMin = 0;   // as NewFilters: pick + unpick leaves the filters as they were (FilterSig)
-            if (_sort == SortKey.PlayerRole) SetSort(RoleOffSort, true);
+            if (_sort == SortKey.PlayerRole) SortBack(RoleOffSort);
         }
 
         /// Where the player page opens: at the position the list rated him at in the picked role (the ring and ROLES then
-        /// match the list), else his best position.
+        /// match the list), else his best position. 0.10.28: that one, and the Similar list's "plays there", go by the
+        /// numbers the page shows (Shown: read live in ShowDetail before this), as its pitch dots and "Best:" line do.
         static int RoleStartPos(PlayerInfo p)
         {
             if (p == null) return -1;
             if (!_staffMode && F.RolePhase >= 0 && p.RolePos >= 0 && p.RolePos < 15 && PosMask[p.RolePos] != 0
                 && p.RoleKey == RoleKeyOf(F, RoleMaskOf(F)) && RoleModelOk())
                 return p.RolePos;
-            return BestPosition(p.Rec);
+            var r = Shown(p);
+            // 0.10.28, a Similar players list: at the position the list compares at, when he plays there (10+)
+            int sp = F.SimPos;
+            if (!_staffMode && F.SimIdx >= 0 && sp >= 0 && sp < 15 && PosMask[sp] != 0 && r != null && r.Positions[sp] >= 10)
+                return sp;
+            return r == null ? -1 : BestPosition(r);
         }
 
         static void LogRoleQuery(int key, int mask, int count, int all, int scored, double ms)
@@ -387,7 +394,7 @@ namespace FM27CAPA
         {
             if (now < _nextRoleCheck) return;
             _nextRoleCheck = now + 0.5f;
-            if (_staffMode || F.RolePhase < 0 || _dirty || _autoDirty || DetailOpen || _rows.Count == 0) return;
+            if (_staffMode || F.RolePhase < 0 || _dirty || _autoDirty || DetailOpen || CompareOpen || _rows.Count == 0) return;   // 0.10.28: nor under Compare
             if (!ReferenceEquals(MemReader.All, _queriedAll)) return;   // a new list is in: its query repaints
             try
             {

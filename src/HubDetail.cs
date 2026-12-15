@@ -22,7 +22,7 @@ namespace FM27CAPA
     {
         static VisualElement _resultsCol, _detailCol, _dAttrs;
         static PlayerInfo _detail;
-        static Label _dName, _dNameHint, _dSub, _dClub, _dLoan, _dNation, _dValue, _dCa, _dPa, _dGrowth, _dEstimate, _dHidden, _dNote, _dOpenNote, _dAttrHead;
+        static Label _dName, _dNameHint, _dSub, _dClub, _dLoan, _dNation, _dValue, _dCa, _dPa, _dGrowth, _dEstimate, _dHidden, _dNote, _dOpenNote, _dAttrHead, _dAttrMode;
         static Image _dPhoto;                                  // facepack photo (Facepack.cs)
         static Label _dInitials, _dPhotoNote, _dBestPos;
         static readonly Label[] _dDots = new Label[15];        // pitch dots, in MemReader.PosNames order
@@ -39,6 +39,18 @@ namespace FM27CAPA
         static int _reportTypeLogs;
         static readonly List<Bindings.Key> _detailKeys = new();
         static int _detailGen;
+
+        // 0.10.28, the CA fix (FM's profile tile showed 104, the page the list's 103): the page's player read live
+        // (MemReader.ReadNow) on open and every LiveEvery seconds, the pace of FM's profile tile (ProfileBadge). Kept here,
+        // never in p.Rec: sorts, filters, Compare and the index thread read the list's record.
+        static PlayerRecord _dLive;
+        static PlayerInfo _dLiveFor;     // the object _dLive was read for (HubStaff clears _detail without CloseDetail)
+        static float _dLiveAt;
+        static bool _dLiveFailLogged;    // once per page: a 30 s read that no longer read as him
+        static int _dLiveLogs, _dSwapLogs;
+        static PlayerInfo[] _dSwapAll;   // the list SwapStalePage last looked at (once per new list)
+        static Label _dCaList;           // "list 103 · read 7 Aug" under the CA value while the list's CA / PA differ
+        const float LiveEvery = 30f;
 
         public static bool DetailOpen => _detail != null || _sdetail != null;
 
@@ -162,18 +174,146 @@ namespace FM27CAPA
             _detailGen++;
             _detail = p;
             _sdetail = null;
+            _detailRef = PersonOf(p);   // 0.10.28 (ADDENDUM B): the page's person as a lasting reference, now (tabs.txt)
             _dNameOk = _dIsPlayer = false;
             _closeAfterOpen = false;
             if (!(_resultsCol is null)) _resultsCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             if (!(_sdetailCol is null)) _sdetailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             _detailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
             TabRowPad();
-            _rolePos = RoleStartPos(p);   // 0.10.23: at the list's role position (StartRoles too: the ring is drawn first)
+            // 0.10.28: his numbers now, before anything is drawn and before the starting position is picked (RoleStartPos
+            // goes by them too; null: the list's are shown until a later read works)
+            _dLive = ReadLive(p);
+            _dLiveFor = p;
+            _dLiveAt = Time.realtimeSinceStartup;
+            _dLiveFailLogged = false;
+            _rolePos = RoleStartPos(p);   // 0.10.23: at the list's role position, else (0.10.28) by the numbers shown (StartRoles too: the ring is drawn first)
             UpdateStepper();
+            if (!(_dSimBtn is null)) _dSimBtn.style.display = new StyleEnum<DisplayStyle>(SimilarOn ? DisplayStyle.Flex : DisplayStyle.None);   // 0.10.28: the config may change while FM runs
+            PaintCompareButtons();   // 0.10.28: "+  Compare" / "Remove from compare" for him
+            _dSwapAll = null;   // the next DetailTick checks once whether p is from the list shown now
             RenderDetail();
             FetchDetailExtras(p);
             StartRoles(p);
-            Log.W($"NFHub detail: {p.Name} (index {p.Index}, CA {p.Rec.CA}, PA {p.Rec.PA})");
+            Log.W($"NFHub detail: {p.Name} (index {p.Index}, CA {p.Rec.CA} (live {LiveNum(_dLive?.CA)}), PA {p.Rec.PA} (live {LiveNum(_dLive?.PA)}){LiveExtra(p.Rec, _dLive)})");
+        }
+
+        static string LiveNum(int? v) => v.HasValue ? v.Value.ToString() : "not readable";
+
+        /// The log's note when the live attributes / positions differ from the list's ("" when they don't).
+        static string LiveExtra(PlayerRecord list, PlayerRecord live)
+        {
+            if (list == null || live == null) return "";
+            int attrs = DiffCount(list.Attrs, live.Attrs);
+            bool pos = DiffCount(list.Positions, live.Positions) > 0;
+            if (attrs == 0 && !pos) return "";
+            return "; live differs: " + (attrs > 0 ? attrs + (attrs == 1 ? " attribute" : " attributes") : "") + (attrs > 0 && pos ? ", " : "") + (pos ? "positions" : "");
+        }
+
+        /// The record the page shows for p: the one read live for this very object, else the list's.
+        static PlayerRecord Shown(PlayerInfo p) => p != null && _dLive != null && ReferenceEquals(_dLiveFor, p) ? _dLive : p?.Rec;
+
+        /// The page shows other numbers than p's list record (CA, PA, FM's perceived PA, attributes, positions, or FM's
+        /// cached best roles / natural role that NFHub's role estimate reads).
+        static bool LiveDiffers(PlayerInfo p)
+        {
+            var s = Shown(p);
+            return s != null && p.Rec != null && !ReferenceEquals(s, p.Rec) && !SameNumbers(s, p.Rec);
+        }
+
+        /// The same numbers where the page shows them (raw 1-100 attributes: a change of the 1-20 value always moves them),
+        /// and the same inputs of NFHub's role estimate (RoleModel reads FM's cached best roles and natural role too).
+        static bool SameNumbers(PlayerRecord a, PlayerRecord b) =>
+            a.CA == b.CA && a.PA == b.PA && a.PerceivedPA == b.PerceivedPA && DiffCount(a.Attrs, b.Attrs) == 0 && DiffCount(a.Positions, b.Positions) == 0
+            && a.BestIp == b.BestIp && a.BestOop == b.BestOop && a.NaturalRole == b.NaturalRole;
+
+        static int DiffCount(byte[] a, byte[] b)
+        {
+            if (a == null || b == null) return a == b ? 0 : 1;
+            int n = Math.Abs(a.Length - b.Length);
+            for (int i = 0, m = Math.Min(a.Length, b.Length); i < m; i++) if (a[i] != b[i]) n++;
+            return n;
+        }
+
+        /// What changed between two readings of him, for the log ("CA 103 -> 104, 2 attributes").
+        static string ChangeText(PlayerRecord a, PlayerRecord b)
+        {
+            var parts = new List<string>();
+            if (a.CA != b.CA) parts.Add($"CA {a.CA} -> {b.CA}");
+            if (a.PA != b.PA) parts.Add($"PA {a.PA} -> {b.PA}");
+            if (a.PerceivedPA != b.PerceivedPA) parts.Add($"FM's perceived PA {a.PerceivedPA} -> {b.PerceivedPA}");
+            int attrs = DiffCount(a.Attrs, b.Attrs);
+            if (attrs > 0) parts.Add(attrs + (attrs == 1 ? " attribute" : " attributes"));
+            if (DiffCount(a.Positions, b.Positions) > 0) parts.Add("positions");
+            if (a.BestIp != b.BestIp || a.BestOop != b.BestOop || a.NaturalRole != b.NaturalRole) parts.Add("FM's best / natural role");
+            return string.Join(", ", parts);
+        }
+
+        /// MemReader.ReadNow for the page: ShowDetail / DetailTick only (main thread, outside FM's binding callbacks: the
+        /// reader's buffer is shared with Game.Tick's lookups). Null on any failure: the page shows the list's numbers.
+        static PlayerRecord ReadLive(PlayerInfo p)
+        {
+            try { return MemReader.ReadNow(p); }
+            catch (Exception e) { Log.ErrOnce("NFHub detail live read", e); return null; }
+        }
+
+        /// From DetailTick, every LiveEvery seconds: his numbers read again; the body is drawn again (it rebuilds the
+        /// attribute rows) and NFHub's role estimate worked out again only when a number the page shows changed, or FM's
+        /// cached best roles / natural role the estimate reads (SameNumbers). A read that fails keeps what the page shows,
+        /// so it can't flip between the live and the list's numbers.
+        static void LiveTick(float now)
+        {
+            try
+            {
+                var p = _detail;
+                if (p == null || now - _dLiveAt < LiveEvery) return;
+                _dLiveAt = now;
+                var fresh = ReadLive(p);
+                if (fresh == null)
+                {
+                    if (!_dLiveFailLogged && _dLiveLogs++ < 40)
+                        Log.W($"NFHub detail: {p.Name} (index {p.Index}) no longer reads as him - the page keeps the numbers it shows");
+                    _dLiveFailLogged = true;
+                    return;
+                }
+                var shown = Shown(p);
+                bool same = shown != null && SameNumbers(shown, fresh);
+                _dLive = fresh;
+                _dLiveFor = p;
+                if (same) return;
+                if (_dLiveLogs++ < 40) Log.W($"NFHub detail: {p.Name} changed while open - {ChangeText(shown, fresh)}");
+                RenderDetailBody();
+                _calcDone = false;   // and NFHub's role numbers from the new attributes (RolesTick)
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub detail live tick", e); }
+        }
+
+        /// 0.10.28 (the CA fix): NFHub read the player list again while the page was open (Read again, a new month, an
+        /// NFHUB button that opened NFHub in a new month): the page moves to his entry in the new list as a tab's page is
+        /// shown again (ShowTabPage: the picked pitch dot kept; ShowDetail leaves the body's scroll alone), so the list's
+        /// numbers, the CA change and the attribute marks are the new list's. Once per published list; true when shown again.
+        static bool SwapStalePage()
+        {
+            try
+            {
+                var all = MemReader.All;
+                var p = _detail;
+                if (p == null || all == null || ReferenceEquals(all, _dSwapAll)) return false;
+                _dSwapAll = all;
+                var cur = MemReader.ByIndex(p.Index);
+                if (ReferenceEquals(cur, p)) return false;
+                if (cur == null || !SamePerson(cur.Uid, p.Uid))
+                {
+                    if (_dSwapLogs++ < 20) Log.W($"NFHub detail: {p.Name} (index {p.Index}) isn't in the list read again - the page keeps the earlier list's entry");
+                    return false;
+                }
+                if (_dSwapLogs++ < 20) Log.W($"NFHub detail: {p.Name} - the list was read again, the page moves to its new entry (list CA {p.Rec?.CA} -> {cur.Rec?.CA})");
+                int pos = _rolePos;
+                ShowDetail(cur);
+                if (pos >= 0 && pos != _rolePos) SelectRolePosition(pos);   // the pitch dot picked on the page
+                return true;
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub detail list swap", e); return false; }
         }
 
         /// Back to the results from either detail (player or staff).
@@ -185,7 +325,12 @@ namespace FM27CAPA
             ReleaseDetailKeys();
             _detailGen++;
             _detail = null;
+            _attrSig = default;   // 0.10.28: no player kept by the page's attribute signature once the page is closed
+            _dLive = null;        // 0.10.28: nor his live record
+            _dLiveFor = null;
+            _dSwapAll = null;
             _sdetail = null;
+            _detailRef = null;   // 0.10.28
             _dNameOk = _dIsPlayer = false;
             _sNameOk = _sIsStaff = false;
             DropFmFace(_faceP);   // 0.10.23: FM's picture of the page's person goes with the page (let go of in the next tick)
@@ -212,16 +357,21 @@ namespace FM27CAPA
             if (_closeAfterOpen) { _closeAfterOpen = false; Close("profile opened"); return true; }
             if (_sdetail != null) { StaffDetailTick(); return false; }
             if (_detail == null) return false;
-            // the memory index was dropped (re-discovery) or switched off (layout check): its numbers can't be trusted
-            if (MemReader.All == null) { CloseDetail(); return false; }
+            // the memory index was dropped (re-discovery) or switched off (layout check): its numbers can't be trusted.
+            // 0.10.28 (T22): the page waits in the tab for the list (HoldShownPage), not lost
+            if (MemReader.All == null) { HoldShownPage(); CloseDetail(); return false; }
+            // 0.10.28: a new list was published while the page was open: his entry in it (once per list)
+            if (SwapStalePage()) return false;
             // FM's person references turned on (or off) since the detail was filled: fill it again
             if (Game.CanMakeReferences != _dRefsAt) { ShowDetail(_detail); return false; }
+            LiveTick(now);   // 0.10.28: his numbers read again every LiveEvery seconds, drawn again when they changed
             // the in-game date became known: ages and projections can use the real age now
             if (_dAgeDate != GameDate.Today)
             {
                 RenderDetailBody();   // date known or moved on: age and growth
                 _calcDone = false;    // 0.10.19: and NFHub's role numbers (on another FM build they wait for FM's date)
             }
+            AttrChangesTick();   // 0.10.28: a new list / history, or this list's attribute reading kept: the attribute part again
             RolesTick(now);   // FM's role ratings: ask, take the answers, draw (outside FM's callbacks)
             return false;
         }
@@ -303,7 +453,18 @@ namespace FM27CAPA
                 var lk = Game.RequestValue(tv, LoanPaths[k], s => { if (Live()) NoteLoanAnswer(p, k, s); }, () => { if (Live()) NoteLoanAnswer(p, k, null); });
                 if (lk.m_key != 0) _detailKeys.Add(lk);
             }
-            var vk = Game.RequestRaw(tv, "TransferValueRange", v => { if (Live()) _dValue.text = ValueText(v); });
+            // 0.10.28: also remembered (NoteValue), so Compare shows his value without asking FM again
+            var vk = Game.RequestRaw(tv, "TransferValueRange", v =>
+            {
+                try
+                {
+                    if (!Live()) return;
+                    string t = ValueRead(v, out double num);
+                    _dValue.text = Th.G(t);
+                    NoteValue(p.Index, num, t);   // raw: Compare applies Th.G when it shows it
+                }
+                catch (Exception e) { Log.ErrOnce("NFHub detail value", e); }
+            });
             if (vk.m_key != 0) _detailKeys.Add(vk);
             // FM's own routing key for person screens: only Player (0) gets the player screen
             Req("PersonReportTypeGroup", s =>
@@ -676,8 +837,9 @@ namespace FM27CAPA
             _pageNgChecks = _pageNgAgree = _regenLogs = _regenTrueLogs = 0;   // 0.10.22: the page's newgen tally
         }
 
-        static int PersDet(PlayerInfo p) => MemReader.Display(p.Rec.Attrs[MemReader.AttrIndex["Determination"]]);
-        static int PersLead(PlayerInfo p) => MemReader.Display(p.Rec.Attrs[MemReader.AttrIndex["Leadership"]]);
+        // 0.10.28: the values the page shows (live, Shown), as the hidden line beside the label
+        static int PersDet(PlayerInfo p) => MemReader.Display(Shown(p).Attrs[MemReader.AttrIndex["Determination"]]);
+        static int PersLead(PlayerInfo p) => MemReader.Display(Shown(p).Attrs[MemReader.AttrIndex["Leadership"]]);
 
         /// NFHub's labels for the open player (age, newgen and the memory values as known now), into the
         /// personality / media cells unless they show FM's own label.
@@ -790,13 +952,34 @@ namespace FM27CAPA
             return s.ToUpperInvariant();
         }
 
-        /// Everything except the name and the Open profile button (re-run when the in-game date arrives).
+        /// Everything except the name and the Open profile button (re-run when the in-game date arrives, and when what the
+        /// attribute changes are drawn from changes: AttrChangesTick, HubRisers.cs).
         static void RenderDetailBody()
         {
             var p = _detail;
             if (p == null) return;
-            var r = p.Rec;
+            var r = Shown(p);   // 0.10.28: his numbers read live (MemReader.ReadNow), else the list's
+            _attrSig = AttrSigNow(p);   // 0.10.28: first, so a failure below can't make AttrChangesTick draw again every frame
             UpdatePersonalityLabels();   // the age (23+ labels) may have just become known
+
+            // 0.10.28: attribute changes since NFHub's attribute reading of this save (HubRisers.cs): marks while Changes
+            // is on and this page can show them. Each attribute the page shows is counted once for the note.
+            var ah = MemReader.Hist;
+            bool chgOn = _attrChg, marks = chgOn && AttrMarks(ah, p);
+            int up = 0, down = 0, same = 0;
+            var counted = new bool[History.AttrN];
+            int Change(int k)
+            {
+                if (!marks) return PlayerInfo.NoChg;
+                int d = AttrChangeShown(ah, p, r, k);   // the shown value's change (History.AttrChange reads the list's)
+                if (d != PlayerInfo.NoChg && (uint)k < (uint)counted.Length && !counted[k])
+                {
+                    counted[k] = true;
+                    if (d > 0) up++; else if (d < 0) down++; else same++;
+                }
+                return d;
+            }
+            string Mark(string key) => marks ? AttrMarkParen(Change(MemReader.AttrIndex[key])) : "";   // " (+1)" in the feet and the hidden line
 
             // age, birth date, positions, feet
             var age = GameDate.AgeOf(r);
@@ -812,13 +995,15 @@ namespace FM27CAPA
             var parts = new List<string>();
             parts.Add(age.HasValue ? $"Age {age.Value}" : "Age ?");
             if (born.Length > 0) parts.Add($"born {born}");
-            parts.Add($"{foot} (L {lf} · R {rf})");
+            parts.Add($"{foot} (L {lf}{Mark("LeftFoot")} · R {rf}{Mark("RightFoot")})");
             _dSub.text = string.Join("   ·   ", parts);
             _dNation.text = MemReader.NationById(p.Nation)?.Name ?? "–";   // from memory
 
             // ability tiles
             Tile(_dCa, r.CA);
+            PaintDetailChange(p, r.CA);   // 0.10.28: "+6 since Jul 2027" beside CA
             Tile(_dPa, r.PA);
+            PaintListNote(p, r);   // 0.10.28: "list 103 · read 7 Aug" while the list still has other numbers
             // growth: none from FM's "done growing" age (Model.GrowthEndAge), else PA - CA
             bool past = Model.PastGrowth(age);
             int g = Model.GrowthRoom(r.CA, r.PA, age);
@@ -853,11 +1038,16 @@ namespace FM27CAPA
             if (top.Count == 0) top = Enumerable.Range(0, 15).Where(i => r.Positions[i] == bestV).ToList();
             _dBestPos.text = "Best:  " + string.Join("  ·  ", top.Take(6).Select(i => $"{MemReader.PosNames[i]} {r.Positions[i]}"));
 
-            // attributes: now, and where they could be at PA (the Projection estimate; none past growing age)
+            // attributes: now, and where they could be at PA (the Projection estimate; none past growing age) - or, while
+            // Changes is on (0.10.28), each one's change since the attribute reading in the arrows' slot
             var group = Model.GroupFromRatings(r.Positions);
             int ageY = age ?? 24;
             double growth = Model.Growth(r.CA, r.PA, age);
-            _dAttrHead.text = Th.G(past ? "ATTRIBUTES" : "ATTRIBUTES  (now → at PA)");
+            // what the numbers are, after the Changes chip: the chip stays where it is when it is switched (the heading
+            // used to lose "(now → at PA)" before the chip, so the chip jumped left and a second click missed it)
+            string mode = marks ? $"(now, change since {History.DateText(ah.AttrBaseDate.Value)})" : chgOn || past ? "" : "(now → at PA)";
+            _dAttrMode.text = Th.G(mode);
+            _dAttrMode.style.display = new StyleEnum<DisplayStyle>(mode.Length > 0 ? DisplayStyle.Flex : DisplayStyle.None);
             _dAttrs.Clear();
             foreach (var (title, attrs) in Model.Columns(group))
             {
@@ -884,7 +1074,8 @@ namespace FM27CAPA
                     c.style.width = new StyleLength(26f);
                     c.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleRight);
                     row.Add(name); row.Add(c);
-                    if (proj > cur)
+                    if (marks) AddAttrMark(row, Change(ai));   // 0.10.28: "+2" / "-1", nothing for 0
+                    else if (!chgOn && proj > cur)   // the PA arrows: hidden while Changes is on (the same slot)
                     {
                         var arrow = Th.Text("→", 11f, Th.Hex("#6E7681"));
                         arrow.style.width = new StyleLength(18f);
@@ -900,26 +1091,55 @@ namespace FM27CAPA
                 _dAttrs.Add(col);
             }
 
-            _dHidden.text = $"Hidden:   Consistency {Attr("Consistency")}   ·   Important Matches {Attr("ImportantMatches")}   ·   " +
-                            $"Injury Proneness {Attr("InjuryProneness")}   ·   Versatility {Attr("Versatility")}   ·   Dirtiness {Attr("Dirtiness")}" +
+            _dHidden.text = $"Hidden:   Consistency {Attr("Consistency")}{Mark("Consistency")}   ·   Important Matches {Attr("ImportantMatches")}{Mark("ImportantMatches")}   ·   " +
+                            $"Injury Proneness {Attr("InjuryProneness")}{Mark("InjuryProneness")}   ·   Versatility {Attr("Versatility")}{Mark("Versatility")}   ·   " +
+                            $"Dirtiness {Attr("Dirtiness")}{Mark("Dirtiness")}" +
                             (_dPers == null ? "" : "\nPersonality:   " + string.Join("   ·   ",
                                 Personality.Names.Select((nm, i) => $"{Personality.Labels[i]} {_dPers[i]}")) +
                                 (string.IsNullOrEmpty(_dPersLabel) ? "" : "   (blue labels above: NFHub's reading of these, where FM says \"Scouting Required\")"));
-            _dNote.text = past
+            if (chgOn)
+            {
+                // 0.10.28: the counts and the attribute baseline's date, or why there are no marks (the chip says it in short)
+                (string brief, string note) why = marks ? (null, null) : AttrNoMarks(ah, p);
+                _dNote.text = Th.G(marks ? AttrCountNote(ah, up, down, same, past) : why.note + (past ? "" : " Click Changes again for the arrows to PA."));
+                PaintAttrChip(ah, p, marks, why.brief);
+                if (marks) LogAttrMarks(ah, up, down, same);
+                return;
+            }
+            // Changes off: a dimmed chip says in a few words why, and the note's last line says it in full (when changes
+            // will show, on a save without an attribute reading yet - the user's 14 Dec choice; a review fix)
+            (string brief, string note) off = AttrMarks(ah, p) ? (null, null) : AttrNoMarks(ah, p);
+            PaintAttrChip(ah, p, false, off.brief);
+            _dNote.text = Th.G((past
                 ? $"No growth expected at {ageY}: from {Model.GrowthEndAge} FM's own potential estimate equals a player's current ability" +
-                  (r.PA > r.CA ? $", so PA {r.PA} is not reachable any more (PA - CA is ability lost or never reached)" : $" (he is at his PA {r.PA})") +
+                  (r.PA > r.CA ? $", so PA {r.PA} is not reachable any more (PA - CA is ability lost or never reached)" : $" (the player is at their PA {r.PA})") +
                   ". No arrows, no growth in the list." +
                   (ageY >= 30 ? " Physical attributes usually decline from about 30." : "")
                 : $"Arrows: where each attribute could be at PA {r.PA} ({Model.GroupName(group)}). Estimate only - FM doesn't store " +
                   "future attributes; growth depends on training, playing time, personality and injuries" +
                   (!age.HasValue ? ". Age not known yet (in-game date) - the arrows assume age 24 until it is." : ".") +
-                  $" Growth stops counting at {Model.GrowthEndAge}.";
+                  $" Growth stops counting at {Model.GrowthEndAge}.") +
+                (string.IsNullOrEmpty(off.note) ? "" : "\n" + off.note));
         }
 
         static void Tile(Label l, int v)
         {
             l.text = Ui.Num(v);
             l.style.color = new StyleColor(Th.Tier(v));
+        }
+
+        /// 0.10.28: under the CA value while the live CA or PA differ from the list's, the list's and when it was read
+        /// ("list 103 · read 7 Aug"): the list, its CA filters and sorts still go by 103 until it is read again.
+        static void PaintListNote(PlayerInfo p, PlayerRecord shown)
+        {
+            if (_dCaList is null) return;
+            var list = p?.Rec;
+            bool ca = list != null && shown != null && shown.CA != list.CA, pa = list != null && shown != null && shown.PA != list.PA;
+            _dCaList.style.display = new StyleEnum<DisplayStyle>(ca || pa ? DisplayStyle.Flex : DisplayStyle.None);
+            if (!ca && !pa) return;
+            string what = ca && pa ? $"list {list.CA}, PA {list.PA}" : ca ? $"list {list.CA}" : $"list PA {list.PA}";
+            string when = ListReadWhen(p);
+            _dCaList.text = Th.G(when.Length > 0 ? what + " · " + when : what);
         }
 
         static Color PosColor(int v) => Th.PosDot(v, ClassicPosColor(v));   // NFHub's own detail pitch: follows the look
@@ -952,6 +1172,17 @@ namespace FM27CAPA
             left.Add(Btn("‹  Back to results", CloseDetail, -1f, 14f));
             _dStepBox = BuildStepper(out _dStep);
             left.Add(_dStepBox);
+            // 0.10.28: Similar players (a new tab of the players most like him; HubSimilar.cs), hidden with HubSimilarCompare off.
+            // "+  Compare" (HubCompare.cs) goes right after it
+            _dSimBtn = Btn("Similar players", StartSimilar);
+            Ui.Margin(_dSimBtn, 14f, 0f, 4f, 0f);
+            _dSimBtn.style.display = new StyleEnum<DisplayStyle>(SimilarOn ? DisplayStyle.Flex : DisplayStyle.None);
+            left.Add(_dSimBtn);
+            // 0.10.28: he goes into Compare (or out; Compare opens when it is full). Text and display: PaintCompareButtons
+            _dCmpBtn = Btn("+  Compare", ToggleShownInCompare);
+            Ui.Margin(_dCmpBtn, 0f, 0f, 4f, 0f);
+            _dCmpBtn.style.display = new StyleEnum<DisplayStyle>(SimilarOn ? DisplayStyle.Flex : DisplayStyle.None);
+            left.Add(_dCmpBtn);
             bar.Add(left);
             var right = new VisualElement();
             Ui.Row(right);
@@ -1044,8 +1275,22 @@ namespace FM27CAPA
             head.Add(BuildTiles());
             body.Add(head);
 
-            _dAttrHead = Heading("ATTRIBUTES  (now → at PA)");   // "ATTRIBUTES" past growing age (no arrows)
-            body.Add(_dAttrHead);
+            // the ATTRIBUTES heading, then (0.10.28) the "Changes" chip: attribute changes since NFHub's attribute reading of
+            // this save (HubRisers.cs), then what the numbers are ("(now → at PA)"; after the chip, so the chip never moves
+            // when it is switched). The heading's margins go on the row, so the heading sits where it did
+            var attrHead = new VisualElement();
+            Ui.Row(attrHead);
+            Ui.Margin(attrHead, 0f, 12f, 0f, 5f);
+            _dAttrHead = Heading("ATTRIBUTES");
+            Th.Font(_dAttrHead, Th.FontStrong);   // the font the whole "ATTRIBUTES  (now → at PA)" heading had (all caps alone would pick the caps font)
+            Ui.Margin(_dAttrHead, 0f, 0f, 0f, 0f);
+            _dAttrHead.style.flexShrink = new StyleFloat(0f);
+            attrHead.Add(_dAttrHead);
+            _dAttrMode = Heading("(now → at PA)");   // hidden past growing age (no arrows) and while Changes shows no marks
+            Ui.Margin(_dAttrMode, 10f, 0f, 0f, 0f);
+            _dAttrMode.style.flexShrink = new StyleFloat(0f);
+            AddAttrChangesChip(attrHead, _dAttrMode);
+            body.Add(attrHead);
             _dAttrs = new VisualElement();
             Ui.Row(_dAttrs, center: false);
             _dAttrs.style.alignItems = new StyleEnum<Align>(Align.FlexStart);
@@ -1185,7 +1430,17 @@ namespace FM27CAPA
             Ui.Column(col);
             col.style.flexShrink = new StyleFloat(0f);
             Ui.Margin(col, 18f, 0f, 0f, 0f);
-            col.Add(HeadTile("CURRENT ABILITY", out _dCa));
+            var caTile = HeadTile("CURRENT ABILITY", out _dCa, out _dCaChg, out _dCaChgBtn, OnCaChgClicked);   // 0.10.28: + "+6 since Jul 2027" (HubRisers.cs); a click: attribute changes on
+            // 0.10.28: "list 103 · read 7 Aug" under the value (PaintListNote), hidden while the list has his live numbers.
+            // One short line: the tile grows by it only while it shows
+            _dCaList = Th.Text("", 10f, Dim);
+            _dCaList.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
+            _dCaList.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            _dCaList.style.textOverflow = new StyleEnum<TextOverflow>(TextOverflow.Ellipsis);
+            Ui.Margin(_dCaList, 0f, 0f, 0f, 2f);
+            _dCaList.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            caTile.Add(_dCaList);
+            col.Add(caTile);
             col.Add(HeadTile("POTENTIAL ABILITY", out _dPa));
             col.Add(HeadTile("GROWTH  (PA − CA)", out _dGrowth));
             col.Add(HeadTile("FM'S PERCEIVED PA", out _dEstimate));
@@ -1233,6 +1488,48 @@ namespace FM27CAPA
             t.Add(Th.Text(caption, 10f, Dim, true));
             value = Th.Text("…", 24f, Txt, true);
             t.Add(value);
+            return t;
+        }
+
+        /// 0.10.28: a head tile with a small label right of the value in the same line ("+6 since Jul 2027", hidden until
+        /// painted): the tile keeps its size, so the column stays as tall as the pitch. The label sits in a see-through
+        /// button (the name button's way: no box, no padding; shown and hidden in its place): a click runs onSide.
+        static VisualElement HeadTile(string caption, out Label value, out Label side, out Button sideBtn, Action onSide)
+        {
+            var t = new VisualElement();
+            Ui.Column(t);
+            Th.Box(t, Th.Hex("#FFFFFF", 0.05f), 6f, Th.Hex("#FFFFFF", 0.12f), 1f);
+            Ui.Pad(t, 12f, 4f);
+            Ui.Margin(t, 0f, 0f, 0f, 6f);
+            t.style.width = new StyleLength(186f);
+            t.Add(Th.Text(caption, 10f, Dim, true));
+            var line = new VisualElement();
+            Ui.Row(line);
+            value = Th.Text("…", 24f, Txt, true);
+            value.style.flexShrink = new StyleFloat(0f);
+            line.Add(value);
+            var btn = new Button { text = "", name = "nfhub-detail-tile-side" };
+            Il2CppSystem.Action click = onSide;
+            _keep.Add(click);
+            btn.add_clicked(click);
+            Ui.Box(btn, Color.clear, 0f);
+            Ui.Pad(btn, 0f, 0f);
+            Ui.Margin(btn, 8f, 0f, 0f, 0f);
+            btn.style.flexShrink = new StyleFloat(1f);
+            btn.style.minWidth = new StyleLength(0f);
+            btn.style.minHeight = new StyleLength(0f);
+            btn.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            btn.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            side = Th.Text("", 11f, Dim);
+            side.style.flexShrink = new StyleFloat(1f);
+            side.style.minWidth = new StyleLength(0f);
+            side.style.overflow = new StyleEnum<Overflow>(Overflow.Hidden);
+            side.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.NoWrap);
+            side.style.textOverflow = new StyleEnum<TextOverflow>(TextOverflow.Ellipsis);
+            btn.Add(side);
+            line.Add(btn);
+            sideBtn = btn;
+            t.Add(line);
             return t;
         }
 

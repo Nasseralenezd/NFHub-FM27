@@ -249,7 +249,7 @@ namespace FM27CAPA
         }
 
         /// The weighted attribute average of a role, 0-200 (-1: the role has no attributes).
-        static int Fit(RoleData.Role d, byte[] at)
+        internal static int Fit(RoleData.Role d, byte[] at)   // internal since 0.10.28: Similar weighs by it
         {
             int k = 0, pr = 0, n = 0;
             foreach (var x in d.Key) k += at[x];

@@ -8,7 +8,7 @@ RSP="$HERE/obj/refs.rsp"
 OUT="${OUT:-$HERE/bin/FM27CAPA.dll}"   # OUT=... builds elsewhere (e.g. while install.ps1 waits to copy bin)
 mkdir -p "$HERE/obj" "$HERE/bin"
 : > "$RSP"
-for f in System.Runtime System.Private.CoreLib System.Collections System.Linq System.Console System.Runtime.InteropServices System.Memory System.Text.RegularExpressions System.Diagnostics.Process System.ComponentModel.Primitives System.Net.Http System.Net.Primitives System.Private.Uri System.Security.Cryptography.Algorithms System.Security.Cryptography.Primitives netstandard; do
+for f in System.Runtime System.Private.CoreLib System.Collections System.Linq System.Console System.Runtime.InteropServices System.Memory System.Text.RegularExpressions System.Diagnostics.Process System.ComponentModel.Primitives System.Net.Http System.Net.Primitives System.Private.Uri System.Security.Cryptography.Algorithms System.Security.Cryptography.Primitives System.IO.Compression netstandard; do
   [ -f "$GAME/dotnet/$f.dll" ] && echo "-r:\"$GAME/dotnet/$f.dll\"" >> "$RSP"
 done
 for f in BepInEx.Core BepInEx.Unity.IL2CPP BepInEx.Unity.Common Il2CppInterop.Runtime Il2CppInterop.Common 0Harmony; do

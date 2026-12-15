@@ -391,7 +391,7 @@ namespace FM27CAPA
         static void ComputeRoles()
         {
             if (_rolePos < 0 || !RoleModelOk()) return;
-            var rates = RateBoth(_detail, _rolePos, out string text, out string why, out var withForm);
+            var rates = RateBoth(_detail, _rolePos, out string text, out string why, out var withForm, rec: Shown(_detail));   // 0.10.28: the numbers the page shows (live)
             if (rates == null)
             {
                 if (_calcLogs++ < 10) Log.W("NFHub role model: no numbers - " + why);
@@ -403,7 +403,9 @@ namespace FM27CAPA
                 s.CalcWithForm = withForm?[s.Ip ? 0 : 1];
                 s.Dirty = true;
             }
-            CheckListAgainstPage(rates);   // 0.10.23: the role search's number for him against this page's (log only)
+            // 0.10.23: the role search's number for him against this page's (log only). 0.10.28: not while the page shows
+            // other numbers than the list scored him with (read live since): a "MISMATCH" then says nothing about the model
+            if (!LiveDiffers(_detail)) CheckListAgainstPage(rates);
             if (_calcLogs++ < 10)
             {
                 bool scores = _ownNoClub && _ownRef <= 0;   // no reference learned yet: the numbers mean nothing
@@ -421,9 +423,11 @@ namespace FM27CAPA
         static List<RoleModel.Rating>[] RateBoth(PlayerInfo p, int pos, out string text, out string why) => RateBoth(p, pos, out text, out why, out _, false);
 
         /// withForm (0.10.19): for a team with no club, the same worked out with form on the team's side as well (as
-        /// before 0.10.19), so the check can compare both with FM's numbers; null otherwise.
-        static List<RoleModel.Rating>[] RateBoth(PlayerInfo p, int pos, out string text, out string why, out List<RoleModel.Rating>[] withForm, bool wantWithForm = true)
+        /// before 0.10.19), so the check can compare both with FM's numbers; null otherwise. rec (0.10.28): the record to
+        /// rate (the player page's live one); null: the list's p.Rec (Compare, FM's profile).
+        static List<RoleModel.Rating>[] RateBoth(PlayerInfo p, int pos, out string text, out string why, out List<RoleModel.Rating>[] withForm, bool wantWithForm = true, PlayerRecord rec = null)
         {
+            rec ??= p.Rec;
             text = "";
             withForm = null;
             int team = Game.TeamIdOf(_teamTv);
@@ -434,7 +438,7 @@ namespace FM27CAPA
             if (save.NoClub) save.Reference = _ownRef > 0 ? _ownRef : 30000;
             var form = MemReader.ReadForm(p.Ptr, p.Uid);
             text = $"{save.Text}{(save.NoClub && _ownRef > 0 ? $", learned reference {_ownRef}" : "")}; form {(form == null ? "not readable" : "read")}";
-            var pl = new RoleModel.Player(p.Rec) { Form = form, Age = save.AgeOf(p.Rec.DobDay, p.Rec.DobYear) };
+            var pl = new RoleModel.Player(rec) { Form = form, Age = save.AgeOf(rec.DobDay, rec.DobYear) };
             MemReader.FillRolePlayer(pl, p, save);   // 0.10.26: his judge, reputation and play-style inputs (FM's 9 Dec 2026 build)
             var res = new[] { RoleModel.Rate(pl, save, pos, true), RoleModel.Rate(pl, save, pos, false) };
             if (wantWithForm && save.NoTeamForm)
@@ -770,7 +774,7 @@ namespace FM27CAPA
 
         /// What a side says while it has no rows.
         static string SideNote(RoleSide s)
-            => s.Arrived && _rolePos >= 0 && _detail != null && RoleModel.Familiarity(_rolePos, _detail.Rec.Positions) < 12
+            => s.Arrived && _rolePos >= 0 && _detail != null && RoleModel.Familiarity(_rolePos, Shown(_detail).Positions) < 12   // 0.10.28: the shown ratings
                 ? "FM rates roles only from position rating 12"
              : s.Arrived ? "FM gives none (needs about 71% scouting knowledge)"
              : Game.ReferencesDisabled ? "not available (FM's player references are off)"

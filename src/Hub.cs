@@ -29,9 +29,22 @@ namespace FM27CAPA
             public bool TransferListed;                     // players: only those their club has transfer listed (0.9.22)
             public int Loans;                               // players: 0 any, 1 only players out on loan, 2 no loan players (0.10.17)
             public bool Newgens;                            // players: only newgens, the players FM made in the save (PlayerInfo.Newgen; 0.10.22)
+            /// 0.10.28, players: Too good for club (HubTooGood.cs) - the rule only, never a club id or a CA: tabs keep their
+            /// Filters across a save switch, so every query works out your club and its level again.
+            public bool TooGood;
+            /// 0.10.28, players: New youth, the intake radar (HubIntake.cs) - newgens FM made since the reading MemReader.Hist
+            /// names (IntakeSince). The rule only, never a date or a unique id: those are the shown save's.
+            public bool Intake;
             /// 0.10.23, players: a tactic role as (RolePhase 0 in / 1 out of possession, -1 none; RoleBit = RoleData bit), never
             /// its name: the list keeps the players FM would rate in it, best first. RoleMin = role ability at least (0 off).
             public int RolePhase = -1, RoleBit, RoleMin;
+            /// 0.10.28, players: Similar players' target (HubSimilar.cs) by Index + Uid, never the object (-1: none); SimPos =
+            /// the position he is compared at, SimName = his short name for the Like chip.
+            public int SimIdx = -1, SimUid, SimPos = -1;
+            public string SimName;
+            /// 0.10.28, players, Risers and fallers (HubRisers.cs): ChangeDir 0 off, 1 the CHANGE column only, 2 risers, 3 fallers
+            /// (PlayerInfo.CaChg up / down by at least ChangeMin since NFHub's earlier reading of this save).
+            public int ChangeDir, ChangeMin = 1;
             public readonly HashSet<string> PersLabels = new();   // players: personality labels (NFHub's from memory); empty = any
             // players
             public readonly bool[] Pos = new bool[15];
@@ -48,9 +61,16 @@ namespace FM27CAPA
             public bool JobMatch = true;           // with a Role: only people whose job is that job (or who want it, as free agents)
             public Staff.Train Train = Staff.Train.None;   // TRAINING ROLES (0.10.23): a training category, the list best first
             public int TrainMinHalves;             // with a category: NFHub's stars at least, in half stars (0 = any)
+            /// 0.10.28, saved files (HubSaved.cs): nation / club / league picks known by name only - read from a saved file,
+            /// or kept by name across a save switch (D10: club ids are the save's) - waiting for a player list to be found
+            /// in (ResolvePending). Never in FilterSig: until found they filter nothing (no "club #394" chip, no empty list).
+            public readonly List<PlaceRef> Pending = new();
+            /// 0.10.28: what the last ResolvePending left out, in simple words (D11: "Leeds United isn't in this save - shown
+            /// without its club filter"); null when nothing was. Not in FilterSig.
+            public string PlaceNote;
         }
 
-        enum SortKey { Name, Age, CA, PA, FmPa, Growth, Role, Contract, Pos, Club, Nation, Value, PlayerRole, Playing, Training }   // Role: staff jobs; PlayerRole: the role search, Playing: PLAYING TIME, Training: TRAINING ROLES (0.10.23)
+        enum SortKey { Name, Age, CA, PA, FmPa, Growth, Role, Contract, Pos, Club, Nation, Value, PlayerRole, Playing, Training, Similar, CaChange }   // Role: staff jobs; PlayerRole: the role search, Playing: PLAYING TIME, Training: TRAINING ROLES (0.10.23); Similar: SIMILAR, CaChange: CHANGE (0.10.28)
 
         class RowUi
         {
@@ -65,6 +85,9 @@ namespace FM27CAPA
             public Label RoleAb, RolePos, RoleNum;   // role ability, where, NFHub's 1-20 number
             public VisualElement ValueBox;          // VALUE's cell: staff with a training category picked get stars before the text
             public Th.StarRow Stars;
+            public Label Sim;                       // 0.10.28: SIMILAR (shown while a Similar players target is set)
+            public VisualElement SimBar;            // and its Skin value bar (null in Classic)
+            public Label Chg;                       // 0.10.28: CHANGE (shown while FILTERS' CA change is on: HubRisers.cs)
         }
 
         /// Contract end as a sortable number (year * 400 + day of year); int.MaxValue = none (free agent, or no end date).
@@ -175,6 +198,7 @@ namespace FM27CAPA
             SaveShownTab();   // 0.10.20: the shown tab as it is - its place (0.10.17) and the page open in it - for the next open
             CloseDetail();   // its page goes now (FM's requests); the next open shows it again (ShowShownTabPage)
             CloseFilterPanel();
+            CloseCompare("NFHub closed");   // 0.10.28: the picks stay for the next open
             _closeAfterOpen = false;
             ReleaseRowKeys();
             ReleaseBoardAsks();   // the board check's requests in flight (its answers so far stay cached)
@@ -187,12 +211,15 @@ namespace FM27CAPA
             ReleaseSelfTest();
             try { _root?.RemoveFromHierarchy(); } catch { }
             _root = null;
+            _tabsLive = false;   // 0.10.28: from here the shown tab's snapshot (SaveShownTab, above) is its state
             Log.W("NFHub closed - " + reason);
+            MarkTabsDirty("NFHub closed", 0f);   // 0.10.28: tabs.txt on the next frame (no quit hook: FM may close next)
         }
 
         /// Another save was loaded: re-check the person references on the next page shown.
         public static void ResetSession()
         {
+            TabsBeforeSwitch();   // 0.10.28 (ADDENDUM A): the old save's tabs written now, under its own career - before anything below forgets their pages
             CloseDetail();   // its references and link belong to the old save
             ReleaseRowKeys();   // so do the rows' requests (an open hub asks again on its next query)
             _fetchGen++;
@@ -205,8 +232,10 @@ namespace FM27CAPA
             ForgetListNumbers();   // 0.10.23: and the role list's ≈ numbers are worked out again
             ForgetTeam();   // the manager's team is per save
             ForgetMyClub();   // and so is his club (club ids are the save's)
-            ForgetPlace(); _markIdx = -1; _markMode = -1; _detailK = -1;   // the place and the mark were the old save's people (0.10.17)
+            ForgetPlace(); _markIdx = -1; _markMode = -1; _detailK = -1; _markRef = null; _detailRef = null;   // the place and the mark were the old save's people (0.10.17)
             ForgetTabPeople();   // 0.10.20: in every tab (their filters stay, as they always have)
+            ForgetSimilar();   // 0.10.28: but not a Similar players target: the same Index is someone else in the new save
+            ResetCompare();   // 0.10.28: nor Compare's picks (the same reason)
             _clubChecked.Clear(); _clubChecks = _clubMismatches = _clubMismatchLogs = 0;   // the club check again for the new save
             ResetNewgenCheck();   // 0.10.22 check: asked again for the new save
             _selfTested = false;
@@ -214,6 +243,7 @@ namespace FM27CAPA
             _selfTestAt = -1;
             _selfTestTimeouts = 0;
             ReleaseSelfTest();
+            TabsAfterSwitch();   // 0.10.28: D10 (club / league / nation picks by name), the tabs carried into the new save, own presets
         }
 
         static VisualElement _tree;   // built once, re-attached on every open
@@ -234,9 +264,12 @@ namespace FM27CAPA
             Projection.Close();
             ForgetTeam();   // FM's profile may have asked for it under an earlier job (HubProfile)
             ForgetListNumbers();   // 0.10.23: the role list's ≈ numbers again (a match may have been played since: form)
+            _dLiveAt = 0f;   // 0.10.28: a page left open is read live again at once (FM's NFHUB button can land on a tab already showing him)
             _clubRetries = 0; _clubRetryAt = 0f;   // CLUB: a few more tries to find the manager's club
             if (_natStep == 9) _natStep = 0; _natKeptLogged = false;   // NATION (0.10.19): FM is asked again after a timeout
             Game.CheckSessionNow();   // another save loaded since the last look? reset before the first page
+            TabsSavedTick();          // 0.10.28 (T21): a save's tab set due this frame is brought back before the first build
+            _tabsLive = true;         // from here the statics are the shown tab (CaptureShown)
             Game.KickDiscovery();     // 0.10.19: no player list yet - search again now
             ExpireJobs();             // the game moved on since jobs were learned: ask again (board seats stay)
             float top = 54f;
@@ -289,6 +322,8 @@ namespace FM27CAPA
                 content.Add(_sdetailCol);
                 _filterPanel = BuildFilterPanel();   // the big filter screen, over the list
                 content.Add(_filterPanel);
+                _cmpPanel = BuildCompare();   // 0.10.28: Compare, over the list or the page (HubCompare.cs)
+                content.Add(_cmpPanel);
                 body.Add(content);
                 _tree.Add(body);
                 ShowModeSections();
@@ -296,13 +331,22 @@ namespace FM27CAPA
             else ResetRepeatButtons();   // 0.10.18: a hold cut short by the last close must not carry over
             _tree.style.top = new StyleLength(top);
             _root = _tree;
-            main.Add(_root);
-            _root.BringToFront();
+            PlaceRoot(main);   // 0.10.28: right above FM's screens, under FM's menus, dropdowns and dialogs (was: over everything)
+            _layerChecked = false;
             RefreshAll();   // name box, chips, steppers and sort headers show the remembered filters
+            TabsAfterBuild();   // 0.10.28: a tab set brought back while closed - its FIND text and the tree
 
             _panelsAtOpen.Clear();
             foreach (var p in VisiblePanels(main)) _panelsAtOpen.Add(p);
+            _settlePasses = 0;   // 0.10.28: the screen watcher settles again (FmNavigated)
+            _overBaseTaken = false;
+            _overBase.Clear();
+            _overMissing = 0;
+            _fmPopupWas = false;   // an FM menu already open at this open counts as opening (its log line, TabsCheck)
             _openedAt = Time.realtimeSinceStartup;
+            _overLoggedSig = null;   // the base is logged once per open (and again when it changes)
+            _overRetake = null;
+            _tabCheckAt = _openedAt + 60f;   // 0.10.28: the 60 s tabs check (T6)
             PlaceFromTab(ShownTab);   // 0.10.17: back on the page of the row opened last (a trip to FM's profile kept your place); per tab (0.10.20)
             MemReader.RefreshIndexIfOlderThan(300);
             MemReader.RereadIfNewMonth(GameDate.Today);   // 0.10.14: new youth players join in a new in-game month
@@ -336,7 +380,9 @@ namespace FM27CAPA
         /// key blocks it. FM's input dispatcher also checks FMNavigationManager.IsEditingText() (Hooks.cs TypingHooks).
         public static void UpdateTyping()
         {
-            bool t = IsOpen && (HasFocus(_name) || (FilterPanelOpen && (HasFocus(_filterSearch) || FocusedNumBox() != null)));
+            bool mp = false;
+            MyPresetBoxFocused(ref mp);   // 0.10.28: the own-preset name box (Part B, HubSaved.cs hook)
+            bool t = IsOpen && (HasFocus(_name) || (FilterPanelOpen && (HasFocus(_filterSearch) || FocusedNumBox() != null)) || mp);
             if (t == _typing) return;
             _typing = t;
             if (t) BlockFmShortcuts(); else UnblockFmShortcuts();
@@ -401,11 +447,13 @@ namespace FM27CAPA
         public static void Tick(bool escPressed, bool enterPressed = false)
         {
             FaceDropsTick();   // 0.10.23: FM pictures the pages let go of are unbound here, never inside FM's callbacks
+            TabsSavedTick();   // 0.10.28 (own try): a save's first list brings its tab set back - open (a tab switch) or closed (data only)
             if (!IsOpen)
             {
                 // FM dropped our tree without a Close (e.g. its root was rebuilt): release what the
                 // open hub still holds. After a normal Close all of these are already empty.
-                if (_rowKeys.Count > 0 || DetailOpen || _selfTestKey.m_key != 0 || _boardAsks.Count > 0 || _valueAsks.Count > 0 || _natKeys.Count > 0 || _ngAsks.Count > 0 || _ptLearnKeys.Count > 0)
+                if (_rowKeys.Count > 0 || DetailOpen || _selfTestKey.m_key != 0 || _boardAsks.Count > 0 || _valueAsks.Count > 0 || _natKeys.Count > 0 || _ngAsks.Count > 0 || _ptLearnKeys.Count > 0
+                    || _cmpOpen)   // 0.10.28: Compare left open (Close closes it, so this runs once)
                 {
                     try { Close("NFHub detached by FM"); }
                     catch (Exception e) { Log.ErrOnce("Hub detach", e); }
@@ -414,17 +462,39 @@ namespace FM27CAPA
             }
             try
             {
+                // 0.10.28: FM's menus, dropdowns and dialogs show over NFHub now (PlaceRoot): an Esc while one is open - or
+                // was, a frame or two ago (FM closes it on the key before this runs) - is FM's, not NFHub's
+                FmPopupTrack();
+                if (escPressed && _layerAfter != null)
+                {
+                    int ago = Time.frameCount - _fmPopupFrame;   // 0: open now (FmPopupTrack just looked)
+                    if (ago <= 2)
+                    {
+                        escPressed = false;
+                        if (_escToFmLogs++ < 3)
+                            Log.W(ago == 0 ? $"key: Esc left to FM's open {_fmPopupWhat} (NFHub stays as it is)"
+                                           : $"key: Esc left to FM - its {_fmPopupWhat} closed on the key {ago} frame(s) before NFHub saw it (NFHub stays as it is)");
+                    }
+                }
                 NumBoxTick(enterPressed, escPressed);   // 0.10.18: the steppers' number boxes, before Esc (it cancels an edit in a box)
+                bool taken = false;
+                MyPresetKeys(enterPressed, escPressed, ref taken);   // 0.10.28: the own-preset save strip's keys (Part B, HubSaved.cs hook)
                 if (escPressed)
                 {
                     if (CancelNumBoxEdit()) { }   // 0.10.18: Esc in a number box drops the edit
                     else if (EscEndedNumBoxEdit()) { }   // 0.10.21: ...also when Unity's box took the key first
+                    else if (taken) { }   // 0.10.28: Esc closed the save strip only
                     else if (FilterPanelOpen) DoneFilterPanel();   // Esc closes the filter screen first (over a page: back to it)
+                    else if (CompareOpen) CloseCompare("Esc");   // 0.10.28: then Compare (back to the page or the list under it)
                     else if (DetailOpen) CloseDetail();       // then the player detail (back to the results)
                     else { Close("Esc"); return; }
+                    // 0.10.28: FM gets the same key (its Esc is Navigation/CloseCardPC, Global/Cancel): if it closes the
+                    // profile under NFHub on it, that's not the user moving FM - the screen watcher settles again
+                    ReSettle();
                 }
                 float now = Time.realtimeSinceStartup;
                 FilterPanelTick();   // the filter screen's search box narrows it as the user types
+                CompareTick(now);   // 0.10.28: Compare follows a new player list / in-game date; FM's values as rows and pages get them
                 RoleCellsTick(now);   // 0.10.23: the ROLE column's ≈ numbers follow the team, FM's date and the check
                 BoardTick(now);   // staff mode: who on the next pages sits on a board (they drop out of the list)
                 ValueTick(now);   // VALUE sort: FM's values for the whole list, then the list sorted by them
@@ -444,8 +514,10 @@ namespace FM27CAPA
                         if (++_nameLogs <= 5) Log.W($"NFHub name box: '{v}'");
                     }
                 }
-                // 0.10.20: a new tab made before the list was read gets WOMEN now if every player is a woman (else MEN stays)
-                if (_gender == NewTabWaits && MemReader.All != null)
+                // 0.10.20: a new tab made before the list was read gets WOMEN now if every player is a woman (else MEN stays).
+                // review R3-1: only once TabsSavedTick handled this list (it can be published mid-frame, after the top of
+                // Tick): the tabs' plan sees them as they were, not with this frame's gender
+                if (_gender == NewTabWaits && MemReader.All != null && MemReader.IndexVersion == _tabListVer)
                 {
                     _gender = NewTabGender();
                     if (_gender != 1) { PaintGender(); RefreshTree(); _dirty = true; }
@@ -454,8 +526,10 @@ namespace FM27CAPA
                 if (!ReferenceEquals(MemReader.All, _queriedAll)) _autoDirty = true;
                 if (_staffMode && !ReferenceEquals(MemReader.Staff, _queriedStaff)) _autoDirty = true;
                 if (MemReader.ListedStamp != _listedAtQuery && (F.LoanListed || F.TransferListed || _sort == SortKey.Playing) && !_staffMode) _autoDirty = true;   // listings read again
+                if (!_staffMode && F.TooGood && !OneClub && TooGoodKey() != _tgKeyQ) _autoDirty = true;   // 0.10.28: your club, its level or the rule changed (HubTooGood.cs)
                 if (GameDate.Today != _dateAtQuery) _autoDirty = true;      // ages became available or moved on (age filter, growth from 28)
                 if (Game.CanMakeReferences != _refsAtRender && !_dirty && !_autoDirty) RenderPage(); // club/nation/value on or off
+                TabPageWaitTick();   // 0.10.28 (T22): a page held while the list was read opens again now it is there
                 if ((_dirty || _autoDirty) && now >= _nextQuery)
                 {
                     bool keepPage = !_dirty;
@@ -472,54 +546,494 @@ namespace FM27CAPA
                 {
                     _nextWatch = now + 0.3f;
                     var main = Ui.MainRoot();
-                    if (now - _openedAt < 0.75f)
+                    if (now - _openedAt < 0.75f || _settlePasses < 3)
                     {
-                        // panels can still be finishing a transition right after the click: re-snapshot
+                        // panels can still be finishing a transition right after the click: re-snapshot (0.10.28: at
+                        // least 3 passes too, so a slow frame can't skip it)
+                        _settlePasses++;
                         if (!(main is null)) foreach (var p in VisiblePanels(main)) _panelsAtOpen.Add(p);
                     }
                     else
                     {
                         var moved = FmNavigated();
-                        if (moved != null) { Close("FM navigated: new panel " + moved); return; }
+                        if (moved != null) { Close("FM navigated: " + moved); return; }
                     }
                     UpdateStatus();
                     CheckSelfTestTimeout(now);
+                    if (!_layerChecked && now - _openedAt >= 1f)   // 0.10.28: laid out by now - do clicks on NFHub reach it?
+                    {
+                        try { LayerClickCheck(); }
+                        catch (Exception e) { _layerChecked = true; Log.ErrOnce("NFHub layer click check", e); }
+                    }
+                    if (now >= _tabCheckAt) { _tabCheckAt = now + 60f; TabsCheck(); }   // 0.10.28 (T6): tabs.txt when the tabs changed (own try)
+                    // 0.10.28: the FILTERS note of Too good for club follows the club / rule also with the switch off (no
+                    // query then re-runs it); its own text check keeps an unchanged note from being set again
+                    if (FilterPanelOpen)
+                    {
+                        try { UpdateTooGoodNote(); }
+                        catch (Exception e) { Log.ErrOnce("NFHub too good note tick", e); }
+                    }
                 }
             }
             catch (Exception e) { Log.ErrOnce("Hub tick", e); }
         }
 
+        /// FM's shown screens: the panels in FM's screen layers (FmWatchLayers) that are on screen. Since FM's 9 Dec 2026
+        /// update FM no longer marks them '.panel--visible' (0 of the 10 UI dumps after it have the class; every one before
+        /// it does), so NFHub looks at the layers' own children (FM keeps one Panel per layer there: #SquadScreen in
+        /// #MenuBody, #PlayerReport in #ReportBody, ...; a hidden one sits at x -50000 with no size). Before 0.10.28 the
+        /// old class test found nothing after that update, and FM moving to another screen no longer closed NFHub.
         static List<IntPtr> VisiblePanels(VisualElement main)
         {
             var res = new List<IntPtr>();
+            foreach (var s in ScreenPanels(main)) if (s.Shown) res.Add(s.Ptr);
+            return res;
+        }
+
+        /// The screen layers watched: FM's screens and profiles (all under NFHub). Not FM's top bar, its pop-up layers
+        /// (a menu, the Save processing card, a Quit? dialog, a loading screen don't close NFHub) or the watermark.
+        static readonly string[] FmWatchLayers = { "FullscreenMatchSimulation", "MenuBody", "MenuBodyMatch", "Menu", "ReportBody", "Report", "CardBody", "Card" };
+        /// Of those, the ones FM opens over a screen and closes again (a profile, a tool): one closing while NFHub is open
+        /// is the user moving FM too (FM's Back, a top-bar tab of the screen under it). Not #CardBody / #Card: empty in
+        /// every UI dump, so what FM shows there (and whether it goes away by itself) isn't known.
+        static readonly string[] FmOverLayers = { "ReportBody", "Report" };
+
+        struct ScreenPanel { public IntPtr Ptr; public string Name, Layer; public bool Shown, Over; }
+
+        /// FM's screen panels now: the '.panel' children of the watched layers that are there (displayed, visible, 50 px
+        /// or bigger, not parked off screen). Shown: also not faded out (opacity) - FM cross-fades screens.
+        static List<ScreenPanel> ScreenPanels(VisualElement main)
+        {
+            var res = new List<ScreenPanel>();
+            if (main is null) return res;
             try
             {
-                var l = UQueryExtensions.Query(main, null, "panel--visible").ToList();
-                for (int i = 0; i < l.Count; i++) res.Add(l[i].Pointer);
+                int n = main.hierarchy.childCount;
+                for (int i = 0; i < n; i++)
+                {
+                    var layer = main.hierarchy.ElementAt(i);
+                    if (layer is null || Ui.Same(layer, _root)) continue;
+                    string ln = null;
+                    try { ln = layer.name; } catch { }
+                    if (ln == null || Array.IndexOf(FmWatchLayers, ln) < 0) continue;
+                    bool over = Array.IndexOf(FmOverLayers, ln) >= 0;
+                    int m = layer.hierarchy.childCount;
+                    for (int j = 0; j < m; j++)
+                    {
+                        var c = layer.hierarchy.ElementAt(j);
+                        // only FM's screen panels (every child of these layers in the 17 UI dumps is 'Panel .panel'):
+                        // a menu or tip FM might put in one of them must not count as a new screen
+                        if (c is null || !c.ClassListContains("panel") || !Present(c, 50f)) continue;
+                        string cn = null;
+                        try { cn = c.name; } catch { }
+                        res.Add(new ScreenPanel
+                        {
+                            Ptr = c.Pointer,
+                            Name = string.IsNullOrEmpty(cn) ? "(unnamed in #" + ln + ")" : cn,
+                            Layer = ln,
+                            Shown = Shown(c, 50f),
+                            Over = over,
+                        });
+                    }
+                }
             }
             catch { }
             return res;
         }
 
-        /// The user clicked one of FM's own tabs/links: a new screen panel appeared.
-        /// Returns the new panel's name (for the log), or null.
+        /// e is on screen: displayed, visible, at least min px each way, not parked off screen (FM's hidden panels sit at
+        /// x -50000). Opacity not looked at.
+        static bool Present(VisualElement e, float min)
+        {
+            if (e is null) return false;
+            try
+            {
+                var b = e.worldBound;
+                if (float.IsNaN(b.width) || float.IsNaN(b.x) || b.width < min || b.height < min || b.x < -10000f || b.y < -10000f) return false;
+                var rs = e.resolvedStyle;
+                return rs.display != DisplayStyle.None && rs.visibility != Visibility.Hidden;
+            }
+            catch { return false; }
+        }
+
+        /// Present and not faded out.
+        static bool Shown(VisualElement e, float min)
+        {
+            if (!Present(e, min)) return false;
+            try { return e.resolvedStyle.opacity > 0.01f; }
+            catch { return false; }
+        }
+
+        static int _settlePasses;   // watch passes since open that re-took the snapshot (at least 3, and 0.75 s)
+        static float _overHoldUntil;   // the base is taken again after this (FM's processing card, an Esc NFHub used)
+        static string _overRetake;   // why the base is being taken again, for its log line (null: first one this open)
+        static string _overLoggedSig;   // the base logged last in this open
+        static int _overBaseLogs;
+
+        /// NFHub used an Esc and stays open (FM got the key too): the base is taken again 0.9 s later, so a profile FM
+        /// closes on that key just drops out of it. The new-panel rule keeps running (an FM tab clicked meanwhile
+        /// still closes NFHub). Not known: whether FM's Esc can bring up a new FM screen under NFHub (it would close it).
+        static void ReSettle()
+        {
+            _overBaseTaken = false;
+            _overBase.Clear();
+            _overMissing = 0;
+            _overHoldUntil = Math.Max(_overHoldUntil, Time.realtimeSinceStartup + 0.9f);
+            _overRetake = "after an Esc";
+        }
+        static readonly List<ScreenPanel> _overBase = new();   // the profiles / tools over FM's screen once settled
+        static bool _overBaseTaken;
+        static int _overMissing;   // watch passes in a row a _overBase panel was gone
+
+        /// The user moved FM to another screen (an FM tab, link, menu item, search result, Back): a new screen panel
+        /// appeared, or a profile / tool NFHub was opened over has closed (gone or parked on 2 watch passes in a row - a
+        /// fade alone doesn't count). Returns what happened (for the log), or null.
         static string FmNavigated()
         {
             var main = Ui.MainRoot();
             if (main is null) return null;
             try
             {
-                var l = UQueryExtensions.Query(main, null, "panel--visible").ToList();
-                for (int i = 0; i < l.Count; i++)
-                    if (!_panelsAtOpen.Contains(l[i].Pointer))
-                    {
-                        string n = null;
-                        try { n = l[i].name; } catch { }
-                        return string.IsNullOrEmpty(n) ? "(unnamed)" : n;
-                    }
+                var now = ScreenPanels(main);
+                foreach (var s in now)
+                    if (s.Shown && !_panelsAtOpen.Contains(s.Ptr)) return "new panel " + s.Name;
+                // FM's processing card (Continue, Save) or a loading screen up: FM may close a profile itself then - the
+                // base is taken again 0.6 s after it is gone (a profile closed meanwhile just drops out)
+                float t0 = Time.realtimeSinceStartup;
+                FindPopupLayers(main);
+                if (AnyShownChild(_procLayer) || AnyShownChild(_loadLayer))
+                {
+                    _overHoldUntil = Math.Max(_overHoldUntil, t0 + 0.6f);
+                    _overRetake = "after FM's processing card";
+                }
+                if (t0 < _overHoldUntil) { _overBaseTaken = false; _overBase.Clear(); _overMissing = 0; return null; }
+                // FM's whole screen gone (window minimized, display change): not the user moving FM - wait (and take no
+                // base then: it would be empty and watch nothing)
+                bool under = false;
+                foreach (var s in now) if (!s.Over) { under = true; break; }
+                if (!under) return null;
+                if (!_overBaseTaken)
+                {
+                    _overBaseTaken = true;
+                    _overBase.Clear();
+                    foreach (var s in now) if (s.Over && s.Shown) _overBase.Add(s);   // one the user can see (not one fading out)
+                    _overMissing = 0;
+                    string sig = string.Join(",", _overBase.Select(b => b.Ptr.ToString()));
+                    if (_overBase.Count > 0 && sig != _overLoggedSig && _overBaseLogs++ < 30)
+                        Log.W("NFHub watch: over " + string.Join(", ", _overBase.Select(b => b.Name + " (#" + b.Layer + ")"))
+                            + (_overRetake != null ? " (taken again " + _overRetake + ")" : "") + " - NFHub closes when FM closes it (FM's Back)");
+                    _overLoggedSig = sig;
+                    _overRetake = null;
+                    return null;
+                }
+                string gone = null;
+                foreach (var b in _overBase)
+                {
+                    bool there = false;
+                    foreach (var s in now) if (s.Ptr == b.Ptr) { there = true; break; }
+                    if (!there) { gone = b.Name; break; }
+                }
+                if (gone == null) { _overMissing = 0; return null; }
+                if (++_overMissing < 2) return null;
+                return gone + " closed (FM's Back or another screen)";
             }
             catch { }
             return null;
+        }
+
+        // ------------------------------------------------------------ where NFHub sits among FM's layers (0.10.28)
+
+        /// FM's main screen is a stack of layers, bottom to top (the UI dumps): ... #MenuTitle (the top bar), #MenuBody (a
+        /// screen), #MenuBodyMatch, #Menu, #ReportBody / #Report (a profile), #CardBody / #Card, then FM's pop-up layers:
+        /// #Overlay, #Tooltip, #Ribbon, #Tutorial, #ModalDialog (Quit game?), #Notification, #ProcessingCard, the loading
+        /// screens, #Watermark / #Version and #FloatingElement (the top-bar menus - the gear's Save / Quit -, dropdowns and
+        /// hover cards). NFHub goes right above the highest screen layer found, so FM's pop-ups stay over it. Before 0.10.28
+        /// it went over everything: the gear's menu opened behind it (you had to close NFHub to see it).
+        static readonly string[] FmScreenLayers = { "MenuTitle", "MenuBody", "MenuBodyMatch", "Menu", "ReportBody", "Report", "CardBody", "Card" };
+        /// FM's short-lived layers over NFHub: while one is up FM blocks its own screens too, on purpose. The click check
+        /// only logs them; FmPopupFind looks at two of them.
+        static readonly string[] FmPopupLayers = { "FloatingElement", "ModalDialog", "Notification", "ProcessingCard", "LoadingScreen", "ProfanityLoadingScreen", "Tutorial" };
+        static bool _layerLogged, _layerOkLogged;
+        static int _layerTopLogs;
+        static bool _layerChecked;   // this open: LayerClickCheck ran
+        static string _layerAfter;   // the FM layer NFHub went right above on this open (null: over everything)
+
+        /// Attaches _root to FM's main root at its place (above). No screen layer found (another FM build): over everything,
+        /// as before.
+        static void PlaceRoot(VisualElement main)
+        {
+            try { if (!(_root.hierarchy.parent is null)) _root.RemoveFromHierarchy(); } catch { }
+            _layerAfter = null;
+            int at = -1;
+            try
+            {
+                int n = main.hierarchy.childCount;
+                for (int i = 0; i < n; i++)
+                {
+                    string nm = null;
+                    try { nm = main.hierarchy.ElementAt(i).name; } catch { }
+                    if (nm != null && Array.IndexOf(FmScreenLayers, nm) >= 0) { at = i; _layerAfter = nm; }
+                }
+                if (at >= 0) main.hierarchy.Insert(at + 1, _root);
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub layer place", e); at = -1; _layerAfter = null; }
+            if (at < 0 || !Ui.Attached(_root))
+            {
+                _layerAfter = null;
+                try { if (!(_root.hierarchy.parent is null)) _root.RemoveFromHierarchy(); } catch { }
+                main.Add(_root);
+                _root.BringToFront();
+            }
+            if (_layerLogged) return;
+            _layerLogged = true;
+            if (_layerAfter == null)
+            {
+                Log.W("NFHub layer: none of FM's screen layers found - over every FM layer, as before 1.0.0 (FM's menus open behind NFHub)");
+                return;
+            }
+            var above = new List<string>();
+            var own = new List<string>();
+            try
+            {
+                int n = main.hierarchy.childCount;
+                bool past = false;
+                for (int i = 0; i < n; i++)
+                {
+                    var c = main.hierarchy.ElementAt(i);
+                    if (Ui.Same(c, _root)) { past = true; continue; }
+                    if (!past) continue;
+                    string nm = null;
+                    try { nm = c.name; } catch { }
+                    if (!string.IsNullOrEmpty(nm) && (nm.StartsWith("nfhub") || nm.StartsWith("capa"))) own.Add("#" + nm);
+                    else above.Add(string.IsNullOrEmpty(nm) ? "(unnamed)" : "#" + nm);
+                }
+            }
+            catch { }
+            Log.W($"NFHub layer: right above FM's #{_layerAfter}, under {above.Count} layers ({string.Join(" ", above.Take(14))}{(above.Count > 14 ? " ..." : "")})"
+                + (own.Count > 0 ? $" and NFHub's own {string.Join(" ", own)}" : "") + " - FM's menus, dropdowns and dialogs show over NFHub");
+        }
+
+        /// Once per open, 1 s in (laid out; put off while an FM menu, tip or dialog is up): do clicks on NFHub reach it?
+        /// Five points - the middle and the four corners 12 px in (NFHub's own padding there). When one FM layer over NFHub
+        /// (not a short-lived pop-up layer) takes 3 or more of them, NFHub goes over every FM layer for this open (FM's
+        /// menus then open behind it, as before 0.10.28); anything smaller is only logged.
+        static void LayerClickCheck()
+        {
+            if (_layerAfter == null || _root?.panel is null) { _layerChecked = true; return; }
+            var main = Ui.MainRoot();
+            if (main is null) { _layerChecked = true; return; }
+            if (FmPopupBusy(main)) return;   // again at the next 0.3 s watch
+            _layerChecked = true;
+            var r = _root.worldBound;
+            if (float.IsNaN(r.width) || r.width < 200f || r.height < 200f) return;
+            int rootAt = LayerIndex(main, _root);
+            if (rootAt < 0) return;
+            var pts = new[]
+            {
+                r.center, new Vector2(r.xMin + 12f, r.yMin + 12f), new Vector2(r.xMax - 12f, r.yMin + 12f),
+                new Vector2(r.xMin + 12f, r.yMax - 12f), new Vector2(r.xMax - 12f, r.yMax - 12f),
+            };
+            var notes = new List<string>();
+            var byLayer = new Dictionary<int, int>();
+            string topWho = null;
+            int topLayer = -1, reached = 0;
+            foreach (var p in pts)
+            {
+                var hit = _root.panel.Pick(p);
+                if (hit is null || Within(hit, _root)) { reached++; continue; }
+                string who = Who(hit);
+                int li = LayerIndex(main, hit);
+                if (li < 0) { notes.Add($"{who} at ({p.x:0},{p.y:0}), in another UI document drawn over FM's"); continue; }
+                if (li < rootAt) { notes.Add($"{who} at ({p.x:0},{p.y:0}), under NFHub"); continue; }
+                string ln = null;
+                try { ln = main.hierarchy.ElementAt(li).name; } catch { }
+                if (ln != null && Array.IndexOf(FmPopupLayers, ln) >= 0) { notes.Add($"{who} at ({p.x:0},{p.y:0}), an FM pop-up layer (left as it is)"); continue; }
+                notes.Add($"{who} at ({p.x:0},{p.y:0})");
+                byLayer[li] = byLayer.TryGetValue(li, out int k) ? k + 1 : 1;
+                if (byLayer[li] >= 3 && topLayer < 0) { topLayer = li; topWho = who; }
+            }
+            if (topLayer >= 0)
+            {
+                _layerAfter = null;
+                _root.BringToFront();
+                if (_layerTopLogs++ < 3)
+                    Log.W($"NFHub layer: FM's {topWho} lies over NFHub and takes its clicks at {byLayer[topLayer]} of {pts.Length} points - NFHub goes over every FM layer for this open (FM's menus open behind it until it is closed)");
+                return;
+            }
+            if (notes.Count > 0) Log.W($"NFHub layer check: {reached} of {pts.Length} points reach NFHub; over it: {string.Join("; ", notes)}");
+            else if (!_layerOkLogged) { _layerOkLogged = true; Log.W($"NFHub layer check: clicks reach NFHub at all {pts.Length} points (it sits right above FM's #{_layerAfter})"); }
+        }
+
+        // ------------------------------------------------------------ FM's menus and dialogs over NFHub (0.10.28)
+
+        static VisualElement _floatLayer, _modalLayer;   // FM's #FloatingElement and #ModalDialog, found by name
+        static VisualElement _procLayer, _loadLayer;   // and #ProcessingCard, #LoadingScreen (FmNavigated)
+        static IntPtr _popupLayersOf;   // the main root they were looked up in
+        static int _popupLayersCount = -1;   // and its child count then
+        static int _fmPopupFrame = -1000;   // the last frame an FM menu, dropdown or dialog was seen open
+        static bool _fmPopupWas;
+        static string _fmPopupWhat;   // "Type #name .class (in #layer)" of the one open last, for the log
+        static int _escToFmLogs, _popupSeenLogs;
+
+        /// Every frame while NFHub is open, before its Esc rule: notes the frame an FM menu / dropdown / dialog is open.
+        /// FM closes its menu on Esc in its input update, before NFHub's Update sees the key (FM took Esc first 3 of 3
+        /// and 5 of 5 times in the number-box tests): the frame before tells NFHub the Esc was FM's.
+        static void FmPopupTrack()
+        {
+            if (_layerAfter == null) { _fmPopupWas = false; return; }
+            var open = FmPopupFind();
+            if (!(open is null))
+            {
+                _fmPopupFrame = Time.frameCount;
+                if (!_fmPopupWas)
+                {
+                    _fmPopupWhat = Who(open);   // the text only when it opens, not every frame it stays open
+                    if (_popupSeenLogs++ < 5) Log.W($"NFHub: FM's {_fmPopupWhat} opened over NFHub");
+                    // the gear's Quit Game is two clicks away now: the shown tab goes to tabs.txt first (only when it changed;
+                    // TabsCheck has its own try)
+                    TabsCheck("FM menu opened");
+                }
+            }
+            _fmPopupWas = !(open is null);
+        }
+
+        /// An FM menu, dropdown or dialog open over NFHub: a child of a .floating-element-root in #FloatingElement that
+        /// is not a hover tip (.sitooltip-floating-element), or anything shown in #ModalDialog. Cheap when none is open
+        /// (two child counts). Null: none.
+        static VisualElement FmPopupFind()
+        {
+            try
+            {
+                var main = Ui.MainRoot();
+                if (main is null) return null;
+                FindPopupLayers(main);
+                if (!(_floatLayer is null) && _floatLayer.hierarchy.childCount > 0)
+                {
+                    int n = _floatLayer.hierarchy.childCount;
+                    for (int i = 0; i < n; i++)
+                    {
+                        var c = _floatLayer.hierarchy.ElementAt(i);
+                        if (c is null) continue;
+                        if (c.ClassListContains("floating-element-root"))
+                        {
+                            if (!Shown(c, 4f)) continue;   // a root fading out: its menu is closing
+                            int m = c.hierarchy.childCount;
+                            for (int j = 0; j < m; j++)
+                            {
+                                var g = c.hierarchy.ElementAt(j);
+                                if (g is null || g.ClassListContains("sitooltip-floating-element") || !Shown(g, 4f)) continue;
+                                return g;
+                            }
+                        }
+                        else if (!c.ClassListContains("sitooltip-floating-element") && Shown(c, 4f)) return c;
+                    }
+                }
+                if (!(_modalLayer is null) && _modalLayer.hierarchy.childCount > 0)
+                {
+                    int n = _modalLayer.hierarchy.childCount;
+                    for (int i = 0; i < n; i++)
+                    {
+                        var c = _modalLayer.hierarchy.ElementAt(i);
+                        if (Shown(c, 4f)) return c;
+                    }
+                }
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub FM popup check", e); }
+            return null;
+        }
+
+        /// Anything shown in FM's menu / dialog layers now (a hover tip too), or a menu open a moment ago: the click check
+        /// waits. A dialog FM keeps parked there (x -50000, like its processing card) doesn't count.
+        static bool FmPopupBusy(VisualElement main)
+        {
+            try
+            {
+                if (Time.frameCount - _fmPopupFrame <= 10) return true;
+                FindPopupLayers(main);
+                return AnyShownChild(_floatLayer) || AnyShownChild(_modalLayer);
+            }
+            catch { }
+            return false;
+        }
+
+        static bool AnyShownChild(VisualElement layer)
+        {
+            if (layer is null) return false;
+            int n = layer.hierarchy.childCount;
+            for (int i = 0; i < n; i++)
+                if (Shown(layer.hierarchy.ElementAt(i), 4f)) return true;
+            return false;
+        }
+
+        /// Looks the two layers up again only when FM's main root or its child count changed, or one of them left it.
+        static void FindPopupLayers(VisualElement main)
+        {
+            int count = main.hierarchy.childCount;
+            if (main.Pointer == _popupLayersOf && count == _popupLayersCount
+                && (_floatLayer is null || Ui.Same(_floatLayer.hierarchy.parent, main))
+                && (_modalLayer is null || Ui.Same(_modalLayer.hierarchy.parent, main))
+                && (_procLayer is null || Ui.Same(_procLayer.hierarchy.parent, main))
+                && (_loadLayer is null || Ui.Same(_loadLayer.hierarchy.parent, main))) return;
+            _popupLayersOf = main.Pointer;
+            _popupLayersCount = count;
+            _floatLayer = null; _modalLayer = null; _procLayer = null; _loadLayer = null;
+            for (int i = 0; i < count; i++)
+            {
+                var c = main.hierarchy.ElementAt(i);
+                string nm = null;
+                try { nm = c.name; } catch { }
+                if (nm == "FloatingElement") _floatLayer = c;
+                else if (nm == "ModalDialog") _modalLayer = c;
+                else if (nm == "ProcessingCard") _procLayer = c;
+                else if (nm == "LoadingScreen") _loadLayer = c;
+            }
+        }
+
+        /// The place among main's children of the layer e is in (e itself when it is one); -1: not under main.
+        static int LayerIndex(VisualElement main, VisualElement e)
+        {
+            if (main is null || e is null) return -1;
+            VisualElement layer = null;
+            for (var x = e; !(x is null); x = x.hierarchy.parent)
+                if (Ui.Same(x.hierarchy.parent, main)) { layer = x; break; }
+            if (layer is null) return -1;
+            int n = main.hierarchy.childCount;
+            for (int i = 0; i < n; i++)
+                if (Ui.Same(main.hierarchy.ElementAt(i), layer)) return i;
+            return -1;
+        }
+
+        static bool Within(VisualElement e, VisualElement root)
+        {
+            for (var x = e; !(x is null); x = x.hierarchy.parent)
+                if (Ui.Same(x, root)) return true;
+            return false;
+        }
+
+        /// "Type #name .class (in #layer)" of an FM element, for the log.
+        static string Who(VisualElement e)
+        {
+            var sb = new StringBuilder();
+            try { sb.Append(e.GetIl2CppType().Name); } catch { sb.Append("element"); }
+            try { if (!string.IsNullOrEmpty(e.name)) sb.Append(" #").Append(e.name); } catch { }
+            try
+            {
+                var cl = e.classList;
+                if (!(cl is null) && cl.Count > 0) sb.Append(" .").Append(cl[0]);
+            }
+            catch { }
+            try
+            {
+                var main = Ui.MainRoot();
+                VisualElement layer = null;
+                for (var x = e; !(x is null); x = x.hierarchy.parent)
+                {
+                    if (Ui.Same(x.hierarchy.parent, main)) { layer = x; break; }
+                }
+                if (!(layer is null) && !Ui.Same(layer, e)) sb.Append(" (in #").Append(layer.name).Append(')');
+            }
+            catch { }
+            return sb.ToString();
         }
 
         // ------------------------------------------------------------ query
@@ -533,9 +1047,18 @@ namespace FM27CAPA
             _queriedAll = all;
             _dateAtQuery = GameDate.Today;
             _listedAtQuery = MemReader.ListedStamp;
+            var tg = TooGoodPrepare(all);   // 0.10.28, Too good for club: your club and its level, once per query (null: off, CLUB, no list)
+            // 0.10.28, Similar players: the shown list's target (built again, with every score, when he, his position, the
+            // list or the role tables' state changed). Its sort goes when the target went or isn't in the list read now -
+            // not while the list is still being read
+            var sim = SimPrepare(all);
+            // 0.10.28, Risers and fallers: CHANGE sorts while FILTERS' CA change is on; off, the sort goes back first (ChgOffSort
+            // may give SIMILAR or ROLE: the two lines below check those again)
+            if (_sort == SortKey.CaChange && (_staffMode || F.ChangeDir == 0)) SetSort(ChgOffSort, true);
+            if (_sort == SortKey.Similar && (F.SimIdx < 0 || (all != null && sim == null))) SortBack(SimOffSort);
             // 0.10.23, before sorting: the role went (a chip, a preset, a tab) or the tables don't match this FM - not while the
             // list is still being read (no list: RoleModelOk is false then, and the sort would be lost for good)
-            if (_sort == SortKey.PlayerRole && (F.RolePhase < 0 || RoleTablesOff)) SetSort(RoleOffSort, true);
+            if (_sort == SortKey.PlayerRole && (F.RolePhase < 0 || RoleTablesOff)) SortBack(RoleOffSort);
             var res = new List<PlayerInfo>(4096);
             bool natList = NationList;   // 0.10.19: CLUB for a national-team manager = his nation's players
             int onlyClub = _clubMode && !natList ? _myClub : -2;   // CLUB: the manager's club; none until it is known (-1 would be the free agents)
@@ -573,23 +1096,38 @@ namespace FM27CAPA
                 bool roleOn = RoleSearchOn(F), roleIp = F.RolePhase == 0;
                 int roleBit = F.RoleBit, roleMask = roleOn ? RoleMaskOf(F) : 0, roleKey = roleOn ? RoleKeyOf(F, roleMask) : 0, roleMin = F.RoleMin, scored = 0;
                 var roleSw = roleOn ? System.Diagnostics.Stopwatch.StartNew() : null;
+                int simScored = 0;   // 0.10.28: Similar players, scored the role search's way (last test, kept on PlayerInfo)
+                var simSw = sim != null ? System.Diagnostics.Stopwatch.StartNew() : null;
+                // 0.10.28, Risers / Fallers: CA up / down by at least ChangeMin since the earlier reading (PlayerInfo.CaChg, set
+                // when the list was read). No earlier reading: every player is NoChg, so the list is empty (the note says why)
+                int chgDir = F.ChangeDir, chgMin = Math.Max(1, F.ChangeMin);
+                // 0.10.28, New youth (the intake radar, HubIntake.cs): above the anchor reading's newest newgen; no anchor (no
+                // earlier reading, history off...): nobody - the chip and FILTERS' note say why
+                var intakeRule = F.Intake ? IntakeNow() : null;
                 foreach (var p in all)
                 {
                     if (onlyClub >= 0 && p.Club != onlyClub && p.ContractClub != onlyClub) continue;   // at the club, or its own player out on loan
                     if (onlyNation >= 0 && p.Nation != onlyNation) continue;   // NATION: his first nationality
                     if (!OneClub && !GenderOk(p.Female)) continue;   // MEN / WOMEN / ALL (0.10.8)
                     if (F.Newgens && !p.Newgen) continue;   // 0.10.22: Newgens only (CLUB too: the club's own intake)
+                    if (intakeRule != null && !IntakeKeep(p, intakeRule)) continue;   // 0.10.28: New youth (CLUB too: the club's own)
                     var r = p.Rec;
                     if (r.CA < F.CaMin || r.CA > F.CaMax || r.PA < F.PaMin || r.PA > F.PaMax) continue;
                     var age = needAge ? GameDate.AgeOf(r) : null;
                     int room = Model.GrowthRoom(r.CA, r.PA, age);
                     if (F.GrowthMin > 0 && room < F.GrowthMin) continue;
+                    if (chgDir >= 2)
+                    {
+                        int c = p.CaChg;
+                        if (c == PlayerInfo.NoChg || (chgDir == 2 ? c < chgMin : c > -chgMin)) continue;
+                    }
                     // past growing age FM's estimate is just the current ability: true PA minus it would only
                     // repeat PA - CA (ability lost or never reached), not something FM's scouts miss
                     if (F.UnderMin > 0 && (Model.PastGrowth(age) || r.PerceivedPA <= 0 || r.PA - r.PerceivedPA < F.UnderMin)) continue;
                     if (nations != null && !nations.Contains(p.Nation)) continue;
                     if ((clubs != null || leagues != null) && !(clubs != null && clubs.Contains(p.Club)) && !(leagues != null && InLeagues(p, leagues))) continue;
                     if (F.FreeAgents && !OneClub && p.Club >= 0) continue;
+                    if (tg != null && !TooGoodKeeps(tg, p)) continue;   // 0.10.28: Too good for club (HubTooGood.cs)
                     if (F.LoanListed && (p.Listed & PlayerInfo.ListedLoan) == 0) continue;
                     if (F.TransferListed && (p.Listed & PlayerInfo.ListedTransfer) == 0) continue;
                     if (F.Loans != 0)   // 0.10.17; CLUB: only the club's own players out on loan (not those it borrowed)
@@ -634,13 +1172,34 @@ namespace FM27CAPA
                         }
                         if (p.RoleScore < 0 || (roleMin > 0 && RoleModel.Ability(p.RoleScore) < roleMin)) continue;
                     }
+                    if (sim != null)   // 0.10.28, the very last test: only the players every other filter keeps are scored
+                    {
+                        if (p.Index == sim.Index) continue;   // not himself (he is Compare's first player)
+                        if (p.SimKey != _simStamp)
+                        {
+                            p.SimScore = Similar.Score10(sim, r, p.Female);
+                            p.SimKey = _simStamp;
+                            simScored++;
+                        }
+                        if (p.SimScore < 0) continue;   // a keeper and an outfielder, a man and a woman
+                    }
                     res.Add(p);
                     if (grow != null) grow[p] = room;
                 }
+                int roleKept = res.Count;   // 0.10.28: the role search's line gives what the filters kept, not the Similar cap
+                double capMs = 0;           // ...nor the cap's time
+                if (sim != null)
+                {
+                    double t0 = roleSw?.Elapsed.TotalMilliseconds ?? 0;
+                    CapSimilar(res, sim, all.Length, simScored, simSw);   // 0.10.28: the most alike kept (HubSimilarTop), then the user's sort
+                    if (roleSw != null) capMs = roleSw.Elapsed.TotalMilliseconds - t0;
+                }
                 res.Sort(Comparer(grow));
-                if (roleOn) LogRoleQuery(roleKey, roleMask, res.Count, all.Length, scored, roleSw.Elapsed.TotalMilliseconds);
+                if (roleOn) LogRoleQuery(roleKey, roleMask, roleKept, all.Length, scored, roleSw.Elapsed.TotalMilliseconds - capMs);
+                if (tg != null) LogTooGood(tg);   // 0.10.28: once per new reference, with this query's tallies
             }
             _results = res;
+            if (all != null) NoteAllPlaces();   // 0.10.28 (T11): every tab's club / league / nation picks by name, for a save switch
             ValueQueried(res);   // VALUE sort: which values FM still has to give (the list is sorted again once they are in)
             if (!keepPage) { _page = 0; _scrollTop = true; }   // RenderPage clamps a kept page to the new result count
             if (_placeOnOpen) PlaceOnOpen();
@@ -714,6 +1273,8 @@ namespace FM27CAPA
                 SortKey.Value => (a, b) => ValueKey(a).CompareTo(ValueKey(b)),
                 SortKey.PlayerRole => (a, b) => a.RoleScore.CompareTo(b.RoleScore),   // 0.10.23: the score, not the rounded ability (fewer ties)
                 SortKey.Playing => (a, b) => PlayKey(a).CompareTo(PlayKey(b)),   // 0.10.23: FM's order, Star Player highest
+                SortKey.Similar => (a, b) => a.SimScore.CompareTo(b.SimScore),   // 0.10.28: the score, not the rounded %
+                SortKey.CaChange => (a, b) => a.CaChg.CompareTo(b.CaChg),   // 0.10.28: CHANGE (no value: last, Missing)
                 _ => (a, b) => a.Rec.PA.CompareTo(b.Rec.PA),
             };
             return (a, b) =>
@@ -744,6 +1305,8 @@ namespace FM27CAPA
             SortKey.Value => ValueKey(p) < 0,
             SortKey.PlayerRole => p.RoleScore < 0,
             SortKey.Playing => PlayKey(p) < 0,   // free agent, or a code FM hasn't named yet
+            SortKey.Similar => p.SimKey != _simStamp || p.SimScore < 0,   // 0.10.28: not scored for this target
+            SortKey.CaChange => p.CaChg == PlayerInfo.NoChg,   // 0.10.28: '–' (new since, not in that reading)
             _ => false,
         };
 
@@ -806,6 +1369,8 @@ namespace FM27CAPA
         /// their job and club come from FM row by row (nothing to sort the whole list by).
         static bool SortableNow(SortKey key) =>
             key == SortKey.PlayerRole ? !_staffMode && F.RolePhase >= 0   // 0.10.23: ROLE sorts while a role is picked
+            : key == SortKey.Similar ? !_staffMode && F.SimIdx >= 0   // 0.10.28: SIMILAR, while a Similar players target is set
+            : key == SortKey.CaChange ? !_staffMode && F.ChangeDir != 0   // 0.10.28: CHANGE, while FILTERS' CA change is on
             : key == SortKey.Training ? _staffMode && F.Train != Staff.Train.None   // 0.10.23: TRAINING ROLES, while a category is picked
             : !_staffMode || !(key is SortKey.Pos or SortKey.Club or SortKey.Value or SortKey.FmPa or SortKey.Contract or SortKey.Playing);
 
@@ -829,6 +1394,9 @@ namespace FM27CAPA
             _page = Math.Max(0, Math.Min(_page, pages - 1));
             int start = _page * PageSize;
             bool roleCol = SyncRoleColumn();   // 0.10.23: the ROLE column while a role is picked
+            bool simCol = SyncSimilarColumn();   // 0.10.28: SIMILAR while a Similar players target is set
+            bool chgCol = SyncChangeColumn();   // 0.10.28: CHANGE while FILTERS' CA change is on
+            SyncOptionalColumns();   // 0.10.28: CLUB's width and PLAYING TIME for the extra columns shown (after the three above)
             // the name self-test (once): whichever row with a name to compare asks FM first - rows ask once on screen
             for (int i = 0; i < _rows.Count; i++)
             {
@@ -851,6 +1419,8 @@ namespace FM27CAPA
                 Th.ValueBar(row.PaBar, r.PA);
                 PaintMark(row, !_markStaff && p.Index == _markIdx);
                 if (roleCol) PaintRoleCell(row, p);
+                if (simCol) PaintSimilarCell(row, p);   // 0.10.28
+                if (chgCol) PaintChangeCell(row, p);   // 0.10.28
                 // FM's own potential estimate (what its scouts and wonderkid lists go by), dim next to the true PA
                 row.FmPa.text = r.PerceivedPA > 0 ? r.PerceivedPA.ToString() : "–";
                 row.FmPa.style.color = new StyleColor(Dim);
@@ -906,31 +1476,55 @@ namespace FM27CAPA
         /// opened row means that row is no longer the place).
         static void RememberPlace()
         {
-            try
-            {
-                _closedMode = ModeOf;
-                _closedPage = _page;
-                _closedIdx = -1;
-                float y = 0f;
-                try { y = _rowsScroll?.scrollOffset.y ?? 0f; } catch { }
-                _closedScroll = float.IsNaN(y) || y < 0f ? 0f : y;
-                if (_scrollToY >= 0f) _closedScroll = _scrollToY;   // a restore not applied yet (the list was hidden behind a detail)
-                if (_markIdx < 0 || _markMode != ModeOf) return;
-                int start = _page * PageSize, end = Math.Min(start + PageSize, ResultCount);
-                for (int k = start; k < end; k++)
-                    if ((_staffMode ? _staffResults[k].Index : _results[k].Index) == _markIdx) { _closedIdx = _markIdx; break; }
-            }
+            try { PlaceNow(out _closedMode, out _closedPage, out _closedIdx, out _closedScroll); }
             catch (Exception e) { Log.ErrOnce("NFHub remember place", e); }
         }
 
-        static void ForgetPlace() { _closedMode = -1; _closedIdx = -1; _placeOnOpen = false; _scrollToRow = -1; _scrollToY = -1f; }
+        /// 0.10.28: RememberPlace's place, without keeping it (CaptureShown: the save points must not move the statics).
+        static void PlaceNow(out int mode, out int page, out int idx, out float scroll)
+        {
+            mode = ModeOf;
+            page = _page;
+            idx = -1;
+            float y = 0f;
+            try { y = _rowsScroll?.scrollOffset.y ?? 0f; } catch { }
+            scroll = float.IsNaN(y) || y < 0f ? 0f : y;
+            if (_scrollToY >= 0f) scroll = _scrollToY;   // a restore not applied yet (the list was hidden behind a detail)
+            if (_markIdx < 0 || _markMode != ModeOf) return;
+            int start = _page * PageSize, end = Math.Min(start + PageSize, ResultCount);
+            for (int k = start; k < end; k++)
+                if ((_staffMode ? _staffResults[k].Index : _results[k].Index) == _markIdx) { idx = _markIdx; break; }
+        }
+
+        static void ForgetPlace() { _closedMode = -1; _closedIdx = -1; _placeOnOpen = false; _placeWaits = false; _scrollToRow = -1; _scrollToY = -1f; }
 
         /// From the query Open runs: back where the list was when NFHub closed (same mode only). Every NFHub open
-        /// used to start on page 1 - after a look at FM's profile the place was lost.
+        /// used to start on page 1 - after a look at FM's profile the place was lost. 0.10.28 (T22): a query without the
+        /// mode's list (Locating…, a re-read, right after a load; CLUB before the manager's club is known) keeps the place
+        /// for the query that has it - unless the user changed the filters, sort or MEN / WOMEN / ALL meanwhile.
         static void PlaceOnOpen()
         {
+            if (_closedMode != ModeOf) { _placeOnOpen = false; _placeWaits = false; return; }   // no place in this mode (or the mode changed)
+            if (PlaceListMissing())
+            {
+                if (!_placeWaits)
+                {
+                    _placeWaits = true;
+                    _placeWaitSig = PlaceSig();
+                    if (_tabs.Count > 0 && ShownTab.DetailIdx < 0) TabLog($"tab {_tabAt + 1}: its place waits for the player list");   // (a page: ShowTabPage says both)
+                }
+                return;   // _placeOnOpen stays
+            }
             _placeOnOpen = false;
-            if (_closedMode != ModeOf) return;
+            if (_placeWaits)
+            {
+                _placeWaits = false;
+                if (PlaceSig() != _placeWaitSig)
+                {
+                    TabLog($"tab {_tabAt + 1}: the list changed while its place waited - it starts at the top");
+                    return;
+                }
+            }
             if (_closedIdx >= 0)
             {
                 int idx = _closedIdx;
@@ -994,7 +1588,7 @@ namespace FM27CAPA
         static void FetchVisibleRows()
         {
             if (_rowsScroll is null || _rowFetch.Count == 0) return;
-            if (DetailOpen) return;   // the list is hidden behind a detail
+            if (DetailOpen || CompareOpen) return;   // the list is hidden behind a detail (0.10.28: or Compare)
             float off = 0f, h = 0f, screen = 0f;
             try { off = _rowsScroll.scrollOffset.y; h = _rowsScroll.contentViewport.layout.height; } catch { }
             try { screen = _rowsScroll.panel?.visualTree?.layout.height ?? 0f; } catch { }
@@ -1384,10 +1978,13 @@ namespace FM27CAPA
                 : GameDate.FromFm ? $"   ·   in-game date {GameDate.Today:d MMM yyyy}"
                 : $"   ·   in-game date ≈ {GameDate.Today:d MMM yyyy}";
             _status.text = Th.G(state + date + ValueStatus());
+            PaintReadAgainNote();   // 0.10.28: beside Read again - when the list was read, reading, or why not now
             if (!(_count is null)) _count.text = all == null ? "" : $"{ResultCount:N0} match";
             if (!(_panelCount is null)) _panelCount.text = all == null ? "" : $"{ResultCount:N0} match";
             if (DetailOpen) UpdateStepper();   // 0.10.17: the results changed under an open detail (every re-query ends here)
             PaintTabs();   // 0.10.20: the shown tab's name follows its filters / open page
+            ChangeNotesTick();   // 0.10.28: Read again's button, the CHANGE note and FILTERS' readings note follow the CA history
+            IntakeNoteTick();   // 0.10.28: the intake radar's line in the top bar (HubIntake.cs)
         }
 
         // ------------------------------------------------------------ building blocks
@@ -1431,11 +2028,14 @@ namespace FM27CAPA
             return l;
         }
 
-        static VisualElement Stepper(Func<int> get, Action<int> set, int step, int min, int max, Action after = null) => Stepper(get, set, step, min, () => max, after);
+        static VisualElement Stepper(Func<int> get, Action<int> set, int step, int min, int max, Action after = null, bool compact = false) =>
+            Stepper(get, set, step, min, () => max, after, compact);
 
         /// − [n] + . Hold a button to keep stepping (0.10.18); steps land on the step's grid. The number is a
         /// box you can type into (NumBoxTick). `after` runs when the number changed.
-        static VisualElement Stepper(Func<int> get, Action<int> set, int step, int min, Func<int> maxOf, Action after = null)
+        /// 0.10.29 (BASICS B): compact = FILTERS' BASICS look - an 84px "well" (− 20, number 44, + 20) with a line under it,
+        /// borderless − / + (CompactStepper, HubBasics.cs); the logic below is the same for both looks.
+        static VisualElement Stepper(Func<int> get, Action<int> set, int step, int min, Func<int> maxOf, Action after = null, bool compact = false)
         {
             var row = new VisualElement();
             Ui.Row(row);
@@ -1476,11 +2076,12 @@ namespace FM27CAPA
                 }
                 catch (Exception e) { Log.ErrOnce("NFHub stepper", e); }
             }
-            minus = Btn("−", () => Change(-1), 26f, repeat: true);
-            plus = Btn("+", () => Change(1), 26f, repeat: true);
+            minus = Btn("−", () => Change(-1), compact ? 20f : 26f, compact ? 15f : 13f, repeat: true);
+            plus = Btn("+", () => Change(1), compact ? 20f : 26f, compact ? 15f : 13f, repeat: true);
             row.Add(minus);
             row.Add(box);
             row.Add(plus);
+            if (compact) CompactStepper(row, minus, box, plus);   // 0.10.29 (BASICS B): the look only
             _numBoxes.Add(nb);
             _refreshers.Add(() => { if (!ReferenceEquals(_numFocused, nb)) box.value = get().ToString(); });
             return row;
@@ -1742,40 +2343,64 @@ namespace FM27CAPA
             return dir > 0 ? below + step : below == v ? v - step : below;
         }
 
-        static VisualElement Range(string label, Func<int> getMin, Action<int> setMin, Func<int> getMax, Action<int> setMax, int step, int min, int max, int[] quick = null) =>
-            Range(label, getMin, setMin, getMax, setMax, step, min, () => max, quick);
+        static VisualElement Range(string label, Func<int> getMin, Action<int> setMin, Func<int> getMax, Action<int> setMax, int step, int min, int max, int[] quick = null,
+                                   bool compact = false) =>
+            Range(label, getMin, setMin, getMax, setMax, step, min, () => max, quick, compact);
 
-        static VisualElement Range(string label, Func<int> getMin, Action<int> setMin, Func<int> getMax, Action<int> setMax, int step, int min, Func<int> max, int[] quick = null)
+        /// 0.10.29 (BASICS B): compact = BASICS' look - a 116px label column, the compact steppers (Stepper), a centred
+        /// 16px dash, and the quick minimums as one joined bar (QuickMins). Same steppers, same quick-button logic.
+        static VisualElement Range(string label, Func<int> getMin, Action<int> setMin, Func<int> getMax, Action<int> setMax, int step, int min, Func<int> max, int[] quick = null,
+                                   bool compact = false)
         {
             var row = new VisualElement();
             Ui.Row(row);
-            Ui.Margin(row, 0f, 3f, 0f, 3f);
+            if (compact) Ui.Margin(row, 0f, BasicsRowGap, 0f, 0f);
+            else Ui.Margin(row, 0f, 3f, 0f, 3f);
             var l = Th.Text(label, 13f, Txt);
-            l.style.width = new StyleLength(44f);
+            l.style.width = new StyleLength(compact ? BasicsLabelW : 44f);
+            if (compact) l.style.flexShrink = new StyleFloat(0f);
             row.Add(l);
             Action paint = null;   // the quick buttons, built below: the lit one follows the minimum
-            row.Add(Stepper(getMin, setMin, step, min, max, () => paint?.Invoke()));
+            row.Add(Stepper(getMin, setMin, step, min, max, () => paint?.Invoke(), compact));
             var dash = Th.Text("–", 13f, Dim);
-            Ui.Margin(dash, 2f, 0f, 6f, 0f);
+            if (compact)
+            {
+                dash.style.width = new StyleLength(16f);
+                dash.style.flexShrink = new StyleFloat(0f);
+                dash.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
+            }
+            else Ui.Margin(dash, 2f, 0f, 6f, 0f);
             row.Add(dash);
-            row.Add(Stepper(getMax, setMax, step, min, max));
+            row.Add(Stepper(getMax, setMax, step, min, max, null, compact));
             if (quick == null || quick.Length == 0) return row;
             var box = new VisualElement();
             Ui.Column(box);
             box.Add(row);
-            box.Add(QuickMins(label, quick, getMin, setMin, getMax, setMax, min, max, out paint));
+            box.Add(QuickMins(label, quick, getMin, setMin, getMax, setMax, min, max, out paint, compact));
             return box;
         }
 
         /// 0.10.18: one click for a usual minimum ("140+"). The lit one is the current minimum; clicking it
         /// again clears the minimum. A minimum above the maximum lifts the maximum to the top.
+        /// 0.10.29 (BASICS B): compact = one joined bar (JoinedButton / PaintJoined, HubBasics.cs) under the steppers, past
+        /// the 116px label column; the click logic is the same.
         static VisualElement QuickMins(string label, int[] values, Func<int> getMin, Action<int> setMin, Func<int> getMax, Action<int> setMax,
-                                       int min, Func<int> maxOf, out Action paint)
+                                       int min, Func<int> maxOf, out Action paint, bool compact = false)
         {
             var row = new VisualElement();
             row.style.flexDirection = new StyleEnum<FlexDirection>(FlexDirection.Row);
-            row.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
-            Ui.Margin(row, 44f, 0f, 0f, 4f);   // under the steppers, past the label
+            if (compact)
+            {
+                row.style.flexWrap = new StyleEnum<Wrap>(Wrap.NoWrap);
+                row.style.width = new StyleLength(QuickBarW);
+                row.style.flexShrink = new StyleFloat(0f);
+                Ui.Margin(row, BasicsLabelW, 3f, 0f, 0f);   // under the steppers, past the label column
+            }
+            else
+            {
+                row.style.flexWrap = new StyleEnum<Wrap>(Wrap.Wrap);
+                Ui.Margin(row, 44f, 0f, 0f, 4f);   // under the steppers, past the label
+            }
             var chips = new Button[values.Length];
             for (int i = 0; i < values.Length; i++)
             {
@@ -1796,12 +2421,22 @@ namespace FM27CAPA
                     }
                     catch (Exception e) { Log.ErrOnce("NFHub quick minimum", e); }
                 }, -1f, 12f);
-                Ui.Margin(chips[i], 0f, 0f, 4f, 0f);
+                if (compact)   // 0.10.29 (BASICS B): joined, in the skin's Barlow SemiBold as the mockup's (digits and "+")
+                {
+                    JoinedButton(chips[i], QuickBarW / values.Length, QuickBarH);
+                    Th.Font(chips[i], Th.FontCaps);
+                }
+                else Ui.Margin(chips[i], 0f, 0f, 4f, 0f);
                 row.Add(chips[i]);
             }
             void Paint()
             {
                 int m = getMin();
+                if (compact)   // 0.10.29 (BASICS B): one painter for the joined bar (shared edges depend on the lit one)
+                {
+                    PaintJoined(chips, Array.IndexOf(values, m), false);
+                    return;
+                }
                 for (int i = 0; i < chips.Length; i++) PaintChip(chips[i], m == values[i]);
             }
             _refreshers.Add(Paint);
@@ -1841,7 +2476,13 @@ namespace FM27CAPA
             Show(HdrCell("PLAYING TIME"), !_staffMode);   // 0.10.23: players only
             foreach (var r in _rows) { Show(r.FmPa, !_staffMode); Show(r.Contract, !_staffMode); Show(r.PlayingBox, !_staffMode); }
             SyncRoleColumn();   // 0.10.23: ROLE while a role is picked (players)
+            SyncSimilarColumn();   // 0.10.28: SIMILAR while a target is set
+            SyncChangeColumn();   // 0.10.28: CHANGE while FILTERS' CA change is on
+            SyncOptionalColumns();   // 0.10.28: after the lines above, which it overrides for players: CLUB narrower, PLAYING TIME may hide
             PaintSortHeaders();   // the titles of the mode (JOB, BEST AT / ROLE RATING) and its sort
+            // 0.10.29 (BASICS B): a BASICS section sheet shown by FIND follows its rows' mode wrappers set above (CLUB <-> NATION,
+            // the refreshers' order); nothing to do before BASICS is built
+            ShowBasicsSections(Fold((_filterSearch?.value ?? "").Trim()));
         }
 
         static float ColWidth(string title) => Cols.First(c => c.title == title).width;
@@ -1852,6 +2493,7 @@ namespace FM27CAPA
         /// PLAYERS / STAFF / CLUB. Each mode keeps its own filters and sort; the page starts at 1.
         static void SetMode(int mode)
         {
+            CloseCompare("mode");   // 0.10.28: a mode button over Compare shows that mode's list (or page)
             if (ModeOf == mode) return;
             FlushNumBox();   // 0.10.18: a number still being typed goes to the mode it was typed in
             CloseDetail();
@@ -1862,6 +2504,8 @@ namespace FM27CAPA
             (_sort, _desc) = _modeSorts[mode];
             if (_sort == SortKey.Role && (!staff || F.Role == Staff.Role.Any)) (_sort, _desc) = (staff ? SortKey.CA : SortKey.PA, true);
             if (_sort == SortKey.PlayerRole && (staff || F.RolePhase < 0)) (_sort, _desc) = (staff || _clubMode ? SortKey.CA : SortKey.PA, true);   // 0.10.23
+            if (_sort == SortKey.Similar && (staff || F.SimIdx < 0)) (_sort, _desc) = (staff || _clubMode ? SortKey.CA : SortKey.PA, true);   // 0.10.28
+            if (_sort == SortKey.CaChange && (staff || F.ChangeDir == 0)) (_sort, _desc) = (staff || _clubMode ? SortKey.CA : SortKey.PA, true);   // 0.10.28
             if (_sort == SortKey.Training && (!staff || F.Train == Staff.Train.None)) (_sort, _desc) = (staff ? SortKey.CA : SortKey.PA, true);   // 0.10.23
             if (!SortableNow(_sort)) (_sort, _desc) = (SortKey.CA, true);   // staff: no position / club / value sort
             RefreshTree();   // most people of the mode now shown first; leagues and clubs only for players
@@ -1894,6 +2538,8 @@ namespace FM27CAPA
         {
             ("NAME", 330f, SortKey.Name), ("AGE", 64f, SortKey.Age), ("POSITION", 190f, SortKey.Pos),
             ("CLUB", 260f, SortKey.Club), ("NATION", 180f, SortKey.Nation), ("CA", 70f, SortKey.CA), ("PA", 70f, SortKey.PA),
+            ("CHANGE", 72f, SortKey.CaChange),   // 0.10.28: shown while FILTERS' CA change is on (SyncChangeColumn); 72: "CHANGE" + the sort arrow
+            ("SIMILAR", 72f, SortKey.Similar),   // 0.10.28: shown while a Similar players target is set (SyncSimilarColumn)
             ("ROLE", 136f, SortKey.PlayerRole),   // 0.10.23: shown while a role is picked (SyncRoleColumn)
             ("FM PA", 76f, SortKey.FmPa), ("+/-", 60f, SortKey.Growth), ("CONTRACT", 104f, SortKey.Contract),
             ("PLAYING TIME", 190f, SortKey.Playing),   // 0.10.23: the contract's agreed playing time (HubPlaying); 190: "First-Choice Goalkeeper" and a loanee's L stamp fit
@@ -1975,6 +2621,8 @@ namespace FM27CAPA
             }
             col.Add(hdr);
             col.Add(BuildRoleNote());   // 0.10.23: what the ROLE column shows, while a role is picked
+            col.Add(BuildSimilarNote());   // 0.10.28: what the SIMILAR column shows, while a target is set
+            col.Add(BuildChangeNote());   // 0.10.28: what CHANGE compares with (or why there is nothing yet) + Read again
 
             // rows, in a scroll view (a page holds up to 200; the column's height is fixed by the screen)
             _rowsScroll = new ScrollView(ScrollViewMode.Vertical);
@@ -2045,6 +2693,19 @@ namespace FM27CAPA
             row.CA = Cell("CA", 14f, true);
             row.PA = Cell("PA", 14f, true);
             if (Th.Skin) { row.CaBar = SkinNumber(row.CA); row.PaBar = SkinNumber(row.PA); }
+            // 0.10.28: CHANGE (hidden until FILTERS' CA change is on): "+6" / "-3" / "–" in the change colours (Skin: the number font)
+            row.Chg = Cell("CHANGE", 14f, true);
+            if (Th.Skin)
+            {
+                Th.Font(row.Chg, Th.FontTitle);
+                row.Chg.style.alignSelf = new StyleEnum<Align>(Align.Stretch);
+                row.Chg.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleLeft);
+            }
+            row.Chg.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+            // 0.10.28: SIMILAR (hidden until a Similar players target is set): the % in the tier colour, Skin: number font + bar
+            row.Sim = Cell("SIMILAR", 14f, true);
+            if (Th.Skin) row.SimBar = SkinNumber(row.Sim);
+            row.Sim.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             MakeRoleCell(row);   // 0.10.23: ROLE (hidden until a role is picked)
             row.FmPa = Cell("FM PA");
             row.Growth = Cell("+/-");
@@ -2115,6 +2776,10 @@ namespace FM27CAPA
             _markIdx = index;   // in both looks: NFHub opens again at this row (0.10.17); only Skin paints the mark
             _markStaff = staff;
             _markMode = ModeOf;   // PLAYERS and CLUB share _markStaff = false: the place is per mode
+            // 0.10.28 (ADDENDUM B): his lasting reference now, while his row is in the list (a save switch can't look him up)
+            int k = _page * PageSize + ri;
+            _markRef = staff ? (k >= 0 && k < _staffResults.Count && _staffResults[k].Index == index ? PersonOf(_staffResults[k]) : null)
+                             : (k >= 0 && k < _results.Count && _results[k].Index == index ? PersonOf(_results[k]) : null);
             if (!Th.Skin) return;
             for (int i = 0; i < _rows.Count; i++) PaintMark(_rows[i], i == ri);
         }

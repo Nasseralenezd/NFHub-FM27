@@ -237,6 +237,22 @@ namespace FM27CAPA
             return BandRead[BandOf(v)];
         }
 
+        /// FM's own colour for an attribute number v: the skin's colour profile as written (BandText - not lifted for NFHub's
+        /// paper like BandRead), the profile read once in Classic too (HubLook changes only NFHub's look; the skin colours
+        /// FM's numbers either way). ProfileAttrs' last resort when FM shows no number of that value or band on the panel.
+        public static Color FmOwnAttr(int v) { EnsureProfile(); return BandText[BandOf(v)]; }
+
+        /// The skin profile's colour band of an attribute number v (0 = the best), the profile read once in Classic too.
+        public static int FmAttrBand(int v) { EnsureProfile(); return BandOf(v); }
+
+        static bool _profileTried;
+        static void EnsureProfile()
+        {
+            if (_skin == 1 || _profileTried) return;   // Skin: read in Init
+            _profileTried = true;
+            LoadProfile();
+        }
+
         /// Text that dark (luminance under 0.18) sits on a light surface.
         public static bool IsDarkText(Color c) => Lum(c) < 0.18;
 
@@ -495,6 +511,13 @@ namespace FM27CAPA
             if (!Skin || b is null) return;
             Ui.Box(b, on ? Marker : Line(0.05f), 3f, on ? MarkerEdge : Line(0.18f), 1f);
             b.style.color = new StyleColor(on ? InkStrong : Ink);
+        }
+
+        /// 0.10.28: Chip's box on an element holding buttons (MY PRESETS: a preset's name and its × are one chip, not two).
+        public static void ChipBox(VisualElement e, bool on)
+        {
+            if (!Skin || e is null) return;
+            Ui.Box(e, on ? Marker : Line(0.05f), 3f, on ? MarkerEdge : Line(0.18f), 1f);
         }
 
         /// A tab (PLAYERS / STAFF / CLUB, ROWS): the skin's segmented tab, a 2px line under the one shown.

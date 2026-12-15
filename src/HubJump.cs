@@ -14,6 +14,7 @@ namespace FM27CAPA
                 if (!IsOpen) Open(showTabPage: false);   // 0.10.20: the tab is picked first (JumpTab)
                 if (!IsOpen) return;
                 CloseFilterPanel();
+                CloseCompare("NFHUB button");   // 0.10.28: his page, not Compare over it
                 if (JumpTab(p?.Index ?? -1, p?.Uid ?? 0, staff: false)) return;   // a tab already on him; else a new tab (or this one)
                 // before the detail: SetMode closes it. 0.10.19: also CLUB / NATION when he isn't in that list (or isn't in
                 // NFHub's index: the name search then runs over every player)
@@ -33,6 +34,7 @@ namespace FM27CAPA
                 if (!IsOpen) Open(showTabPage: false);
                 if (!IsOpen) return;
                 CloseFilterPanel();
+                CloseCompare("NFHUB button");   // 0.10.28
                 if (JumpTab(s?.Index ?? -1, s?.Uid ?? 0, staff: true)) return;
                 if (!_staffMode) SetMode(1);
                 if (s != null) { ShowStaffDetail(s); return; }

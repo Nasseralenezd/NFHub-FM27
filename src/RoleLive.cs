@@ -67,6 +67,31 @@ namespace FM27CAPA
             }
         }
 
+        /// 0.10.28, CA history (History.cs): where FM's in-game date sits on a build whose addresses are known
+        /// (game_plugin.dll + Addrs.Date, the date ReadFormBase reads), 0 on another build or before game_plugin.dll is
+        /// loaded. Main thread (Addrs reads the dll's header once and keeps it); never logs (RoleBuildKnown does).
+        public static long GameDateAddr()
+        {
+            var a = Addrs;
+            long gp = PluginBase;
+            return a == null || gp == 0 ? 0 : gp + a.Date;
+        }
+
+        /// 0.10.28: FM's date at addr (from GameDateAddr) read the way ReadFormBase reads it - u16 day of year & 0x1FF,
+        /// u16 year - with its checks (day 1-366, year 2020-2200). One 4-byte read: any thread.
+        public static bool ReadGameDateAt(long addr, out int year, out int day)
+        {
+            year = day = 0;
+            if (addr == 0) return false;
+            var b = new byte[4];
+            if (!Read(addr, b, 4)) return false;
+            int d = BitConverter.ToUInt16(b, 0) & 0x1FF, y = BitConverter.ToUInt16(b, 2);
+            if (d < 1 || d > 366 || y < 2020 || y > 2200) return false;
+            year = y;
+            day = d;
+            return true;
+        }
+
         /// FM is the build the formula and the addresses in game_plugin.dll belong to. On another build (0.10.19) those
         /// addresses are never read: the date comes from FM's top bar, and NFHub's numbers are shown only once they
         /// agree with FM's own (HubRoles), because a moved field would give a plausible but wrong number.

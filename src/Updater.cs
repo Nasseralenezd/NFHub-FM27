@@ -34,6 +34,7 @@ namespace FM27CAPA
         static volatile string _message = "", _ready;
         static bool _dismissed;
         static VisualElement _toast;
+        static bool _toastHidden;   // 0.10.28: display None while NFHub is open
         static Il2CppSystem.Action _dismiss;
 
         /// The line for NFHub's top bar ("" = nothing to say).
@@ -182,6 +183,14 @@ namespace FM27CAPA
                 var root = Ui.MainRoot();
                 if (root is null) return;
                 if (!(Ui.Attached(_toast) && Ui.Same(_toast.parent, root))) BuildToast(root);
+                // 0.10.28: NFHub no longer goes over every FM layer (Hub.PlaceRoot), so the note would lie over its top-right
+                // buttons (page arrows, Look, × Close): hidden while NFHub is open - its top bar says the same (UpdateNoteTick)
+                bool hide = Hub.IsOpen;
+                if (hide != _toastHidden)
+                {
+                    _toastHidden = hide;
+                    _toast.style.display = new StyleEnum<DisplayStyle>(hide ? DisplayStyle.None : DisplayStyle.Flex);
+                }
             }
             catch (Exception e) { Log.ErrOnce("update note", e); }
         }
@@ -217,6 +226,7 @@ namespace FM27CAPA
             t.Add(ok);
             root.Add(t);
             _toast = t;
+            _toastHidden = false;
             Log.W($"update: note shown at the top right (NFHub {_ready} ready)");
         }
 

@@ -85,6 +85,7 @@ namespace FM27CAPA
                 res.Sort(StaffComparer());
             }
             _staffResults = res;
+            if (MemReader.All != null) NoteAllPlaces();   // 0.10.28 (T11): every tab's club / league / nation picks by name, for a save switch
             _boardHidden = boardHidden;
             _jobHidden = jobHidden;
             if (!keepPage) { _page = 0; _scrollTop = true; }
@@ -181,6 +182,9 @@ namespace FM27CAPA
             _page = Math.Max(0, Math.Min(_page, pages - 1));
             int start = _page * PageSize;
             SyncRoleColumn();   // 0.10.23: no ROLE column for staff (the rows are shared with PLAYERS)
+            SyncSimilarColumn();   // 0.10.28: nor SIMILAR
+            SyncChangeColumn();   // 0.10.28: nor CHANGE
+            SyncOptionalColumns();   // 0.10.28: staff: leaves ShowModeSections' CLUB width and hidden PLAYING TIME as they are
             _shownStaff.Clear();
             for (int k = start; k < Math.Min(start + PageSize, _staffResults.Count); k++) _shownStaff.Add(_staffResults[k].Index);
             // the name self-test (once): whichever row with a name to compare asks FM first - rows ask once on screen
@@ -419,6 +423,7 @@ namespace FM27CAPA
             _detailGen++;
             _sdetail = s;
             _detail = null;
+            _detailRef = PersonOf(s);   // 0.10.28 (ADDENDUM B): the page's person as a lasting reference, now (tabs.txt)
             _sNameOk = _sIsStaff = false;
             _closeAfterOpen = false;
             if (!(_resultsCol is null)) _resultsCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
@@ -435,8 +440,9 @@ namespace FM27CAPA
         /// From DetailTick while the staff detail is open.
         static void StaffDetailTick()
         {
-            // the memory index was dropped (re-discovery) or switched off: its numbers can't be trusted
-            if (MemReader.All == null || MemReader.Staff == null) { CloseDetail(); return; }
+            // the memory index was dropped (re-discovery) or switched off: its numbers can't be trusted. 0.10.28 (T22): the
+            // page waits in the tab for the list (HoldShownPage), not lost
+            if (MemReader.All == null || MemReader.Staff == null) { HoldShownPage(); CloseDetail(); return; }
             // FM's person references turned on (or off) since the detail was filled: fill it again
             if (Game.CanMakeReferences != _sRefsAt) { ShowStaffDetail(_sdetail); return; }
             // the in-game date became known: show the real age

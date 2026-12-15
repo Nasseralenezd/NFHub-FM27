@@ -63,6 +63,21 @@ namespace FM27CAPA
         /// (Hub.RoleKeyOf; 0 = never scored). A new list makes new PlayerInfo objects, so nothing outlives the data.
         internal int RoleKey, RoleScore = -1;
         internal sbyte RolePos = -1;
+        /// 0.10.28, Similar players (Hub, main thread only): his score against the list's target (Similar.Score10, -1: not
+        /// comparable) and the Hub._simStamp it was worked out for (0 = never): a new target, position or list scores again.
+        internal int SimKey, SimScore = -1;
+        /// 0.10.28, Risers and fallers (History.cs): his CA in this list minus his CA in NFHub's earlier reading of this
+        /// save (MemReader.Hist.BaseDate); NoChg when there is no such value ('–': new since, not read then, another
+        /// birth date, a duplicate unique id, or no baseline at all). Set on the index thread before the list is published.
+        internal short CaChg = NoChg;
+        public const short NoChg = short.MinValue;
+        /// 0.10.28, attribute changes (History.cs): the player's row in the attribute baseline of this list's history (MemReader.Hist
+        /// AttrBaseDate; History.AttrThen / AttrChange read it, never this number directly); -1 = none (new since, not
+        /// read then, another birth date or newgen flag, a duplicate unique id, or no attribute baseline at all). AttrUp /
+        /// AttrDown: how many of the player's 54 attributes are up / down on the 1-20 scale since then (all 54, hidden and
+        /// goalkeeping ones too, so not the player page's counts). Set on the index thread before the list is published.
+        internal int AttrRow = -1;
+        internal byte AttrUp, AttrDown;
     }
 
     /// A club from game memory (verified 2 Dec 2026 on Man City's 39-man squad list, 0 false matches
@@ -454,8 +469,13 @@ namespace FM27CAPA
             public int Gen, Version;
             public PlayerInfo[] All;
             public Dictionary<int, PlayerInfo> ByIndex, ByUid;
+            /// 0.10.28 (tabs that come back): unique ids two players share in this list - ByUid keeps the first for
+            /// History and Lookup, but MemReader.ByUid refuses them (the saved person could be either)
+            public HashSet<int> DupUids;
             public StaffInfo[] Staff;                       // empty when no staff type was recognised
             public Dictionary<int, StaffInfo> StaffByIndex;
+            public Dictionary<int, StaffInfo> StaffByUid;   // 0.10.28: the first staff member of each unique id
+            public HashSet<int> StaffDupUids;               // 0.10.28: and the ids two staff members share (refused)
             public NationInfo[] Nations;                    // by name; Players/Staff = how many of each
             public Dictionary<int, NationInfo> NationById;
             public ClubInfo[] Clubs;                        // strongest first
@@ -465,7 +485,19 @@ namespace FM27CAPA
             public DateTime? LatestSeasonStart;             // the latest season start of any league (when the in-game date isn't known)
             public DateTime BuiltAt;
             public DateTime? GameDay;                       // the in-game date when it was read (0.10.14: read again in a new month)
+            public HistInfo Hist;                           // 0.10.28: what the CA history found for this list (History.cs)
         }
+
+        /// 0.10.28, Risers and fallers: the CA history of the published list (null like All). PlayerInfo.CaChg holds the
+        /// changes when Hist.HasChanges.
+        public static HistInfo Hist => CurrentSnap()?.Hist;
+
+        /// 0.10.28: when the published list was read (UTC), null like All (History.ReadAgain: the 2-minute rule).
+        public static DateTime? IndexBuiltAt => CurrentSnap()?.BuiltAt;
+
+        /// 0.10.28: the in-game date the published list was read at as NFHub knows it (FM's exact date or its estimate;
+        /// null like All): the top bar's "read <date>" (beside Read again) when the CA history has no exact date for it.
+        public static DateTime? IndexGameDay => CurrentSnap()?.GameDay;
 
         public static LeagueInfo[] Leagues => CurrentSnap()?.Leagues;
 
@@ -502,6 +534,25 @@ namespace FM27CAPA
         {
             var s = CurrentSnap();
             return s != null && s.ByIndex.TryGetValue(index, out var p) ? p : null;
+        }
+
+        /// 0.10.28 (tabs that come back, T13): a player by FM's unique id - the published list's, null like All. Never for a
+        /// uid of 0 or less (Hub.SamePerson treats 0 as anyone) and never for a uid two players of this list share (DupUids:
+        /// either could be the saved one). The caller still checks the fingerprint (SavedText.PersonMatches): newgen uids
+        /// belong to other people in other careers.
+        public static PlayerInfo ByUid(int uid)
+        {
+            var s = CurrentSnap();
+            if (uid <= 0 || s?.ByUid == null || (s.DupUids != null && s.DupUids.Contains(uid))) return null;
+            return s.ByUid.TryGetValue(uid, out var p) ? p : null;
+        }
+
+        /// 0.10.28: the same for a staff member (their own map: staff aren't in ByUid), the same refusals.
+        public static StaffInfo StaffByUid(int uid)
+        {
+            var s = CurrentSnap();
+            if (uid <= 0 || s?.StaffByUid == null || (s.StaffDupUids != null && s.StaffDupUids.Contains(uid))) return null;
+            return s.StaffByUid.TryGetValue(uid, out var p) ? p : null;
         }
 
         /// Every staff member in the game database (null like All; empty when staff weren't recognised).
@@ -577,11 +628,28 @@ namespace FM27CAPA
 
         /// Read the player list again now (people FM added since: youth intakes, new staff), whatever RereadListMinutes
         /// says, unless it is under 2 minutes old or being read. The old list stays shown until the new one is ready.
-        public static bool ForceReread(string why)
+        public static bool ForceReread(string why) => ForceReread(why, out _);
+
+        /// 0.10.28: the same, with why it didn't read (History.ReadAgain). Main thread.
+        public static bool ForceReread(string why, out string refused) => ForceReread(why, 120, out refused);
+
+        /// 0.10.28: the same with its own minimum age: the automatic reads keep 2 minutes, NFHub's "Read again" button (the
+        /// user: "so you dont have to logout login into the save again") 20 s (Hub.ReadAgainMinSeconds). Main thread.
+        public static bool ForceReread(string why, int minSeconds, out string refused)
         {
+            refused = null;
             var s = CurrentSnap();
-            if (s == null || _indexBuilding) return false;
-            if ((DateTime.UtcNow - s.BuiltAt).TotalSeconds < 120) return false;
+            if (s == null) { refused = "no player list yet"; return false; }
+            if (_indexBuilding) { refused = "the list is being read already"; return false; }
+            double age = (DateTime.UtcNow - s.BuiltAt).TotalSeconds;
+            if (age < minSeconds)
+            {
+                double wait = Math.Max(1, Math.Ceiling(minSeconds - age));
+                refused = minSeconds >= 120
+                    ? $"the list was read under 2 minutes ago (again in {wait:0} s)"
+                    : $"the list was read {Math.Max(0, Math.Floor(age)):0} s ago - try again in {wait:0} s";
+                return false;
+            }
             Log.W("mem: reading the player list again - " + why);
             _indexGen = -1;
             EnsureIndex();
@@ -711,6 +779,13 @@ namespace FM27CAPA
             int gen = Generation;
             _indexGen = gen;   // one build per generation (plus refreshes), even if it fails
             var gameDay = GameDate.Today;   // main thread: the date this list belongs to
+            // 0.10.28, CA history (History.cs), all on the main thread: FM's date in memory on a known build (0 otherwise:
+            // then FM's top-bar date counts, if it was exact), game_plugin.dll's build, and the config
+            long dateAddr = GameDateAddr();
+            bool topExact = GameDate.FromFmSteady;   // 0.10.28: exact and still for 10 s (FM isn't moving through days)
+            uint image = PluginImage(), stamp = PluginStamp;
+            bool histOn = History.Enabled;
+            int histMonths = History.WindowMonths;
             long scanLo = _scanLo, type = _typePtr;
             new Thread(() =>
             {
@@ -719,9 +794,14 @@ namespace FM27CAPA
                 {
                     var (lo, hi) = RegionOf(scanLo);   // asked again: the region grows when FM adds people
                     if (lo == 0) { _tableLost = true; Q("mem: person table unreadable - index not published"); return; }
+                    // 0.10.28: FM's date before the scan and after it: the same = the exact date of every CA read
+                    int dateY0 = 0, dateD0 = 0;
+                    bool date0 = dateAddr != 0 && ReadGameDateAt(dateAddr, out dateY0, out dateD0);
+                    bool partial = false;   // 0.10.28: the table ended early (a later chunk didn't read)
                     var list = new List<PlayerInfo>(110000);
                     var byIndex = new Dictionary<int, PlayerInfo>(110000);
                     var byUid = new Dictionary<int, PlayerInfo>(110000);
+                    var dupUids = new HashSet<int>();   // 0.10.28: uids two players share (MemReader.ByUid refuses them)
                     var slots = new byte[8 * 4096];
                     var rec = new byte[RecLen];
                     var nations = new Dictionary<long, NationInfo>();
@@ -734,8 +814,8 @@ namespace FM27CAPA
                     // 0.10.25: players of another class ("player + staff" people), and those that didn't read as players
                     var classPlayers = new Dictionary<long, int>();
                     int classBad = 0, staffMadeId = 0;   // staffMadeId: staff with FM's 2,100,000,000+ number at +0x10 (in the staff list since 0.10.25)
-                    // non-player objects that look like staff records, per type: the staff type is the
-                    // one with the most of them (other person kinds - officials, journalists - don't pass)
+                    // non-player objects that look like staff records, per type: BuildStaff picks FM's staff class by name
+                    // (ACTUAL_NON_PLAYER), else the type with the most of them (officials, journalists mostly don't pass)
                     var staffByType = new Dictionary<long, List<(int idx, int uid, long p, StaffRecord r)>>();
                     for (long a = lo; a < hi; a += slots.Length)
                     {
@@ -745,6 +825,7 @@ namespace FM27CAPA
                         if (!Read(a, slots, n * 8))
                         {
                             if (a == lo) { _tableLost = true; Q("mem: person table unreadable - index not published"); return; }
+                            partial = true;
                             break;
                         }
                         for (int j = 0; j < n; j++)
@@ -792,12 +873,40 @@ namespace FM27CAPA
                             list.Add(info);
                             byIndex[idx] = info;
                             if (uid > 0 && !byUid.ContainsKey(uid)) byUid[uid] = info;
+                            else if (uid > 0) dupUids.Add(uid);   // 0.10.28: the first stays in byUid (History, Lookup)
                         }
                     }
                     if (list.Count == 0) { _tableLost = true; Q("mem: no players read from the table - index not published"); return; }
                     if (gen != Generation) return;
+                    DateTime? listDate = null;
+                    int dateFrom = 0;
+                    if (dateAddr != 0)
+                    {
+                        if (date0 && ReadGameDateAt(dateAddr, out int dateY1, out int dateD1) && dateY1 == dateY0 && dateD1 == dateD0)
+                        {
+                            listDate = History.ToDate(dateY0, dateD0);
+                            if (listDate.HasValue) dateFrom = 1;
+                        }
+                    }
+                    else if (topExact && gameDay.HasValue)
+                    {
+                        // 0.10.28: the top-bar date still the one the read started on (as the memory path's before / after)
+                        if (GameDate.TopBarTicks == gameDay.Value.Date.Ticks) { listDate = gameDay.Value.Date; dateFrom = 2; }
+                        else Q("history: FM's top-bar date changed during the read - no exact date for this list");
+                    }
                     var (staff, staffByIdx, staffNote) = BuildStaff(staffByType, gen);
                     if (gen != Generation) return;
+                    // 0.10.28 (tabs that come back): staff by unique id, the shared ones left out of the lookup as for players
+                    var staffByUid = new Dictionary<int, StaffInfo>(staff.Length);
+                    var staffDupUids = new HashSet<int>();
+                    foreach (var s in staff)
+                    {
+                        if (s.Uid <= 0) continue;
+                        if (!staffByUid.ContainsKey(s.Uid)) staffByUid[s.Uid] = s;
+                        else staffDupUids.Add(s.Uid);
+                    }
+                    if (dupUids.Count + staffDupUids.Count > 0)
+                        Q($"mem: {dupUids.Count + staffDupUids.Count:N0} unique ids appear twice - left out of the uid lookup ({dupUids.Count:N0} player, {staffDupUids.Count:N0} staff)");
                     var qb = new byte[1];
                     var jb = new byte[0x28];
                     foreach (var s in staff)
@@ -880,13 +989,34 @@ namespace FM27CAPA
                         Q($"mem: list read again found only {list.Count} of {prev.All.Length} players - the table moved, looking for it again");
                         return;
                     }
+                    // 0.10.28, CA history: the baseline and every player's CaChg, before the list is seen. In its own try: any
+                    // failure leaves every player NoChg and the list publishes as before
+                    HistInfo hist;
+                    History.Work histWork = null;
+                    try
+                    {
+                        hist = History.BeforePublish(list, byUid, new History.ListRead
+                        {
+                            Date = listDate, DateFrom = dateFrom, Partial = partial, Gen = gen, Image = image, Stamp = stamp, Enabled = histOn, Months = histMonths,
+                        }, out histWork);
+                    }
+                    catch (Exception e)
+                    {
+                        hist = new HistInfo { State = HistState.Failed, Why = History.WhyFailed, ListDate = listDate, DateFrom = dateFrom };
+                        hist.SetSaved(-1, History.NotSaved(HistState.Failed));
+                        histWork = null;
+                        Q("history: failed before the list was shown - " + History.Scrub(e.ToString()));
+                    }
                     // the getters also check Gen, so a publish racing an Invalidate is never shown
                     _snap = new Snap
                     {
                         Gen = gen, Version = Interlocked.Increment(ref _indexVersion), All = list.ToArray(), ByIndex = byIndex, ByUid = byUid,
+                        DupUids = dupUids, StaffByUid = staffByUid, StaffDupUids = staffDupUids,   // 0.10.28
                         Staff = staff, StaffByIndex = staffByIdx, Nations = natList, NationById = natById,
-                        Clubs = clubList, ClubById = clubById, BuiltAt = DateTime.UtcNow, GameDay = gameDay,
-                        Leagues = leagueList, LeagueById = leagueById, LatestSeasonStart = latestStart,
+                        // 0.10.28: a list read before FM's top-bar date showed takes FM's exact memory date (RereadIfNewMonth
+                        // then compares months with the date of the read, not with the first NFHub open)
+                        Clubs = clubList, ClubById = clubById, BuiltAt = DateTime.UtcNow, GameDay = gameDay ?? (dateFrom == 1 ? listDate : null),
+                        Leagues = leagueList, LeagueById = leagueById, LatestSeasonStart = latestStart, Hist = hist,
                     };
                     if (scale.Length > 0) Q("mem: staff job ratings - 20 = " + scale);
                     try
@@ -914,27 +1044,77 @@ namespace FM27CAPA
                       $"{list.Count(x => x.Pers != 0)} with personality values; {list.Count(x => (x.Listed & PlayerInfo.ListedTransfer) != 0)} transfer listed, " +
                       $"{list.Count(x => (x.Listed & PlayerInfo.ListedLoan) != 0)} listed for loan), {staff.Length} staff{staffNote}, {natList.Length} nations{(noNation > 0 ? $" ({noNation} people without one)" : "")}, " +
                       $"{clubList.Length} clubs in {leagueList.Length} leagues ({clubList.Count(c => c.League < 0)} clubs without one, {clubList.Count(c => c.Country >= 0)} with a country; {noClub} players without a club{(otherType > 0 ? $", {otherType} contracts to non-club objects ignored" : "")}{(dupClubObjects > 0 ? $", {dupClubObjects} on a second object of a known club" : "")}) ({(hi - lo) / 8} slots scanned{(dups > 0 ? $", {dups} listed twice" : "")}) in {(DateTime.UtcNow - t0).TotalSeconds:0.0}s");
+                    // 0.10.28: this list's CA reading to disk, after it is shown (its own try: never "mem: index failed";
+                    // _indexBuilding stays set meanwhile, so no other read starts)
+                    try { History.AfterPublish(hist, histWork, gen); }
+                    catch (Exception e) { Q("history: write failed - " + History.Scrub(e.ToString())); }
                 }
                 catch (Exception e) { Q("mem: index failed " + e); }
                 finally { _indexBuilding = false; }
             }) { IsBackground = true, Name = "FM27CAPA-index", Priority = ThreadPriority.BelowNormal }.Start();
         }
 
-        /// Staff from the candidates collected during the table pass: the type with the most valid
-        /// staff records whose names resolve (at least 1000 of them), names read for that type only.
+        /// FM's class of staff members (the RTTI name behind the type pointer; MemClasses.cs).
+        const string StaffClass = "ACTUAL_NON_PLAYER";
+
+        /// Person classes that are never staff, though many of their records pass ParseStaff (the fallback skips them).
+        /// 14 Dec 2026, the user's Leeds save (only the English Premier League loaded): ACTUAL_PERSON_BASE held 102,111
+        /// light records of the people of the nations not loaded, and the ~32,700 of them that passed ParseStaff beat
+        /// FM's 19,597 ACTUAL_NON_PLAYER staff - NFHub's staff list was those strangers (no staff on FM's screens found).
+        static readonly HashSet<string> NotStaffClasses = new(StringComparer.Ordinal)
+        {
+            "ACTUAL_PERSON_BASE", "RETIRED_PERSON_NAME_STRINGS", "RETIRED_PERSON_NAME_POINTERS", "VIRTUAL_PLAYER",
+            "AGENT", "JOURNALIST", "OFFICIAL", "SUPPORT_STAFF",   // SUPPORT_STAFF: not built on ACTUAL_NON_PLAYER, its person part 0x88 in (staff: 0x100)
+        };
+
+        /// Staff from the candidates collected during the table pass, names read for the picked type only:
+        /// 1. 0.10.28: the type whose FM class is ACTUAL_NON_PLAYER (FM's staff), with 20+ valid staff records and 4 of
+        ///    5 of the first 50 named - whatever other type has more records (the Leeds save above);
+        /// 2. else the old rule: the type with the most valid staff records whose names resolve (1,000+, 40 of the first
+        ///    50 named), skipping the classes in NotStaffClasses (types whose class can't be read still count).
+        /// One log line names the pick and the other staff-like types with their counts.
         static (StaffInfo[] list, Dictionary<int, StaffInfo> byIndex, string note) BuildStaff(
             Dictionary<long, List<(int idx, int uid, long p, StaffRecord r)>> byType, int gen)
         {
             var empty = (Array.Empty<StaffInfo>(), new Dictionary<int, StaffInfo>(), "");
             try
             {
-                List<(int idx, int uid, long p, StaffRecord r)> best = null;
-                foreach (var kv in byType.OrderByDescending(k => k.Value.Count))
+                var classOf = new Dictionary<long, string>();
+                foreach (var t in byType.Keys)
                 {
-                    if (kv.Value.Count < 1000) break;
-                    int named = kv.Value.Take(50).Count(x => NameOf(x.p) != null);
-                    if (named >= 40) { best = kv.Value; break; }
+                    string c = null;
+                    try { c = ClassOf(t, out _); } catch { }
+                    classOf[t] = c == null ? null : Pretty(c);
                 }
+                var ordered = byType.OrderByDescending(k => k.Value.Count).ToList();
+                List<(int idx, int uid, long p, StaffRecord r)> best = null;
+                long bestType = 0;
+                string how = null, why = StaffClass + " not found";
+                foreach (var kv in ordered)
+                {
+                    if (classOf[kv.Key] != StaffClass) continue;
+                    if (kv.Value.Count < 20) { why = $"{StaffClass} has only {kv.Value.Count} staff records"; break; }
+                    int sample = Math.Min(50, kv.Value.Count);
+                    int named = kv.Value.Take(sample).Count(x => NameOf(x.p) != null);
+                    if (named * 5 >= sample * 4) { best = kv.Value; bestType = kv.Key; how = "by FM's class name"; }
+                    else why = $"{StaffClass} {kv.Value.Count:N0} records but only {named} of {sample} named";
+                    break;   // one staff class: the biggest type of that name decides
+                }
+                if (best == null)
+                    foreach (var kv in ordered)
+                    {
+                        if (kv.Value.Count < 1000) break;
+                        if (classOf[kv.Key] != null && NotStaffClasses.Contains(classOf[kv.Key])) continue;
+                        int named = kv.Value.Take(50).Count(x => NameOf(x.p) != null);
+                        if (named >= 40) { best = kv.Value; bestType = kv.Key; how = "the most staff-like records (old rule: " + why + ")"; break; }
+                    }
+                string Label(long t) => (classOf[t] ?? "type " + t.ToString("X"));
+                var others = ordered.Where(kv => kv.Key != bestType).Take(8).Select(kv => $"{Label(kv.Key)} {kv.Value.Count:N0}").ToList();
+                int moreTypes = ordered.Count - (best == null ? 0 : 1) - others.Count;
+                string rest = others.Count == 0 ? "none" : string.Join(", ", others) + (moreTypes > 0 ? $" and {moreTypes} more" : "");
+                Q(best == null
+                    ? $"mem: staff type not recognised ({why}) - staff-like records per type: {rest}"
+                    : $"mem: staff type {Label(bestType)} ({best.Count:N0} staff records), picked {how}; other staff-like types: {rest}");
                 if (best == null) return (empty.Item1, empty.Item2, " (staff type not recognised)");
                 var list = new List<StaffInfo>(best.Count);
                 var map = new Dictionary<int, StaffInfo>(best.Count);
