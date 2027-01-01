@@ -8,7 +8,8 @@ namespace FM27CAPA
     /// MEN / WOMEN / ALL (0.10.8; the user: "search only male or female not both in same"). FM27's database holds
     /// women's football too; the person's gender is a bit in memory (MemReader.OffFemale), read with the list. One
     /// choice for the player and staff searches (config HubGender, Men by default), not per mode: the CLUB tab shows
-    /// one club, whose people are all of one kind, so it has no switch. The league / club tree in the filters follows
+    /// one club, whose people are all of one kind, so it has no switch; nor has LIST (1.0.1: who is on it is the user's
+    /// pick, men and women). The league / club tree in the filters follows
     /// it (a club or league counts as women's when most of its players are women).
     static partial class Hub
     {
@@ -54,7 +55,7 @@ namespace FM27CAPA
         static void PaintGender()
         {
             if (_genderBox is null) return;
-            _genderBox.style.display = new StyleEnum<DisplayStyle>(OneClub ? DisplayStyle.None : DisplayStyle.Flex);
+            _genderBox.style.display = new StyleEnum<DisplayStyle>(OneClub || _listMode ? DisplayStyle.None : DisplayStyle.Flex);
             void Paint(Button b, bool on) { if (b is null) return; if (Th.Skin) Th.Tab(b, on); else PaintChip(b, on); }
             int g = Gender;
             Paint(_gMen, g == 1);
@@ -65,6 +66,7 @@ namespace FM27CAPA
         static void SetGender(int g)
         {
             if (g == Gender && _gender != NewTabWaits) return;   // (a waiting new tab: the user's MEN click decides it)
+            string was = HeadSig();   // 1.0.1 (M3)
             _gender = g;
             try { Plugin.HubGender.Value = GenderName(g); } catch (Exception e) { Log.ErrOnce("NFHub gender setting", e); }
             Log.W($"NFHub gender: {GenderName(g)}" + (MemReader.Clubs == null ? "" : $" (list read from memory: {GenderCounts()})"));
@@ -72,6 +74,7 @@ namespace FM27CAPA
             RefreshTree();   // women's leagues and clubs only with WOMEN, men's only with MEN
             _logQuery = "gender " + GenderName(g);
             FiltersChanged("gender");
+            HeadChanged(was, "gender");
         }
 
         static string GenderCounts()

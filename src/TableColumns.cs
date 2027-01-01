@@ -106,10 +106,9 @@ namespace FM27CAPA
             var root = Ui.MainRoot();
             if (root is null) return;
 
-            Il2CppSystem.Collections.Generic.List<VisualElement> rows;
-            try { rows = UQueryExtensions.Query(root, null, "streamed-table__row").ToList(); }
+            List<VisualElement> rows;
+            try { rows = FmQuery(root, null, "streamed-table__row"); }   // 1.0.1 (S31): without NFHub's own tree
             catch (Exception e) { Log.ErrOnce("row query", e); return; }
-            if (rows is null) return;
             StatRows = rows.Count;
             for (int i = 0; i < rows.Count; i++)
             {
@@ -127,6 +126,24 @@ namespace FM27CAPA
                 }
             if (resorted) _next = now + 0.05f;   // the rows now show other players: repaint their CA / PA at once
             if (now >= _nextPrune) { _nextPrune = now + 30f; Prune(now); }
+        }
+
+        /// 1.0.1 (S31): every element with this name / class on FM's screen. While NFHub is open, FM's layers one by one
+        /// without NFHub's own tree among them (Hub.PlaceRoot): it holds nothing of FM's tables, but up to half of all
+        /// elements. Also for FM's role table (RoleNumbers).
+        internal static List<VisualElement> FmQuery(VisualElement root, string name, string cls)
+        {
+            var res = new List<VisualElement>();
+            bool open = Hub.IsOpen;
+            int n = open ? root.hierarchy.childCount : 1;
+            for (int i = 0; i < n; i++)
+            {
+                var from = open ? root.hierarchy.ElementAt(i) : root;
+                if (from is null || from.name == "nfhub") continue;
+                var part = UQueryExtensions.Query(from, name, cls).ToList();
+                for (int k = 0; k < part.Count; k++) res.Add(part[k]);
+            }
+            return res;
         }
 
         /// Forget tables not seen for a while, and keep the caches bounded.

@@ -97,6 +97,8 @@ namespace FM27CAPA
         /// "Outspoken", Bruno Fernandes Tem 7 Spo 5 "Outspoken"). Controversy 15+ is "Outspoken" alone, hot or not
         /// (Østigård Tem 6 Con 16). FM27 never showed Volatile, Short-tempered or Confrontational (the community rules'
         /// modifiers for those). Temperament 1-2 had no samples: Outspoken there is a guess.
+        /// 1.0.1 (S9): that "all agree" had no player who is both Media-friendly and Unflappable. The later logs have one
+        /// (Pre 15 Pro 17 Spo 14 Tem 17 Con 8 Loy 9, seen twice): FM says "Unflappable, Media-friendly", modifier first.
         public static string Media(byte[] v)
         {
             if (v == null || v.Length < 8) return null;
@@ -115,7 +117,9 @@ namespace FM27CAPA
                 if (calm != "Level-headed") parts.Add(calm);
             }
             else if (!(calm == "Level-headed" && (unflappable || reserved))) parts.Add(calm);
-            if (unflappable) parts.Add("Unflappable");
+            // 1.0.1 (S9): FM writes this one pair the other way round ("Unflappable, Media-friendly"); Evasive stays first
+            if (unflappable && parts.Count == 1 && parts[0] == "Media-friendly") parts.Insert(0, "Unflappable");
+            else if (unflappable) parts.Add("Unflappable");
             else if (reserved) parts.Add("Reserved");
             return string.Join(", ", parts);
         }

@@ -54,6 +54,7 @@ namespace FM27CAPA
             public int ContractMonths;             // contract (the parent club's for a loanee) ends within N months of the in-game date (0 = off)
             public readonly string[] AttrKey = new string[AttrSlots];   // null = empty slot
             public readonly int[] AttrMin = new int[AttrSlots];         // a minimum (a maximum for "lower is better" attributes)
+            public readonly bool[] AttrPa = new bool[AttrSlots];        // 1.0.1: the minimum counts at his PA (the player page's estimate), not now
             // staff mode
             public readonly string[] StaffAttrKey = new string[AttrSlots];
             public readonly int[] StaffAttrMin = new int[AttrSlots];
@@ -99,7 +100,7 @@ namespace FM27CAPA
         /// A reserve / B team FM keeps as a club of its own (Castilla, Stuttgart II, Tacoma) counts as its parent club:
         /// a Real Madrid player at Castilla is Real Madrid's own, not a loan (ClubInfo.Parent, MemReader.ClubRoot).
         static bool OnLoan(PlayerInfo p) =>
-            p.Club >= 0 && p.ContractClub >= 0 && p.Club != p.ContractClub && MemReader.ClubRoot(p.Club) != MemReader.ClubRoot(p.ContractClub);
+            !p.Released && p.Club >= 0 && p.ContractClub >= 0 && p.Club != p.ContractClub && MemReader.ClubRoot(p.Club) != MemReader.ClubRoot(p.ContractClub);
 
         /// The club that loaned him out, as FM names it in lists ("Man City"); null when he isn't on loan.
         static string LoanFrom(PlayerInfo p)
@@ -131,15 +132,15 @@ namespace FM27CAPA
         static Filters _playerF = new(), _staffF = new() { AgeMax = 90 }, _clubF = new();
         static Filters F
         {
-            get => _staffMode ? _staffF : _clubMode ? _clubF : _playerF;
-            set { if (_staffMode) _staffF = value; else if (_clubMode) _clubF = value; else _playerF = value; }
+            get => _staffMode ? _staffF : _clubMode ? _clubF : _listMode ? _listF : _playerF;
+            set { if (_staffMode) _staffF = value; else if (_clubMode) _clubF = value; else if (_listMode) _listF = value; else _playerF = value; }
         }
         /// Oldest age on the age stepper; an age range reaching it is "no age filter".
         static int AgeTop => _staffMode ? 90 : 45;
         static Filters NewFilters() => new Filters { AgeMax = AgeTop };
         static SortKey _sort = SortKey.PA;
         static bool _desc = true;
-        static readonly (SortKey key, bool desc)[] _modeSorts = { (SortKey.PA, true), (SortKey.CA, true), (SortKey.CA, true) };   // each mode's sort while another is shown
+        static readonly (SortKey key, bool desc)[] _modeSorts = { (SortKey.PA, true), (SortKey.CA, true), (SortKey.CA, true), (SortKey.PA, true) };   // each mode's sort while another is shown
         static List<PlayerInfo> _results = new();
         static PlayerInfo[] _queriedAll;
         static int _page;
@@ -232,6 +233,7 @@ namespace FM27CAPA
             ForgetListNumbers();   // 0.10.23: and the role list's ≈ numbers are worked out again
             ForgetTeam();   // the manager's team is per save
             ForgetMyClub();   // and so is his club (club ids are the save's)
+            ForgetList();     // 1.0.1: and the user's list (in its file already)
             ForgetPlace(); _markIdx = -1; _markMode = -1; _detailK = -1; _markRef = null; _detailRef = null;   // the place and the mark were the old save's people (0.10.17)
             ForgetTabPeople();   // 0.10.20: in every tab (their filters stay, as they always have)
             ForgetSimilar();   // 0.10.28: but not a Similar players target: the same Index is someone else in the new save
@@ -269,18 +271,18 @@ namespace FM27CAPA
             if (_natStep == 9) _natStep = 0; _natKeptLogged = false;   // NATION (0.10.19): FM is asked again after a timeout
             Game.CheckSessionNow();   // another save loaded since the last look? reset before the first page
             TabsSavedTick();          // 0.10.28 (T21): a save's tab set due this frame is brought back before the first build
+            PlayerListTick();         // 1.0.1: and its list (LIST), for the first query
             _tabsLive = true;         // from here the statics are the shown tab (CaptureShown)
             Game.KickDiscovery();     // 0.10.19: no player list yet - search again now
             ExpireJobs();             // the game moved on since jobs were learned: ask again (board seats stay)
-            float top = 54f;
-            try { var nav = Ui.Q(main, "MainNav", null); if (!(nav is null)) top = nav.worldBound.yMax - main.worldBound.y; } catch { }
+            PagePlace(main, out float left, out float top);   // 1.0.1 (M7): under FM's top bar, or beside a skin's side column
 
             if (_tree is null)
             {
                 Th.Decide(main);   // Skin: light or dark paper, from FM's own text colours (before any colour is asked)
                 _refreshers.Clear(); _rows.Clear(); _rowFetch.Clear(); _sortLabels.Clear(); _sortArrows.Clear(); _pageSizeBtns.Clear(); _repeatBtns.Clear(); _numBoxes.Clear(); _numFocused = null;
                 _tree = new VisualElement { name = "nfhub" };
-                Ui.Absolute(_tree, left: 0f, top: top, right: 0f, bottom: 0f);
+                Ui.Absolute(_tree, left: left, top: top, right: 0f, bottom: 0f);
                 Ui.Column(_tree);
                 _tree.style.backgroundColor = new StyleColor(Th.Hex("#0E1217", 0.985f));
                 Th.DeskUnder(_tree);          // Skin: the skin's desk under the sheets
@@ -324,11 +326,13 @@ namespace FM27CAPA
                 content.Add(_filterPanel);
                 _cmpPanel = BuildCompare();   // 0.10.28: Compare, over the list or the page (HubCompare.cs)
                 content.Add(_cmpPanel);
+                AddNote(content);   // 1.0.1 (own try): NOTE, the same way (HubNote.cs)
                 body.Add(content);
                 _tree.Add(body);
                 ShowModeSections();
             }
             else ResetRepeatButtons();   // 0.10.18: a hold cut short by the last close must not carry over
+            _tree.style.left = new StyleLength(left);   // 1.0.1 (M7): both, on every open (the skin may have changed since)
             _tree.style.top = new StyleLength(top);
             _root = _tree;
             PlaceRoot(main);   // 0.10.28: right above FM's screens, under FM's menus, dropdowns and dialogs (was: over everything)
@@ -382,7 +386,8 @@ namespace FM27CAPA
         {
             bool mp = false;
             MyPresetBoxFocused(ref mp);   // 0.10.28: the own-preset name box (Part B, HubSaved.cs hook)
-            bool t = IsOpen && (HasFocus(_name) || (FilterPanelOpen && (HasFocus(_filterSearch) || FocusedNumBox() != null)) || mp);
+            if (IsOpen && CaretInName()) _nameTypeFrame = Time.frameCount;   // 1.0.1 (S18)
+            bool t = IsOpen && (HasFocus(_name) || (FilterPanelOpen && (HasFocus(_filterSearch) || FocusedNumBox() != null)) || mp || NoteHasFocus());   // 1.0.1: the note
             if (t == _typing) return;
             _typing = t;
             if (t) BlockFmShortcuts(); else UnblockFmShortcuts();
@@ -443,16 +448,64 @@ namespace FM27CAPA
             return false;
         }
 
+        // 1.0.1 (S18): Esc while typing in the name box only leaves the box and keeps the text; it closed the page or NFHub, and
+        // Unity's TextField put back the text the box had when it got the focus. Either can see the key first (the number
+        // boxes: Unity did, in the same frame; NumBoxTick), so the frames around it count.
+        static int _nameTypeFrame = -100;   // the last frame the caret was in the name box
+        static int _nameEscFrame = -100;    // the frame an Esc left it
+        static int _nameEscLogs;
+
+        /// The caret is in the name box: the focus is on its inner text element (Enter and Esc move it to the box itself).
+        static bool CaretInName() => CaretIn(_name);
+
+        static bool CaretIn(TextField f)
+        {
+            try
+            {
+                if (!HasFocus(f)) return false;
+                Focusable leaf = null;
+                try { leaf = f.focusController.GetLeafFocusedElement(); }
+                catch { return true; }   // not readable (FocusedNumBox logs it): the box has the focus
+                var ve = leaf?.TryCast<VisualElement>();
+                return ve is null || !Ui.Same(ve, f);
+            }
+            catch { return false; }
+        }
+
+        /// This frame's Esc, when the caret is in the name box or was up to 2 frames ago: leave the box, keep what was typed.
+        static bool EscLeftNameBox()
+        {
+            int ago = Time.frameCount - _nameTypeFrame;
+            if (_name is null || ago < 0 || ago > 2) return false;
+            _nameTypeFrame = -100;
+            _nameEscFrame = Time.frameCount;
+            try
+            {
+                var v = _name.value ?? "";
+                if (v != F.Name)
+                {
+                    if (ago == 0) { F.Name = v; _dirty = true; }   // typed since the last look; Unity hasn't seen the key yet
+                    else _name.value = F.Name;                     // Unity saw it first and put the old text back
+                }
+                _name.Blur();
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub name box Esc", e); }
+            if (_nameEscLogs++ < 4) Log.W($"NFHub name box: Esc left the box, the text stays ({(ago == 0 ? "NFHub saw the key first" : $"FM's text box saw the key first: the caret was gone for {ago} frame(s)")})");
+            return true;
+        }
+
         /// Called every frame from the plugin's runner.
         public static void Tick(bool escPressed, bool enterPressed = false)
         {
             FaceDropsTick();   // 0.10.23: FM pictures the pages let go of are unbound here, never inside FM's callbacks
             TabsSavedTick();   // 0.10.28 (own try): a save's first list brings its tab set back - open (a tab switch) or closed (data only)
+            PlayerListTick();   // 1.0.1 (own try): and the user's list (HubList.cs), by the career id settled there
             if (!IsOpen)
             {
                 // FM dropped our tree without a Close (e.g. its root was rebuilt): release what the
                 // open hub still holds. After a normal Close all of these are already empty.
                 if (_rowKeys.Count > 0 || DetailOpen || _selfTestKey.m_key != 0 || _boardAsks.Count > 0 || _valueAsks.Count > 0 || _natKeys.Count > 0 || _ngAsks.Count > 0 || _ptLearnKeys.Count > 0
+                    || _noteOpen   // 1.0.1: its text is taken and saved
                     || _cmpOpen)   // 0.10.28: Compare left open (Close closes it, so this runs once)
                 {
                     try { Close("NFHub detached by FM"); }
@@ -484,7 +537,10 @@ namespace FM27CAPA
                     if (CancelNumBoxEdit()) { }   // 0.10.18: Esc in a number box drops the edit
                     else if (EscEndedNumBoxEdit()) { }   // 0.10.21: ...also when Unity's box took the key first
                     else if (taken) { }   // 0.10.28: Esc closed the save strip only
+                    else if (EscLeftNameBox()) { }   // 1.0.1 (S18): Esc while typing a name leaves the name box only
+                    else if (EscLeftNote()) { }   // 1.0.1: Esc while typing the note leaves its box only
                     else if (FilterPanelOpen) DoneFilterPanel();   // Esc closes the filter screen first (over a page: back to it)
+                    else if (NoteOpen) CloseNote("Esc");   // 1.0.1
                     else if (CompareOpen) CloseCompare("Esc");   // 0.10.28: then Compare (back to the page or the list under it)
                     else if (DetailOpen) CloseDetail();       // then the player detail (back to the results)
                     else { Close("Esc"); return; }
@@ -493,6 +549,7 @@ namespace FM27CAPA
                     ReSettle();
                 }
                 float now = Time.realtimeSinceStartup;
+                NoteTick();   // 1.0.1 (own try): what is typed in NOTE is kept
                 FilterPanelTick();   // the filter screen's search box narrows it as the user types
                 CompareTick(now);   // 0.10.28: Compare follows a new player list / in-game date; FM's values as rows and pages get them
                 RoleCellsTick(now);   // 0.10.23: the ROLE column's ≈ numbers follow the team, FM's date and the check
@@ -507,11 +564,17 @@ namespace FM27CAPA
                 if (!(_name is null))
                 {
                     var v = _name.value ?? "";
-                    if (v != F.Name)
+                    // 1.0.1 (S18): the caret has just left the box: the text may be the old one Unity put back on an Esc that
+                    // NFHub sees a frame later (EscLeftNameBox) - read 2 frames on; right after that Esc, it is Unity's
+                    int typed = Time.frameCount - _nameTypeFrame, esc = Time.frameCount - _nameEscFrame;
+                    if (v != F.Name && esc >= 0 && esc <= 2) _name.value = F.Name;
+                    else if (v != F.Name && typed != 1 && typed != 2)
                     {
+                        bool other = v.Trim() != (F.Name ?? "").Trim();
                         F.Name = v;
                         _dirty = true;
                         if (++_nameLogs <= 5) Log.W($"NFHub name box: '{v}'");
+                        if (other) ShowNewList("name box");   // 1.0.1 (M3): a page or Compare in front of the list goes
                     }
                 }
                 // 0.10.20: a new tab made before the list was read gets WOMEN now if every player is a woman (else MEN stays).
@@ -525,10 +588,12 @@ namespace FM27CAPA
                 // data changes re-run the query but keep the page; filter changes go back to page 1
                 if (!ReferenceEquals(MemReader.All, _queriedAll)) _autoDirty = true;
                 if (_staffMode && !ReferenceEquals(MemReader.Staff, _queriedStaff)) _autoDirty = true;
-                if (MemReader.ListedStamp != _listedAtQuery && (F.LoanListed || F.TransferListed || _sort == SortKey.Playing) && !_staffMode) _autoDirty = true;   // listings read again
+                // listings read again (1.0.1 (M4): the contract end dates with them; (S11): a shown player FM gives no club)
+                if (MemReader.ListedStamp != _listedAtQuery && (MemReader.ListedEnds || F.LoanListed || F.TransferListed || _sort == SortKey.Playing || F.ContractMonths > 0 || _sort == SortKey.Contract || _clubless.Count > 0) && !_staffMode) _autoDirty = true;
                 if (!_staffMode && F.TooGood && !OneClub && TooGoodKey() != _tgKeyQ) _autoDirty = true;   // 0.10.28: your club, its level or the rule changed (HubTooGood.cs)
                 if (GameDate.Today != _dateAtQuery) _autoDirty = true;      // ages became available or moved on (age filter, growth from 28)
                 if (Game.CanMakeReferences != _refsAtRender && !_dirty && !_autoDirty) RenderPage(); // club/nation/value on or off
+                ListStaleTick();   // 1.0.1: LIST again once the page that changed it is closed
                 TabPageWaitTick();   // 0.10.28 (T22): a page held while the list was read opens again now it is there
                 if ((_dirty || _autoDirty) && now >= _nextQuery)
                 {
@@ -542,6 +607,7 @@ namespace FM27CAPA
                 if (Th.Skin && now - _openedAt > 1.5f && _rows.Count > 0)
                     Th.LookCheck(("text", _status), ("names", _rows[0].Name), ("numbers", _rows[0].CA), ("captions", _hdrPos), ("count", _count));
                 Th.ScrollTick();   // Skin: once a bar is shown, FM's style sheet or NFHub draws them
+                PaintPager();   // 1.0.1 (N2)
                 if (now >= _nextWatch)
                 {
                     _nextWatch = now + 0.3f;
@@ -758,22 +824,101 @@ namespace FM27CAPA
         static bool _layerChecked;   // this open: LayerClickCheck ran
         static string _layerAfter;   // the FM layer NFHub went right above on this open (null: over everything)
 
+        static int _smallLogs;
+        static bool _sideLogged;
+
+        /// 1.0.1 (M7): where NFHub's page starts in FM's main root. FM's top bar (#MainNav) across the top: under it, from
+        /// the left edge (as always). A skin can turn #MainNav into a full-height side column (NF Sky's sidebar): its
+        /// bottom edge is the bottom of the screen, and NFHub opened below it. Then the page takes FM's screen area
+        /// (#MenuBody), else it starts right of the column. A place that can't be right: 54 px down, as without #MainNav.
+        static void PagePlace(VisualElement main, out float left, out float top)
+        {
+            left = 0f;
+            top = 54f;
+            try
+            {
+                var nav = Ui.Q(main, "MainNav", null);
+                if (nav is null) return;
+                Rect m = main.worldBound, n = nav.worldBound;
+                bool Fits(float x, float y) => x >= 0f && x <= m.width * 0.5f && y >= 0f && y <= m.height * 0.5f;   // (NaN: no)
+                if (!(n.height > n.width * 1.5f))
+                {
+                    float y = n.yMax - m.y;
+                    if (Fits(0f, y)) top = y;
+                    return;
+                }
+                float sx = n.xMax - m.x, sy = 0f;
+                string by = "beside #MainNav";
+                var body = Ui.Q(main, "MenuBody", null);
+                if (!(body is null))
+                {
+                    Rect b = body.worldBound;
+                    // (right of the column: a body that also lies under it isn't the free area)
+                    if (b.width >= 200f && b.height >= 200f && b.x >= n.xMax - 1f && Fits(b.x - m.x, b.y - m.y)) { sx = b.x - m.x; sy = b.y - m.y; by = "FM's #MenuBody"; }
+                }
+                bool ok = Fits(sx, sy);
+                if (ok) { left = sx; top = sy; }
+                if (_sideLogged) return;
+                _sideLogged = true;
+                Log.W($"NFHub place: FM's #MainNav is a side column ({n.width:0} x {n.height:0} of {m.width:0} x {m.height:0}) - NFHub starts at {left:0},{top:0} ({(ok ? by : "no sane place beside it")})");
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub page place", e); }
+        }
+
+        /// 1.0.1 (M7): NFHub laid out too small to use (it can look as if NFHUB did nothing): say so, the first few times.
+        static void SmallPageLog()
+        {
+            var r = _root.worldBound;
+            if (r.width >= 200f && r.height >= 200f) return;
+            if (_smallLogs++ < 5) Log.W($"NFHub place: NFHub is only {r.width:0} x {r.height:0} px, at {r.x:0},{r.y:0} - a skin may have moved FM's top bar (#MainNav)");
+        }
+
+        /// Where the highest of FM's screen layers is among the main root's parts (-1: none there), and its name.
+        static int TopScreenLayer(VisualElement main, out string name)
+        {
+            int at = -1, n = main.hierarchy.childCount;
+            name = null;
+            for (int i = 0; i < n; i++)
+            {
+                string nm = null;
+                try { nm = main.hierarchy.ElementAt(i).name; } catch { }
+                if (nm != null && Array.IndexOf(FmScreenLayers, nm) >= 0) { at = i; name = nm; }
+            }
+            return at;
+        }
+
+        /// 1.0.1 (N4): puts a pop-up of NFHub's right above FM's screens, under FM's menus, dropdowns and dialogs (as PlaceRoot), and
+        /// leaves it when it is there already, with nothing of FM's between. No screen layer found, or another parent: on top of it.
+        internal static void PlaceAboveScreens(VisualElement parent, VisualElement pop)
+        {
+            int at = TopScreenLayer(parent, out _), n = parent.hierarchy.childCount;
+            if (at < 0)
+            {
+                if (pop.hierarchy.parent is null) parent.hierarchy.Add(pop);
+                else if (!Ui.Same(parent.hierarchy.ElementAt(n - 1), pop)) pop.BringToFront();
+                return;
+            }
+            for (int i = at + 1; i < n; i++)
+            {
+                var c = parent.hierarchy.ElementAt(i);
+                if (Ui.Same(c, pop)) return;
+                string nm = null;
+                try { nm = c.name; } catch { }
+                if (nm == null || !(nm.StartsWith("nfhub") || nm.StartsWith("capa"))) break;
+            }
+            if (!(pop.hierarchy.parent is null)) pop.RemoveFromHierarchy();   // (it may have been below that layer: the place is looked up again)
+            parent.hierarchy.Insert(TopScreenLayer(parent, out _) + 1, pop);
+        }
+
         /// Attaches _root to FM's main root at its place (above). No screen layer found (another FM build): over everything,
         /// as before.
         static void PlaceRoot(VisualElement main)
         {
             try { if (!(_root.hierarchy.parent is null)) _root.RemoveFromHierarchy(); } catch { }
-            _layerAfter = null;
             int at = -1;
             try
             {
-                int n = main.hierarchy.childCount;
-                for (int i = 0; i < n; i++)
-                {
-                    string nm = null;
-                    try { nm = main.hierarchy.ElementAt(i).name; } catch { }
-                    if (nm != null && Array.IndexOf(FmScreenLayers, nm) >= 0) { at = i; _layerAfter = nm; }
-                }
+                at = TopScreenLayer(main, out _layerAfter);
                 if (at >= 0) main.hierarchy.Insert(at + 1, _root);
             }
             catch (Exception e) { Log.ErrOnce("NFHub layer place", e); at = -1; _layerAfter = null; }
@@ -819,13 +964,18 @@ namespace FM27CAPA
         /// menus then open behind it, as before 0.10.28); anything smaller is only logged.
         static void LayerClickCheck()
         {
-            if (_layerAfter == null || _root?.panel is null) { _layerChecked = true; return; }
+            if (_layerAfter == null || _root?.panel is null)
+            {
+                _layerChecked = true;
+                if (!(_root?.panel is null)) SmallPageLog();   // 1.0.1 (M7)
+                return;
+            }
             var main = Ui.MainRoot();
             if (main is null) { _layerChecked = true; return; }
             if (FmPopupBusy(main)) return;   // again at the next 0.3 s watch
             _layerChecked = true;
             var r = _root.worldBound;
-            if (float.IsNaN(r.width) || r.width < 200f || r.height < 200f) return;
+            if (float.IsNaN(r.width) || r.width < 200f || r.height < 200f) { SmallPageLog(); return; }   // 1.0.1 (M7): not silently
             int rootAt = LayerIndex(main, _root);
             if (rootAt < 0) return;
             var pts = new[]
@@ -1061,6 +1211,14 @@ namespace FM27CAPA
             if (_sort == SortKey.PlayerRole && (F.RolePhase < 0 || RoleTablesOff)) SortBack(RoleOffSort);
             var res = new List<PlayerInfo>(4096);
             bool natList = NationList;   // 0.10.19: CLUB for a national-team manager = his nation's players
+            bool myList = _listMode;     // 1.0.1: LIST = the players the user put on it, men and women
+            if (myList)
+            {
+                // the user took someone off (or put him on) while a page covered LIST: the place follows the marked row, or stays
+                // (_results is still the old list here). keepPage: not after a filter change, a mode or a tab switch
+                if (_plStale && keepPage && !_placeOnOpen) { RememberPlace(); _placeOnOpen = true; }
+                _plStale = false;
+            }
             int onlyClub = _clubMode && !natList ? _myClub : -2;   // CLUB: the manager's club; none until it is known (-1 would be the free agents)
             int onlyNation = natList ? _myNation : -1;
             if (all != null && onlyClub != -1)
@@ -1069,10 +1227,12 @@ namespace FM27CAPA
                 // personality keys (0.9.22) aren't in the attribute table: pers = their index in Personality.Names, the
                 // value is the stored 1-20 itself; attribute keys: idx into the record, shown on FM's scale (Display)
                 var attrs = Enumerable.Range(0, AttrSlots).Where(j => F.AttrKey[j] != null && F.AttrMin[j] > 0)
-                    .Select(j => (key: F.AttrKey[j], min: F.AttrMin[j]))
+                    .Select(j => (key: F.AttrKey[j], min: F.AttrMin[j], pa: F.AttrPa[j]))
                     .Where(a => MemReader.AttrIndex.ContainsKey(a.key) || PersIndex(a.key) >= 0)   // an unknown key filters nothing
-                    .Select(a => (idx: MemReader.AttrIndex.TryGetValue(a.key, out var ai) ? ai : -1, pers: PersIndex(a.key), min: a.min, max: LowerIsBetter(a.key)))
+                    .Select(a => (idx: MemReader.AttrIndex.TryGetValue(a.key, out var ai) ? ai : -1, pers: PersIndex(a.key), min: a.min, max: LowerIsBetter(a.key),
+                                  atPa: a.pa && Model.Grows(a.key) ? Model.WeightTable(a.key) : null))   // 1.0.1: "at PA" (null: the value now)
                     .ToArray();
+                bool anyAtPa = attrs.Any(a => a.atPa != null);
                 bool anyPos = F.Pos.Any(x => x);
                 bool ageKnown = GameDate.Today.HasValue;
                 bool ageFilter = ageKnown && (F.AgeMin > 14 || F.AgeMax < AgeTop);
@@ -1082,7 +1242,7 @@ namespace FM27CAPA
                 // growth counts only below FM's "done growing" age (Model.GrowthEndAge), so the growth filter,
                 // "FM underrates" and the growth sort need each player's age too; so do the personality labels
                 // (Model Professional and the leader labels only from 23)
-                bool needAge = ageFilter || F.GrowthMin > 0 || F.UnderMin > 0 || _sort == SortKey.Growth || persLabels != null;
+                bool needAge = ageFilter || F.GrowthMin > 0 || F.UnderMin > 0 || _sort == SortKey.Growth || persLabels != null || anyAtPa;
                 var grow = _sort == SortKey.Growth ? new Dictionary<PlayerInfo, int>(4096) : null;
                 // contract ends within N months of the in-game date (waits for the date, like the age filter);
                 // free agents and contracts without an end date are left out
@@ -1108,7 +1268,8 @@ namespace FM27CAPA
                 {
                     if (onlyClub >= 0 && p.Club != onlyClub && p.ContractClub != onlyClub) continue;   // at the club, or its own player out on loan
                     if (onlyNation >= 0 && p.Nation != onlyNation) continue;   // NATION: his first nationality
-                    if (!OneClub && !GenderOk(p.Female)) continue;   // MEN / WOMEN / ALL (0.10.8)
+                    if (myList && !OnList(p)) continue;   // 1.0.1
+                    if (!OneClub && !myList && !GenderOk(p.Female)) continue;   // MEN / WOMEN / ALL (0.10.8)
                     if (F.Newgens && !p.Newgen) continue;   // 0.10.22: Newgens only (CLUB too: the club's own intake)
                     if (intakeRule != null && !IntakeKeep(p, intakeRule)) continue;   // 0.10.28: New youth (CLUB too: the club's own)
                     var r = p.Rec;
@@ -1126,7 +1287,7 @@ namespace FM27CAPA
                     if (F.UnderMin > 0 && (Model.PastGrowth(age) || r.PerceivedPA <= 0 || r.PA - r.PerceivedPA < F.UnderMin)) continue;
                     if (nations != null && !nations.Contains(p.Nation)) continue;
                     if ((clubs != null || leagues != null) && !(clubs != null && clubs.Contains(p.Club)) && !(leagues != null && InLeagues(p, leagues))) continue;
-                    if (F.FreeAgents && !OneClub && p.Club >= 0) continue;
+                    if (F.FreeAgents && !OneClub && p.Club >= 0 && !p.Released) continue;   // 1.0.1 (S11): released since the list was read
                     if (tg != null && !TooGoodKeeps(tg, p)) continue;   // 0.10.28: Too good for club (HubTooGood.cs)
                     if (F.LoanListed && (p.Listed & PlayerInfo.ListedLoan) == 0) continue;
                     if (F.TransferListed && (p.Listed & PlayerInfo.ListedTransfer) == 0) continue;
@@ -1136,7 +1297,8 @@ namespace FM27CAPA
                         if (F.Loans == 1 ? !outLoan : outLoan) continue;
                     }
                     if (contractBy > 0 && ContractKey(p) > contractBy) continue;
-                    if (ageFilter && age.HasValue && (age < F.AgeMin || age > F.AgeMax)) continue;
+                    // 1.0.1 (S2): a maximum at the top of the scale is no maximum ("40+" keeps a 46-year-old)
+                    if (ageFilter && age.HasValue && (age < F.AgeMin || (F.AgeMax < AgeTop && age > F.AgeMax))) continue;
                     if (anyPos)
                     {
                         bool ok = false;
@@ -1145,12 +1307,23 @@ namespace FM27CAPA
                     }
                     if (F.Foot != 0 && !FootOk(r.Attrs[lfIdx], r.Attrs[rfIdx], F.Foot)) continue;
                     bool attrsOk = true;
+                    double share = -1;   // 1.0.1: how much of his headroom is still to come, and his position group: once per player
+                    int grp = 0;
                     foreach (var a in attrs)
                     {
                         // personality: the 1-20 value itself; not known (0) fails the slot either way
                         int v = a.pers >= 0 ? p.PersAt(a.pers) : MemReader.Display(r.Attrs[a.idx]);
                         if (a.pers >= 0 && v == 0) { attrsOk = false; break; }
-                        if (a.max ? v > a.min : v < a.min) { attrsOk = false; break; }
+                        if (a.max ? v <= a.min : v >= a.min) continue;
+                        // 1.0.1, "at PA": not there now, but could he be at his PA? The number NFHub's player page shows after its
+                        // arrow (HubDetail: the same group, age, growth and formula)
+                        if (a.atPa != null)
+                        {
+                            if (share < 0) { share = Model.Growth(r.CA, r.PA, age); grp = (int)Model.GroupFromRatings(r.Positions); }
+                            if (share > 0 && Model.ProjectAttr(r.Attrs[a.idx], share, a.atPa[grp, Math.Clamp(age ?? 24, 0, Model.GrowthEndAge - 1)]) >= a.min) continue;
+                        }
+                        attrsOk = false;
+                        break;
                     }
                     if (!attrsOk) continue;
                     if (persLabels != null)
@@ -1268,7 +1441,7 @@ namespace FM27CAPA
                 SortKey.FmPa => (a, b) => a.Rec.PerceivedPA.CompareTo(b.Rec.PerceivedPA),
                 SortKey.Growth => (a, b) => Grow(a).CompareTo(Grow(b)),
                 SortKey.Pos => (a, b) => PosRank(a.Rec).CompareTo(PosRank(b.Rec)),
-                SortKey.Club => (a, b) => ClubRank(a.Club).CompareTo(ClubRank(b.Club)),
+                SortKey.Club => (a, b) => ClubRank(a.Released ? -1 : a.Club).CompareTo(ClubRank(b.Released ? -1 : b.Club)),
                 SortKey.Nation => (a, b) => NationRank(a.Nation).CompareTo(NationRank(b.Nation)),
                 SortKey.Value => (a, b) => ValueKey(a).CompareTo(ValueKey(b)),
                 SortKey.PlayerRole => (a, b) => a.RoleScore.CompareTo(b.RoleScore),   // 0.10.23: the score, not the rounded ability (fewer ties)
@@ -1300,7 +1473,7 @@ namespace FM27CAPA
         static bool Missing(SortKey sort, PlayerInfo p) => sort switch
         {
             SortKey.Contract => p.EndYear <= 0,
-            SortKey.Club => ClubRank(p.Club) == int.MaxValue,
+            SortKey.Club => p.Released || ClubRank(p.Club) == int.MaxValue,   // 1.0.1 (S11): his row says "Free agent"
             SortKey.Nation => NationRank(p.Nation) == int.MaxValue,
             SortKey.Value => ValueKey(p) < 0,
             SortKey.PlayerRole => p.RoleScore < 0,
@@ -1390,6 +1563,7 @@ namespace FM27CAPA
             _refsAtRender = Game.CanMakeReferences;
             EnsureRows(PageSize);
             ClearRowFetches();
+            _clubless.Clear();   // 1.0.1 (S11): the rows ask again
             int pages = Math.Max(1, (_results.Count + PageSize - 1) / PageSize);
             _page = Math.Max(0, Math.Min(_page, pages - 1));
             int start = _page * PageSize;
@@ -1439,8 +1613,10 @@ namespace FM27CAPA
                 PaintPlaying(row, p);   // 0.10.23: the contract's playing time, FM's earlier answer until it answers again
                 row.Nation.text = MemReader.NationById(p.Nation)?.Adj ?? "";   // from memory (no FM request)
                 row.Pos.style.color = new StyleColor(Txt); row.Club.style.color = new StyleColor(Txt);   // staff mode dims some
-                var club = MemReader.ClubById(p.Club);   // from memory; FM's answer replaces it if it differs (loans?)
-                row.Club.text = (club?.Short ?? "Free agent") + LoanTail(p);   // 0.10.17: a loanee's own club after it
+                // from memory; FM's answer replaces it if it differs (loans?). 1.0.1 (S11): released since the list was read: none,
+                // until FM names one (it may give no answer at all for "no club")
+                var club = p.Released ? null : MemReader.ClubById(p.Club);
+                row.Club.text = (club?.Short ?? "Free agent") + (p.Released ? "" : LoanTail(p));   // 0.10.17: a loanee's own club after it
                 if (club == null) row.Club.style.color = new StyleColor(Dim);
                 bool test = ExpectedName(p).Length > 0;
                 var rw = row; var pl = p;
@@ -1467,8 +1643,8 @@ namespace FM27CAPA
         static int _scrollToRow = -1;  // a row of the shown page to bring into view once the list is laid out
         static float _scrollToY = -1f; // or an exact scroll offset (the one NFHub closed with)
 
-        // where the list was when NFHub closed: its mode, page and scroll, and the person opened last when he was on
-        // that page (then the place follows him, should the list have moved meanwhile)
+        // where the list was when NFHub closed: its mode, page and scroll, and the person opened last when his row was in
+        // view (then the place follows him, should the list have moved meanwhile; 1.0.1 (S19): in view, not just on that page)
         static int _closedMode = -1, _closedPage, _closedIdx = -1;
         static float _closedScroll;
 
@@ -1493,7 +1669,23 @@ namespace FM27CAPA
             if (_markIdx < 0 || _markMode != ModeOf) return;
             int start = _page * PageSize, end = Math.Min(start + PageSize, ResultCount);
             for (int k = start; k < end; k++)
-                if ((_staffMode ? _staffResults[k].Index : _results[k].Index) == _markIdx) { idx = _markIdx; break; }
+                if ((_staffMode ? _staffResults[k].Index : _results[k].Index) == _markIdx)
+                {
+                    if (RowWasInView(k - start, scroll)) idx = _markIdx;   // 1.0.1 (S19): scrolled on past him: the scroll is the place
+                    break;
+                }
+        }
+
+        /// 1.0.1 (S19): is that row of the page whole inside the list at this scroll? Also yes while his page is open or the list
+        /// is still to be scrolled to him (he is the place then), and when the list's height isn't known.
+        static bool RowWasInView(int row, float scroll)
+        {
+            if (DetailOpen || _scrollToRow >= 0) return true;
+            float h = 0f;
+            try { h = _rowsScroll.contentViewport.layout.height; } catch { }
+            if (float.IsNaN(h) || h < 1f) return true;
+            float y = row * RowH;
+            return y >= scroll - 1f && y + RowH <= scroll + h + 1f;
         }
 
         static void ForgetPlace() { _closedMode = -1; _closedIdx = -1; _placeOnOpen = false; _placeWaits = false; _scrollToRow = -1; _scrollToY = -1f; }
@@ -1588,7 +1780,7 @@ namespace FM27CAPA
         static void FetchVisibleRows()
         {
             if (_rowsScroll is null || _rowFetch.Count == 0) return;
-            if (DetailOpen || CompareOpen) return;   // the list is hidden behind a detail (0.10.28: or Compare)
+            if (DetailOpen || CompareOpen || NoteOpen) return;   // the list is hidden behind a detail (0.10.28: or Compare; 1.0.1: or NOTE)
             float off = 0f, h = 0f, screen = 0f;
             try { off = _rowsScroll.scrollOffset.y; h = _rowsScroll.contentViewport.layout.height; } catch { }
             try { screen = _rowsScroll.panel?.visualTree?.layout.height ?? 0f; } catch { }
@@ -1633,6 +1825,7 @@ namespace FM27CAPA
         static void SetPageSize(int size)
         {
             if (size == PageSize) return;
+            if (ListCovered) return;   // 1.0.1 (M3, N2): the list is hidden: turned there, Back landed on a page without that person
             int firstShown = _page * PageSize;   // keep the first result shown on the page shown
             _pageSize = size;
             try { if (Plugin.HubRowsPerPage != null) Plugin.HubRowsPerPage.Value = size; } catch { }
@@ -1646,6 +1839,9 @@ namespace FM27CAPA
             RenderPage();
         }
 
+        static readonly HashSet<int> _clubless = new();   // 1.0.1 (S11): shown players without a club by FM, with one (and a contract) in memory
+        static int _clublessLogs;
+
         /// Club and value come from the game itself, for the visible rows only (nationality is in memory).
         static void FetchExtras(RowUi row, PlayerInfo p, int gen, bool selfTest)
         {
@@ -1655,7 +1851,7 @@ namespace FM27CAPA
             string loanTail = LoanTail(p);   // worked out here, not inside FM's callback
             var memClub = loanTail.Length > 0 ? MemReader.ClubById(p.Club) : null;   // the tail only while FM's club is still this one
             string memShort = memClub == null ? null : Fold(memClub.Short ?? ""), memName = memClub == null ? null : Fold(memClub.Name ?? "");
-            void Req(string path, Action<string> set)
+            void Req(string path, Action<string> set, Action none = null)
             {
                 if (tally) _extrasAsked++;
                 bool first = true;
@@ -1663,14 +1859,28 @@ namespace FM27CAPA
                 {
                     if (tally && first) { first = false; _extrasAnswered++; }
                     if (gen == _fetchGen && IsOpen) set(s);
-                });
+                }, none == null ? null : () => { if (gen == _fetchGen && IsOpen) none(); });
                 if (key.m_key != 0) _rowKeys.Add(key);
+            }
+            // 1.0.1 (S11): FM gives him no club (an empty name or "no value") where memory has one: released since the list was
+            // read, once his contract is gone in memory too. While memory still has it FM may only be late: the club stays, and
+            // the rows ask again when the contracts have been read again (Tick)
+            void NoClub()
+            {
+                if (p.Club < 0) return;   // the row says "Free agent" already
+                if (p.EndYear != 0) { _clubless.Add(p.Index); return; }
+                if (!p.Released) return;   // no contract date in memory from the start: FM may only be late, the club stays
+                row.Club.text = "Free agent";
+                row.Club.style.color = new StyleColor(Dim);
+                PaintLoanStamp(row, p);   // no contract: no L stamp
+                if (_clublessLogs++ < 10) Log.W($"NFHub club: index {p.Index} has no club by FM and no contract in memory now - shown as Free agent (the list still has club {p.Club})");
             }
             Req("Club.Name", s =>
             {
                 string fm = Clean(s);
                 NoteClubAnswer(p, fm);
-                if (fm.Length == 0) return;
+                if (fm.Length == 0) { NoClub(); return; }   // 1.0.1 (S11)
+                _clubless.Remove(p.Index);
                 // FM's live club differs from memory (recalled, made permanent since the list was read): no loan tail
                 string tail = "";
                 try { string f = Fold(fm); if (memClub != null && (f == memShort || f == memName)) tail = loanTail; } catch { }
@@ -1678,7 +1888,7 @@ namespace FM27CAPA
                 // memory's loanee back at his club by FM's word: no L stamp either (unless FM says "Out On Loan")
                 if (memClub != null && tail.Length == 0) { row.LnGone = true; PaintLoanStamp(row, p); }
                 row.Club.style.color = new StyleColor(Txt);
-            });
+            }, NoClub);
             {
                 if (tally) _extrasAsked++;
                 bool firstV = true;
@@ -1847,9 +2057,11 @@ namespace FM27CAPA
 
         /// ValueText, plus a number to sort by (sortValue): the middle of the amounts shown ("$600K - $6M" -> 3.3M);
         /// -1 when FM gives none ("No information from agent", scouting needed). Runs inside FM's callbacks: no throws.
+        /// 1.0.1 (M8): _readRec gets the same range from the record's own numbers (RecordMid), for NoteValue right after.
         static string ValueRead(TypedValue v, out double sortValue)
         {
             sortValue = -1;
+            _readRec = -1;
             string type = "";
             try { type = v.DataType?.Name ?? ""; } catch { }
             if (type == "String")
@@ -1867,6 +2079,18 @@ namespace FM27CAPA
             var money = entries.Select(e => Clean(e.text)).Where(LooksMoney)
                 .Distinct().OrderBy(MoneyValue).ToList();   // low to high, whatever order the record keeps
             sortValue = MoneyMid(money);
+            // 1.0.1 (M8): an amount the text reading can't be sure of (another language's endings, a sign it doesn't know):
+            // from now on the VALUE sort goes by the record's numbers, for every player (HubValues.cs, ValueNum)
+            string range = entries.Where(e => e.name == "TransferValueRangeString").Select(e => Clean(e.text)).FirstOrDefault() ?? "";
+            if (range.Any(char.IsDigit))   // ("Not for Sale" has no amount: no number either)
+            {
+                _readRec = RecordMid(entries);
+                if (_readRec >= 0 && !_valueByRecord && !MoneySure(range, sortValue, _readRec))
+                {
+                    _valueByRecord = true;
+                    if (_valueRecLogs++ < 5) Log.W($"NFHub values: '{range}' can't be read as an amount for certain - the VALUE sort goes by the numbers in FM's record");
+                }
+            }
             if (money.Count >= 2) return money[0] + " – " + money[money.Count - 1];
             if (money.Count == 1) return money[0];
             // 0.10.17: no amount - FM's own line for the value box ("Not for Sale"); the first wordy entry was the
@@ -1877,9 +2101,51 @@ namespace FM27CAPA
             return words ?? "";
         }
 
-        /// An amount of money as FM writes it: digits with a currency sign or a K / M ending.
+        static double _readRec = -1;   // 1.0.1 (M8): ValueRead's second answer: the range's middle by the record's numbers (-1: none)
+        static int _valueRecLogs;
+
+        /// 1.0.1 (M8): the middle of the range by the numbers in FM's record: no language, no currency sign, one scale for every
+        /// player (FM's own currency). SortValue holds both ends, low * 1,000,000,000 + high: 79399293093498233 beside
+        /// "$107M - $126M" and a highest value of 93786026, 45265018057137809 beside "$61M - $77M" and 57463948 (the ranges
+        /// logged so far). Not built like that, or no low end: the highest value alone (the same scale). -1: no value ("Not for
+        /// Sale").
+        static double RecordMid(List<(string name, string text)> entries)
+        {
+            long both = -1, max = -1;
+            foreach (var (name, text) in entries)
+            {
+                if (name != "SortValue" && name != "TransferValueRangeMaxValue") continue;
+                if (!long.TryParse(text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var n)) continue;
+                if (name == "SortValue") both = n; else max = n;
+            }
+            if (max < 0) return -1;
+            long lo = both / 1000000000, hi = both % 1000000000;
+            if (lo > 0 && lo <= hi && Math.Abs(hi - max) <= max * 0.05 + 1) return (lo + hi) / 2.0;
+            return max;
+        }
+
+        /// 1.0.1 (M8): does the text read for certain (mid = MoneyMid's number for it)? Every amount has FM's English ending -
+        /// a capital K, M or B - or none, and mid is an exchange rate's distance from the record's number: a Turkish "B" is a
+        /// thousand, read as a billion it is over 500,000 times the record's, no currency's rate. "500m", "61 Mio.", "77 М"
+        /// (Cyrillic), "5 Jt", "900천" aren't certain.
+        static bool MoneySure(string t, double mid, double rec)
+        {
+            if (mid < 0 || (rec >= 1 && mid / rec > 1e5)) return false;
+            foreach (System.Text.RegularExpressions.Match m in MoneyRx.Matches(t))
+            {
+                string end = m.Groups[2].Value;
+                if (end.Length > 0 && end != "K" && end != "M" && end != "B") return false;
+                int i = m.Index + m.Length;   // (without an ending the match took the spaces after the number too)
+                if (i < t.Length && char.IsLetter(t[i])) return false;
+            }
+            return true;
+        }
+
+        /// An amount of money as FM writes it: digits with a currency sign or a K / M / B ending (1.0.1 (M8): B, for a currency
+        /// without one of the four signs that reaches billions: "₩900M - ₩1.2B").
         static bool LooksMoney(string t) => !string.IsNullOrEmpty(t) && t.Any(char.IsDigit) &&
-            (t.IndexOfAny(new[] { '$', '£', '€', '¥' }) >= 0 || t.EndsWith("M") || t.EndsWith("K") || t.EndsWith("m") || t.EndsWith("k"));
+            (t.IndexOfAny(new[] { '$', '£', '€', '¥' }) >= 0 || t.EndsWith("M") || t.EndsWith("K") || t.EndsWith("m") || t.EndsWith("k") ||
+             (t.EndsWith("B") && t.Length > 1 && (char.IsDigit(t[t.Length - 2]) || char.IsWhiteSpace(t[t.Length - 2]))));
 
         static readonly System.Text.RegularExpressions.Regex MoneyRx = new(@"(\d+(?:[.,]\d+)?)\s*([KkMmBb]?)");
 
@@ -1920,6 +2186,7 @@ namespace FM27CAPA
 
         static void GoPage(int delta)
         {
+            if (ListCovered) return;   // 1.0.1 (M3, N2): not the hidden list (a page has its own arrows)
             int pages = Math.Max(1, (ResultCount + PageSize - 1) / PageSize);
             int target = Math.Max(0, Math.Min(_page + delta, pages - 1));
             if (target == _page) return;   // already at the first/last page: nothing to re-request
@@ -1965,6 +2232,7 @@ namespace FM27CAPA
                                     ? $"{staff.Length:N0} staff in the database" + (_boardHidden > 0 ? $"   ·   {_boardHidden:N0} board members hidden" : "") + (_jobHidden > 0 ? $"   ·   {_jobHidden:N0} in another job hidden" : "")
                                     : "Staff not recognised in this game's database")
                               : _clubMode ? ClubStatus()
+                              : _listMode ? ListStatus()
                               : $"{all.Length:N0} players in the database")
                 : MemReader.State == MemReader.Status.Ready ? "Reading the game database…"
                 : MemReader.State == MemReader.Status.Searching ? "Locating the game database…"
@@ -1982,6 +2250,8 @@ namespace FM27CAPA
             if (!(_count is null)) _count.text = all == null ? "" : $"{ResultCount:N0} match";
             if (!(_panelCount is null)) _panelCount.text = all == null ? "" : $"{ResultCount:N0} match";
             if (DetailOpen) UpdateStepper();   // 0.10.17: the results changed under an open detail (every re-query ends here)
+            PaintListButton();   // 1.0.1: the page's "+  Add to list" (a new player list, a full list)
+            PaintListEmpty();    // 1.0.1: LIST with nobody on it says how
             PaintTabs();   // 0.10.20: the shown tab's name follows its filters / open page
             ChangeNotesTick();   // 0.10.28: Read again's button, the CHANGE note and FILTERS' readings note follow the CA history
             IntakeNoteTick();   // 0.10.28: the intake radar's line in the top bar (HubIntake.cs)
@@ -2361,7 +2631,18 @@ namespace FM27CAPA
             if (compact) l.style.flexShrink = new StyleFloat(0f);
             row.Add(l);
             Action paint = null;   // the quick buttons, built below: the lit one follows the minimum
-            row.Add(Stepper(getMin, setMin, step, min, max, () => paint?.Invoke(), compact));
+            // 1.0.1 (S10): the two boxes push each other, as the quick minimums do: a minimum over the maximum lifts the
+            // maximum to the top, a maximum under the minimum drops the minimum to the bottom ("CA 140–130" listed nobody)
+            NumBox minBox = null, maxBox = null;
+            void Push(NumBox other, Func<int> get, Action<int> set, int to)
+            {
+                string was = get().ToString();
+                set(to);
+                // (also a box that has just got the focus and still shows the old number: NumBoxTick empties it for typing)
+                if (other != null && (!ReferenceEquals(_numFocused, other) || other.Box.value == was)) other.Box.value = get().ToString();
+            }
+            row.Add(Stepper(getMin, v => { setMin(v); if (getMax() < v) Push(maxBox, getMax, setMax, max()); }, step, min, max, () => paint?.Invoke(), compact));
+            minBox = _numBoxes[_numBoxes.Count - 1];   // (Stepper adds its box last)
             var dash = Th.Text("–", 13f, Dim);
             if (compact)
             {
@@ -2371,7 +2652,8 @@ namespace FM27CAPA
             }
             else Ui.Margin(dash, 2f, 0f, 6f, 0f);
             row.Add(dash);
-            row.Add(Stepper(getMax, setMax, step, min, max, null, compact));
+            row.Add(Stepper(getMax, v => { setMax(v); if (getMin() > v) Push(minBox, getMin, setMin, min); }, step, min, max, () => paint?.Invoke(), compact));
+            maxBox = _numBoxes[_numBoxes.Count - 1];
             if (quick == null || quick.Length == 0) return row;
             var box = new VisualElement();
             Ui.Column(box);
@@ -2487,19 +2769,22 @@ namespace FM27CAPA
 
         static float ColWidth(string title) => Cols.First(c => c.title == title).width;
 
-        /// 0 PLAYERS, 1 STAFF, 2 CLUB (the players of the manager's club: HubClub).
-        static int ModeOf => _staffMode ? 1 : _clubMode ? 2 : 0;
+        /// 0 PLAYERS, 1 STAFF, 2 CLUB (the players of the manager's club: HubClub), 3 LIST (the user's own list: HubList, 1.0.1).
+        static int ModeOf => _staffMode ? 1 : _clubMode ? 2 : _listMode ? 3 : 0;
+        const int ModeCount = 4;   // every array kept per mode has this many places
 
-        /// PLAYERS / STAFF / CLUB. Each mode keeps its own filters and sort; the page starts at 1.
+        /// PLAYERS / STAFF / CLUB / LIST. Each mode keeps its own filters and sort; the page starts at 1.
         static void SetMode(int mode)
         {
             CloseCompare("mode");   // 0.10.28: a mode button over Compare shows that mode's list (or page)
             if (ModeOf == mode) return;
             FlushNumBox();   // 0.10.18: a number still being typed goes to the mode it was typed in
             CloseDetail();
+            DropHeldPage();   // 1.0.1 (M3): a page still waiting for the list goes too
             _modeSorts[ModeOf] = (_sort, _desc);
             _staffMode = mode == 1;
             _clubMode = mode == 2;
+            _listMode = mode == 3;
             bool staff = _staffMode;
             (_sort, _desc) = _modeSorts[mode];
             if (_sort == SortKey.Role && (!staff || F.Role == Staff.Role.Any)) (_sort, _desc) = (staff ? SortKey.CA : SortKey.PA, true);
@@ -2511,7 +2796,7 @@ namespace FM27CAPA
             RefreshTree();   // most people of the mode now shown first; leagues and clubs only for players
             RefreshAll();
             ApplyFilterSearch();   // the attribute list changes with the mode
-            Log.W("NFHub mode: " + (staff ? "staff" : _clubMode ? (NationJob ? "club (nation list)" : "club") : "players"));
+            Log.W("NFHub mode: " + (staff ? "staff" : _clubMode ? (NationJob ? "club (nation list)" : "club") : _listMode ? "list" : "players"));
             // now, not on the next tick: until then the rows would still show the other mode's
             // people while a row click already reads this mode's results
             _dirty = _autoDirty = false;
@@ -2623,6 +2908,7 @@ namespace FM27CAPA
             col.Add(BuildRoleNote());   // 0.10.23: what the ROLE column shows, while a role is picked
             col.Add(BuildSimilarNote());   // 0.10.28: what the SIMILAR column shows, while a target is set
             col.Add(BuildChangeNote());   // 0.10.28: what CHANGE compares with (or why there is nothing yet) + Read again
+            col.Add(BuildListEmpty());   // 1.0.1: LIST with nobody on it
 
             // rows, in a scroll view (a page holds up to 200; the column's height is fixed by the screen)
             _rowsScroll = new ScrollView(ScrollViewMode.Vertical);
@@ -2775,7 +3061,7 @@ namespace FM27CAPA
         {
             _markIdx = index;   // in both looks: NFHub opens again at this row (0.10.17); only Skin paints the mark
             _markStaff = staff;
-            _markMode = ModeOf;   // PLAYERS and CLUB share _markStaff = false: the place is per mode
+            _markMode = ModeOf;   // PLAYERS, CLUB and LIST share _markStaff = false: the place is per mode
             // 0.10.28 (ADDENDUM B): his lasting reference now, while his row is in the list (a save switch can't look him up)
             int k = _page * PageSize + ri;
             _markRef = staff ? (k >= 0 && k < _staffResults.Count && _staffResults[k].Index == index ? PersonOf(_staffResults[k]) : null)

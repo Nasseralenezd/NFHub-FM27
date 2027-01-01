@@ -272,7 +272,8 @@ namespace FM27CAPA
             }
             Clear(_playerF);
             Clear(_clubF);
-            foreach (var t in _tabs) { Clear(t.PlayerF); Clear(t.ClubF); }
+            Clear(_listF);
+            foreach (var t in _tabs) { Clear(t.PlayerF); Clear(t.ClubF); Clear(t.ListF); }
             _simNow = null;
             _simAll = null;
             _simBuiltIdx = -1;

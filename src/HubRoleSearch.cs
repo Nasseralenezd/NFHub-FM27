@@ -168,6 +168,7 @@ namespace FM27CAPA
             bool ip = F.RolePhase == 0;
             string head = $"{RoleLabel(ip, F.RoleBit)} ({(ip ? "in" : "out of")} possession): his ability in the role on the CA scale, at the position he is best at in it";
             if (!RoleSearchOn(F)) return head;   // the list isn't read yet
+            if (_ltWhy == "") return head;   // 1.0.1 (S5): the team is being asked on this open (a few frames)
             if (_ltWhy != null) return head + "  ·  " + _ltWhy;
             return head + $"  ·  ≈ = NFHub's estimate of FM's 1-20 role number against your {(_lt != null && _lt.Save.NoClub ? "national team" : "club")} (FM's can be 1 off)"
                    + (_lt != null && _lt.ClubId >= 0 ? "  ·  none for your own players: FM rates them itself" : "");
@@ -240,13 +241,15 @@ namespace FM27CAPA
         static long _pgTicks;
         static float _nextRoleCheck;
 
-        /// The manager's team as the player page knows it (FM's answer), else the one the CLUB lookup found (kept over
-        /// opens; only another save or no job clears it). The list asks FM nothing of its own.
-        static int ListTeamId() => _teamStep == 3 ? Game.TeamIdOf(_teamTv) : _myTeamId;
+        /// The manager's team as FM answered it in this open, -1 until then. The list asks FM nothing of its own: ClubTick
+        /// asks once per open while a role is picked (a player page asks too). 1.0.1 (S5): no longer the team the CLUB
+        /// lookup remembers (_myTeamId, looked up once per save): after a job change that is still the old club, or the
+        /// other job's team. FM answers a few frames after the open; no answer in time (_teamStep 9): the note says they wait.
+        static int ListTeamId() => _teamStep == 3 ? Game.TeamIdOf(_teamTv) : -1;
 
         /// The page's check for the list's team: the running one, or a kept one (0.10.23) only once FM confirmed the team
-        /// in this open - before that ListTeamId may be the remembered team of the other job (reopened from Chelsea onto a
-        /// players tab after Norway's NATION tab: 660 while FM rates against 510), whose kept check must not show.
+        /// in this open (reopened from Chelsea onto a players tab after Norway's NATION tab: 660 while FM rates against
+        /// 510, whose kept check must not show). 1.0.1 (S5): ListTeamId itself waits for that now.
         static OwnInfo ListOwnInfo(int team) => team == _ownTeam || _teamStep == 3 ? OwnInfoOf(team) : default;
 
         /// The team is read again when what its Save depends on changes; whether numbers show, and the note's reason,
@@ -289,7 +292,7 @@ namespace FM27CAPA
             _ltWhy = why;
             // logged once per reason (the counts in it left out: they move with every player opened)
             string whyKey = why == null ? null : new string(why.Where(c => !char.IsDigit(c)).ToArray());
-            if (whyKey != null && _ltWhyLogged != whyKey && _ltLogs < 20)
+            if (!string.IsNullOrEmpty(whyKey) && _ltWhyLogged != whyKey && _ltLogs < 20)
             {
                 _ltLogs++;
                 _ltWhyLogged = whyKey;
@@ -297,11 +300,13 @@ namespace FM27CAPA
             }
         }
 
-        /// Why the list shows no ≈ numbers now (null: they show). reference: a national team's, to work them out at.
+        /// Why the list shows no ≈ numbers now (null: they show; 1.0.1, S5: "" = none yet, FM is asked for the team on every
+        /// open and answers in a few frames: no note and no log line for that). reference: a national team's, to work them out at.
         static string ListNumbersWhy(int team, MemReader.RoleTeam t, out int reference)
         {
             reference = 0;
-            if (team < 0) return _noJob ? "no ≈ numbers: you don't manage a team" : "≈ numbers wait until NFHub knows your team";
+            if (team < 0) return _noJob ? "no ≈ numbers: you don't manage a team"
+                : _myTeamId >= 0 && _teamStep < 3 && Game.CanMakeReferences ? "" : "≈ numbers wait until NFHub knows your team";
             if (t == null)
                 return _ltTeamWhy != null && _ltTeamWhy.StartsWith("waiting for FM's top-bar date", StringComparison.Ordinal)
                     ? "≈ numbers wait for FM's in-game date" : "no ≈ numbers: " + _ltTeamWhy;
@@ -341,7 +346,7 @@ namespace FM27CAPA
         static int ListNumber(PlayerInfo p)
         {
             if (_lt == null || p.RolePos < 0) return 0;
-            int own = _lt.ClubId;   // the club the numbers are measured against (follows a new job at once, unlike _myClub)
+            int own = _lt.ClubId;   // the club the numbers are measured against (this open's answer from FM: ListTeamId)
             if (own >= 0 && (p.Club == own || p.ContractClub == own)) return 0;
             if (_ltNums.TryGetValue(p.Index, out int n)) return n;
             long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -394,7 +399,7 @@ namespace FM27CAPA
         {
             if (now < _nextRoleCheck) return;
             _nextRoleCheck = now + 0.5f;
-            if (_staffMode || F.RolePhase < 0 || _dirty || _autoDirty || DetailOpen || CompareOpen || _rows.Count == 0) return;   // 0.10.28: nor under Compare
+            if (_staffMode || F.RolePhase < 0 || _dirty || _autoDirty || DetailOpen || CompareOpen || NoteOpen || _rows.Count == 0) return;   // 0.10.28: nor under Compare
             if (!ReferenceEquals(MemReader.All, _queriedAll)) return;   // a new list is in: its query repaints
             try
             {

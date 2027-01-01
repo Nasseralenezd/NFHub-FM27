@@ -92,6 +92,47 @@ namespace FM27CAPA
             return true;
         }
 
+        /// 1.0.1 (N1): where FM keeps the save's first day (the pointer's address and the offset behind it: the start date
+        /// ReadFormBase counts from), 0 on another build or before game_plugin.dll is loaded. Main thread, as GameDateAddr.
+        /// It is the save's start, not the season's: logs of one career show day 0 on 13 Jul 2026 and day 526 / 579 / 586 in
+        /// Dec 2027 - Feb 2028.
+        public static long SaveStartAddr(out int off)
+        {
+            var a = Addrs;
+            long gp = PluginBase;
+            off = a?.StartOff ?? 0;
+            return a == null || gp == 0 ? 0 : gp + a.Start;
+        }
+
+        /// 1.0.1 (N1): the save's first day (addr and off from SaveStartAddr), with ReadGameDateAt's checks. Two small reads: any
+        /// thread.
+        public static bool ReadSaveStartAt(long addr, int off, out int year, out int day)
+        {
+            year = day = 0;
+            long p = addr == 0 ? 0 : ReadI64(addr);
+            return p > 0x10000 && ReadGameDateAt(p + off, out year, out day);
+        }
+
+        /// 1.0.1 (N1): FM's date stands long before the save's first day now (History.LongBefore): it is still making the game.
+        /// False when either can't be read, and when they are more than 3 years apart (a misread, as for a list's own date).
+        /// Main thread, three small reads.
+        public static bool BeforeFirstDay()
+        {
+            long start = SaveStartAddr(out int off);
+            if (!ReadGameDateAt(GameDateAddr(), out int y, out int d) || !ReadSaveStartAt(start, off, out int sy, out int sd)) return false;
+            DateTime? now = History.ToDate(y, d), first = History.ToDate(sy, sd);
+            return now.HasValue && first.HasValue && History.LongBefore(now.Value, first.Value) && first <= now.Value.AddYears(3);
+        }
+
+        /// 1.0.1 (N1), for capa.log: FM's date and the save's first day as they stand in memory now.
+        public static string DatesNow()
+        {
+            long start = SaveStartAddr(out int off);
+            string date = ReadGameDateAt(GameDateAddr(), out int y, out int d) ? History.ToDate(y, d)?.ToString("yyyy-MM-dd") : null;
+            string first = ReadSaveStartAt(start, off, out y, out d) ? History.ToDate(y, d)?.ToString("yyyy-MM-dd") : null;
+            return $"FM's date {date ?? "not readable"}, the save's first day {first ?? "not readable"}";
+        }
+
         /// FM is the build the formula and the addresses in game_plugin.dll belong to. On another build (0.10.19) those
         /// addresses are never read: the date comes from FM's top bar, and NFHub's numbers are shown only once they
         /// agree with FM's own (HubRoles), because a moved field would give a plausible but wrong number.

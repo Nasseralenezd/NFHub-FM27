@@ -475,7 +475,8 @@ namespace FM27CAPA
             }
         }
 
-        public static PlayerRecord Lookup(int index, int uid)
+        /// quietMiss (1.0.1, S29): a miss is expected (FM's manager has no player object) - not logged, not one of the 15.
+        public static PlayerRecord Lookup(int index, int uid, bool quietMiss = false)
         {
             if (_status != Status.Ready) return null;
             PlayerRecord r = null;
@@ -496,6 +497,7 @@ namespace FM27CAPA
                     if (pi != null) r = AtObj(pi.Ptr, want, wantUid);
                 }
             }
+            if (r == null && quietMiss) return null;   // 1.0.1 (S29)
             _lookups++;
             if (r == null) _failedLookups++;
             if (_lookups <= 15 || (r == null && _failedLookups <= 15))
@@ -532,6 +534,7 @@ namespace FM27CAPA
         /// Called from the main thread every frame: forwards background log lines.
         public static void Pump()
         {
+            TakeListed();   // 1.0.1 (M4): the contract end dates the listings pass read (MemIndex.cs)
             while (_log.TryDequeue(out var s)) Log.W(s);
         }
 

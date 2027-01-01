@@ -215,7 +215,7 @@ namespace FM27CAPA
             string since = h == null ? " (waits for the player list)"
                 : h.HasChanges && h.BaseDate.HasValue ? " since " + History.DateText(h.BaseDate.Value)
                 : h.State == HistState.NoEarlier ? " (waits for an earlier reading)"
-                : h.State == HistState.NoDate ? " (waits for FM's date)"
+                : h.State == HistState.NoDate && !h.ListDate.HasValue ? " (waits for FM's date)"
                 : h.State == HistState.Off ? " (waits: CA history is off)"
                 : " (waits: see the note)";
             int m = Math.Max(1, f.ChangeMin);

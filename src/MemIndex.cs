@@ -24,6 +24,7 @@ namespace FM27CAPA
         /// Contract end (MemReader.ReadContract): EndYear 0 = no contract record (free agent), -1 = a contract
         /// without an end date (FM's "N/A"); else the year, with EndDay = day of the year (1-366).
         public int EndYear, EndDay;
+        public bool Released;   // 1.0.1 (S11): had a contract when the list was read, the listings pass found none (Club stays the list's)
         /// FM's status flags on his contract (C+0x57, the parent club's for a loanee): 1 transfer listed, 2 listed for
         /// loan (both can be set). Matches FM's TransferStatusDetails / LoanStatusDetails for 200 search results and
         /// the Napoli squad (5 Dec 2026). 0 = none or no contract.
@@ -183,12 +184,28 @@ namespace FM27CAPA
             info.Listed = (byte)(buf[OffListed] & (PlayerInfo.ListedTransfer | PlayerInfo.ListedLoan));
             info.PlayTime = buf[OffPlayTime];
             long team = BitConverter.ToInt64(buf, 0x10);
-            int d = BitConverter.ToInt16(buf, 0x48), y = BitConverter.ToInt16(buf, 0x4A);
-            if (y == 1900) { info.EndYear = -1; return team; }   // a contract without an end date
-            if (y < 1950 || y > 2100 || d < 1 || d > 366) return team;
-            info.EndYear = y;
-            info.EndDay = d;
+            (info.EndYear, info.EndDay) = EndOf(buf);   // 1.0.1 (M4): the listings pass reads it by the same rules
             return team;
+        }
+
+        /// 1.0.1 (S11): he has no contract now: his contract pointer is empty, read from memory while the object is still his
+        /// (unique id at +0x0C). False when a read fails: that proves nothing. Any thread.
+        internal static bool ContractGone(PlayerInfo p)
+        {
+            var b = new byte[8];
+            if (p.Ptr == 0 || !Read(p.Ptr + 0x0C, b, 4) || BitConverter.ToInt32(b, 0) != p.Uid) return false;
+            if (!Read(p.Ptr + OffContract, b, 8)) return false;
+            long c = BitConverter.ToInt64(b, 0);
+            return c >= 0 && c < 0x10000000;
+        }
+
+        /// 1.0.1 (M4): the end date in a contract record, as PlayerInfo.EndYear / EndDay keep it.
+        static (int year, int day) EndOf(byte[] buf)
+        {
+            int d = BitConverter.ToInt16(buf, 0x48), y = BitConverter.ToInt16(buf, 0x4A);
+            if (y == 1900) return (-1, 0);   // a contract without an end date
+            if (y < 1950 || y > 2100 || d < 1 || d > 366) return (0, 0);
+            return (y, d);
         }
 
         /// Caches for one index build: club / league objects by pointer, teams already looked at.
@@ -666,8 +683,12 @@ namespace FM27CAPA
             if (!s.GameDay.HasValue) { s.GameDay = today; return; }
             var d = s.GameDay.Value;
             if (d.Year == today.Value.Year && d.Month == today.Value.Month) return;
-            ForceReread($"new in-game month ({d:MMM yyyy} -> {today.Value:MMM yyyy}): new players join");
+            string why = $"new in-game month ({d:MMM yyyy} -> {today.Value:MMM yyyy}): new players join";
+            if (!ForceReread(why)) Game.WantReread(why);   // 1.0.1 (N1): refused (under 2 minutes old, being read) - asked for again
         }
+
+        /// 1.0.1 (N1): the table is found and its list was not read yet (nor is it being read): BootTick may hold it back.
+        public static bool ListDue => !_disabled && _status == Status.Ready && !_indexBuilding && _indexGen != Generation;
 
         /// Players from the list to find the table with again if it moves: the strongest ones (most likely still in
         /// the game). Taken before the list is dropped; used before anyone on screen.
@@ -711,10 +732,31 @@ namespace FM27CAPA
         /// Transfer / loan listings change while the save plays (AI clubs list players), but the list is read only when
         /// a save loads: this re-reads just each player's contract status byte (PlayerInfo.Listed), off the main thread,
         /// in a fraction of a second, without rebuilding the list (0.9.18). ListedStamp counts the finished passes.
+        /// 0.10.23: the playing time too; 1.0.1 (M4): and the contract's end date, from the same record (not the contract
+        /// club: that is as old as the list, like the loans).
         static volatile bool _listedBusy;
         static DateTime _listedAt = DateTime.MinValue;
         static int _listedLogs;
         public static volatile int ListedStamp;
+
+        // 1.0.1 (M4): the end dates a pass found changed. Year and day belong together and the UI reads them one by one, so
+        // the thread only collects them and the main thread stores them (TakeListed), then counts the pass in ListedStamp.
+        // A set not taken yet is never lost: the next pass finds the same differences again.
+        static List<(PlayerInfo p, int year, int day, bool gone)> _endsRead;
+
+        /// 1.0.1 (M4): the pass ListedStamp counted last changed contract end dates. Main thread.
+        public static bool ListedEnds { get; private set; }
+
+        /// From Pump (main thread, every frame).
+        static void TakeListed()
+        {
+            var ends = Interlocked.Exchange(ref _endsRead, null);
+            if (ends == null) return;
+            foreach (var (p, year, day, gone) in ends) { p.Released = gone; p.EndYear = year; p.EndDay = day; }   // (only changed ones are in ends)
+            ListedEnds = ends.Count > 0;
+            ListedStamp++;
+        }
+
         public static void RefreshListedIfOlderThan(double seconds)
         {
             var all = All;
@@ -729,23 +771,31 @@ namespace FM27CAPA
                 {
                     var buf = new byte[ContractLen];
                     int changed = 0, loan = 0, transfer = 0, ptChanged = 0;
+                    var ends = new List<(PlayerInfo p, int year, int day, bool gone)>();   // 1.0.1 (M4)
+                    int released = 0;
                     foreach (var p in all)
                     {
                         long c = ReadI64(p.Ptr + OffContract);
                         byte v = 0, pt = 0;
+                        int ey = p.EndYear, ed = p.EndDay;   // a failed read or somebody else's record proves nothing: as it was
+                        bool gone = false;
                         if (c >= 0x10000000 && (c & 7) == 0 && Read(c, buf, ContractLen) && BitConverter.ToInt64(buf, 8) == p.Ptr)
                         {
                             v = (byte)(buf[OffListed] & (PlayerInfo.ListedTransfer | PlayerInfo.ListedLoan));
                             pt = buf[OffPlayTime];
+                            (ey, ed) = EndOf(buf);
                         }
+                        else if (p.EndYear != 0 && ContractGone(p)) { ey = ed = 0; gone = true; released++; }   // no contract: 0, as a full read gives it
                         if (v != p.Listed) { p.Listed = v; changed++; }
                         if (pt != p.PlayTime) { p.PlayTime = pt; ptChanged++; }   // 0.10.23: playing times change too
+                        if (ey != p.EndYear || ed != p.EndDay) ends.Add((p, ey, ed, gone));   // 1.0.1 (M4): stored by TakeListed
                         if ((v & PlayerInfo.ListedLoan) != 0) loan++;
                         if ((v & PlayerInfo.ListedTransfer) != 0) transfer++;
                     }
-                    ListedStamp++;
-                    if (_listedLogs++ < 10 || changed > 0 || ptChanged > 0)
-                        Q($"mem: listings read again in {(DateTime.UtcNow - t0).TotalMilliseconds:0} ms: {transfer} transfer listed, {loan} listed for loan, {changed} changed; {ptChanged} playing times changed");
+                    int endsN = ends.Count;   // counted before the main thread has the list
+                    Interlocked.Exchange(ref _endsRead, ends);   // 1.0.1 (M4): TakeListed stores them and counts ListedStamp up
+                    if (_listedLogs++ < 10 || changed > 0 || ptChanged > 0 || endsN > 0)
+                        Q($"mem: listings read again in {(DateTime.UtcNow - t0).TotalMilliseconds:0} ms: {transfer} transfer listed, {loan} listed for loan, {changed} changed; {ptChanged} playing times changed; {endsN} contract end dates changed ({released} released)");
                 }
                 catch (Exception e) { Q("mem: listings re-read failed: " + e.Message); }
                 finally { _listedBusy = false; }
@@ -782,6 +832,9 @@ namespace FM27CAPA
             // 0.10.28, CA history (History.cs), all on the main thread: FM's date in memory on a known build (0 otherwise:
             // then FM's top-bar date counts, if it was exact), game_plugin.dll's build, and the config
             long dateAddr = GameDateAddr();
+            long startAddr = SaveStartAddr(out int startOff);   // 1.0.1 (N1)
+            var was = CurrentSnap();                            // 1.0.1 (N1): a list read again (no menu bar in a match): a save is on screen too
+            bool onScreen = HubTab.BarShown() || was != null && was.Hist?.Why != History.WhySetUp;
             bool topExact = GameDate.FromFmSteady;   // 0.10.28: exact and still for 10 s (FM isn't moving through days)
             uint image = PluginImage(), stamp = PluginStamp;
             bool histOn = History.Enabled;
@@ -894,6 +947,17 @@ namespace FM27CAPA
                         if (GameDate.TopBarTicks == gameDay.Value.Date.Ticks) { listDate = gameDay.Value.Date; dateFrom = 2; }
                         else Q("history: FM's top-bar date changed during the read - no exact date for this list");
                     }
+                    // 1.0.1 (N1): the save's first day: a list dated before it was read while FM was still making the game (without
+                    // an exact date too: the folder's readings from before that day are left out all the same)
+                    DateTime? saveStart = null;
+                    if (startAddr != 0)
+                    {
+                        if (ReadSaveStartAt(startAddr, startOff, out int startY, out int startD)) saveStart = History.ToDate(startY, startD);
+                        bool odd = listDate.HasValue && saveStart > listDate.Value.AddYears(3);   // FM makes a game from its database's date, 1.6 years before: not that far
+                        if (odd) { Q($"mem: the save's first day reads as {saveStart.Value:yyyy-MM-dd}, long after this list ({listDate:yyyy-MM-dd}) - not used"); saveStart = null; }
+                        else Q(saveStart.HasValue ? $"mem: the save's first day is {saveStart.Value:yyyy-MM-dd}{(listDate < saveStart ? $" - this list ({listDate:yyyy-MM-dd}) is from before it: {(History.FromSetUp(listDate.Value, saveStart.Value, onScreen) ? "FM was still making the game" : "FM's menu bar is there, so it counts")}" : "")}"
+                                             : "mem: the save's first day can't be read");
+                    }
                     var (staff, staffByIdx, staffNote) = BuildStaff(staffByType, gen);
                     if (gen != Generation) return;
                     // 0.10.28 (tabs that come back): staff by unique id, the shared ones left out of the lookup as for players
@@ -997,7 +1061,7 @@ namespace FM27CAPA
                     {
                         hist = History.BeforePublish(list, byUid, new History.ListRead
                         {
-                            Date = listDate, DateFrom = dateFrom, Partial = partial, Gen = gen, Image = image, Stamp = stamp, Enabled = histOn, Months = histMonths,
+                            Date = listDate, Start = saveStart, OnScreen = onScreen, DateFrom = dateFrom, Partial = partial, Gen = gen, Image = image, Stamp = stamp, Enabled = histOn, Months = histMonths,
                         }, out histWork);
                     }
                     catch (Exception e)

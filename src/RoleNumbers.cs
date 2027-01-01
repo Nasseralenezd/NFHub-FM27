@@ -28,7 +28,7 @@ namespace FM27CAPA
             {
                 var root = Ui.MainRoot();
                 if (root is null) return;
-                var tables = UQueryExtensions.Query(root, "RoleTable", (string)null).ToList();
+                var tables = TableColumns.FmQuery(root, "RoleTable", null);   // 1.0.1 (S31): without NFHub's own tree
                 for (int i = 0; i < tables.Count; i++)
                 {
                     var rows = UQueryExtensions.Query(tables[i], null, "streamed-table__row").ToList();

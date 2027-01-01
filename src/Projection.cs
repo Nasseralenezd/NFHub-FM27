@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -7,8 +8,9 @@ namespace FM27CAPA
 {
     /// "Click PA" popup: where each attribute could end up if the player reaches their PA.
     /// FM does not store future attributes, so this is an estimate (see Model below).
-    /// 0.10.28: opened by the PA tile only with PaTileClick = Popup; by default (Panel) the click shows the same numbers
-    /// inside FM's own attribute panel (AttrProjection, ProfileAttrs.cs). Both read Model.Inputs / Model.ProjectAttr.
+    /// 0.10.28: by default (PaTileClick = Panel) a click on the PA tile shows the same numbers inside FM's own attribute panel
+    /// (AttrProjection, ProfileAttrs.cs); this opens with Popup, and (1.0.1, N4) on the pages without that panel: Personal,
+    /// Contract, Transfer. Both read Model.Inputs / Model.ProjectAttr.
     static class Projection
     {
         static VisualElement _pop, _body;
@@ -40,8 +42,8 @@ namespace FM27CAPA
             if (pd.Rec == null)
                 foreach (var a in Model.AllAttributes) Game.Ensure(pd, "Attribute" + a.Key + ".PropertyValue");
 
-            // Lives on the top-level UI layer (not inside the player panel), so skin headers
-            // and panels that redraw later can't cover it.
+            // Lives in FM's main root (not inside the player panel), so skin headers and panels that redraw later can't cover it;
+            // right above FM's screens there, so FM's menus and dialogs still open over it (1.0.1, N4)
             var host = Ui.MainRoot() ?? panel;
             _panel = panel;
             const float W = 690f;
@@ -86,8 +88,7 @@ namespace FM27CAPA
             Ui.Margin(_foot, 0f, 10f, 0f, 0f);
             _pop.Add(_foot);
 
-            host.Add(_pop);
-            _pop.BringToFront();
+            Hub.PlaceAboveScreens(host, _pop);
             _shown = -1;
             Render();
         }
@@ -98,22 +99,20 @@ namespace FM27CAPA
         {
             if (_pop is null) return;
             if (!ReferenceEquals(pd, _pd) || !Ui.Attached(_pop) || !Ui.Attached(_panel)) { Close(); return; }
-            KeepOnTop();
+            KeepPlace();
             if (pd.Version == _shown) return;
             Render();
         }
 
-        /// Other layers (tooltips, skin overlays) get added to the root later; stay above them.
-        static void KeepOnTop()
+        /// FM can add a screen layer to the root later: stay above it (1.0.1, N4: was above everything, also FM's menus and dialogs).
+        static void KeepPlace()
         {
             try
             {
                 var parent = _pop.hierarchy.parent;
-                if (parent is null) return;
-                int n = parent.hierarchy.childCount;
-                if (n > 0 && !Ui.Same(parent.hierarchy.ElementAt(n - 1), _pop)) _pop.BringToFront();
+                if (!(parent is null)) Hub.PlaceAboveScreens(parent, _pop);
             }
-            catch { }
+            catch (Exception e) { Log.ErrOnce("projection place", e); }
         }
 
         static string Val(string prop) => _pd != null && _pd.Vals.TryGetValue(prop, out var s) ? s : null;
@@ -325,6 +324,24 @@ namespace FM27CAPA
         // Attributes that don't grow with ability (tendencies / personality-driven).
         static readonly HashSet<string> Static = new() { "Determination", "Eccentricity", "TendencyToPunch", "RushingOut" };
         static readonly HashSet<string> Slow = new() { "Flair", "Leadership", "Aggression" };
+
+        /// Does this attribute grow with ability at all (1.0.1: FILTERS offers CA / PA for these)? Not the tendencies above,
+        /// the hidden ones, the feet or the personality values.
+        public static bool Grows(string key) => key != null && CatOf.ContainsKey(key) && !Static.Contains(key);
+
+        /// 1.0.1, FILTERS' "at PA" minimums: the attribute's Weight per position group and age (0 to GrowthEndAge - 1: later
+        /// nothing grows), worked out once per query instead of per player. 0 where NFHub's player page doesn't list the
+        /// attribute for the group (a keeper's outfield technicals and the other way round): no estimate there either.
+        public static double[,] WeightTable(string key)
+        {
+            var t = new double[7, GrowthEndAge];
+            for (int g = 0; g < 7; g++)
+            {
+                if (!Columns((Group)g).Any(c => c.Item2.Any(a => a.Key == key))) continue;
+                for (int age = 0; age < GrowthEndAge; age++) t[g, age] = Weight((Group)g, key, age);
+            }
+            return t;
+        }
 
         /// Position group from the 15 position ratings in memory (best-rated position decides).
         /// Order: GK, SW, DL, DC, DR, DM, ML, MC, MR, AML, AMC, AMR, ST, WBL, WBR.

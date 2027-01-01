@@ -10,7 +10,8 @@ namespace FM27CAPA
 {
     /// CA / PA tiles in the player profile header.
     /// With Jonukas Skin Enhanced they sit at the right end of the name row
-    /// (next to the ABILITY / POTENTIAL stars); otherwise top-right of the panel.
+    /// (next to the ABILITY / POTENTIAL stars); otherwise top-right of the panel. On FM's Contract and Transfer pages, which
+    /// keep FM's plain header under every skin, they sit right of the name in that header (1.0.1, N4: PlainRow).
     /// The NFHUB button sits left of CA, or in a small chip above the tiles when the row has no room for it (FitBadge).
     static class ProfileBadge
     {
@@ -66,34 +67,202 @@ namespace FM27CAPA
             catch (Exception e) { Log.ErrOnce("ProfileBadge quick look", e); }
         }
 
-        /// The player profile on screen, or null.
+        /// The player profile on screen (its Profile or Personal page), or null: also when one of the pages below is on top of it.
         internal static VisualElement FindPanel(VisualElement root)
         {
-            var list = new List<VisualElement>();
-            Ui.FindByName(root, "PlayerReport", 5, list);
+            var p = FindPage(root, out bool own);
+            return own ? null : p;
+        }
+
+        // 1.0.1 (N4): the profile's other pages with FM's player header: panels of their own (UI dumps of 22 Dec 2026). The other pages
+        // have no such header: Comparison a small one, Performance and Career none, Development is a training panel
+        static readonly string[] OwnPages = { "PlayerContractCard", "TransferStatus" };
+
+        /// The player page on screen, or null. own: it is one of OwnPages. Walked in the order FM paints, so the last one is on top.
+        static VisualElement FindPage(VisualElement root, out bool own)
+        {
             VisualElement best = null;
-            foreach (var p in list)
+            bool bestOwn = false;
+            void Walk(VisualElement e, int depth)
             {
-                try
+                string n = null;
+                try { n = e.name; } catch { }
+                bool page = n == "PlayerReport", ownPage = !page && !string.IsNullOrEmpty(n) && Array.IndexOf(OwnPages, n) >= 0;
+                if (page || ownPage)
+                    try
+                    {
+                        var wb = e.worldBound;
+                        if (e.visible && wb.width >= 50 && wb.height >= 50) { best = e; bestOwn = ownPage; }
+                    }
+                    catch { }
+                if (depth >= 5) return;
+                int cc = 0;
+                try { cc = e.hierarchy.childCount; } catch { }
+                for (int i = 0; i < cc; i++)
                 {
-                    if (!p.visible) continue;
-                    var wb = p.worldBound;
-                    if (wb.width < 50 || wb.height < 50) continue;
-                    best = p; // later = higher in the stack
+                    VisualElement ch = null;
+                    try { ch = e.hierarchy.ElementAt(i); } catch { }
+                    if (!(ch is null)) Walk(ch, depth + 1);
                 }
-                catch { }
             }
+            Walk(root, 0);
+            own = bestOwn;
             return best;
+        }
+
+        static readonly string[] Banners = { "report-player-banner-max-human-mockup", "report-player-banner-mid-human-mockup", "report-player-banner-min-human-mockup" };
+
+        /// 1.0.1 (N4): where the tiles go in FM's plain player header: its first part (#Frame), which holds the name block at its
+        /// left end and is empty right of it, up to the status flags (560 px free in the dump). Null: no such header there (yet), or
+        /// a staff member's: that one is named #report-non-player-full-header-max-type-player. The banner is -max in FM's large
+        /// layout, -mid and -min in a smaller window (FM's own template; never seen on screen): by class, as -mid's wrapper has its
+        /// name too. FM keeps one it showed before beside the new one, hidden and 0 px wide: the one with a width counts. FitBadge
+        /// hides what doesn't fit there.
+        static VisualElement PlainRow(VisualElement panel)
+        {
+            var head = Ui.Q(panel, "report-player-full-header-max", null);
+            if (head is null) return null;
+            VisualElement banner = null;
+            foreach (var cls in Banners)
+            {
+                var b = Ui.Q(head, null, cls);
+                if (b is null) continue;
+                if (Width(b) > 0f) { banner = b; break; }
+                if (banner is null) banner = b;   // none laid out yet: the first
+            }
+            if (banner is null || banner.hierarchy.childCount == 0) return null;
+            var row = banner.hierarchy.ElementAt(0);
+            return !(row is null) && row.name == "Frame" ? row : null;
+        }
+
+        /// 1.0.1 (N4): the page has no FM attribute panel for the projected numbers (AttrProjection): the PA tile opens the pop-up there.
+        static bool NoAttrPanel(VisualElement panel, bool own)
+        {
+            if (own) return true;
+            try { return panel.hierarchy.parent?.name == "PlayerReportPersonal"; } catch { return false; }
+        }
+
+        static readonly Dictionary<string, int> _said = new();
+        /// A capa.log line of this kind may still be written (max per launch).
+        static bool MaySay(string kind, int max)
+        {
+            _said.TryGetValue(kind, out int n);
+            if (n >= max) return false;
+            _said[kind] = n + 1;
+            return true;
+        }
+
+        static string PageName(VisualElement panel, bool own)
+        {
+            try
+            {
+                // the profile's own part is #PlayerReport on both its pages: FM's panel itself on the first, inside #PlayerReportPersonal on the other
+                string up = own || panel.ClassListContains("panel") ? null : panel.hierarchy.parent?.name;
+                return "#" + (string.IsNullOrEmpty(up) ? panel.name : up);
+            }
+            catch { return "?"; }
         }
 
         static TypedValue PersonForPanel(VisualElement panel, out InteropReference r, out IReadOnlyNode at)
         {
             r = null; at = null;
             var comp = Ui.Q(panel, "ComponentElement", null);
-            if (comp is null) return null;
-            var key = BindingUtils.GetViewKey(comp);
-            var node = Game.NodeFor(key);
-            return Game.FindPersonValue(node, 1, out r, out at);
+            if (!(comp is null))
+            {
+                var pv = Game.FindPersonValue(Game.NodeFor(BindingUtils.GetViewKey(comp)), 1, out r, out at);
+                if (!(pv is null)) return pv;
+            }
+            return PersonAbove(panel, false, out r, out at);
+        }
+
+        static float _noPersonSince = -1f;
+
+        /// 1.0.1 (N4): on the Personal page the profile's first part leads to nobody, so FM's header is asked: from it upwards, the
+        /// first part whose binding node has a child "Player" with a person in it. The Contract and Transfer pages (own) have the
+        /// same header.
+        static TypedValue PersonAbove(VisualElement panel, bool own, out InteropReference r, out IReadOnlyNode at)
+        {
+            r = null; at = null;
+            var e = Ui.Q(panel, "report-player-full-header-max-body", null) ?? Ui.Q(panel, "report-player-full-header-max", null);
+            for (int up = 0; up < 60 && !(e is null); up++, e = e.hierarchy.parent)
+            {
+                var pv = Game.PlayerUnder(Game.NodeFor(ScopeKey(e)), out r, out at) ?? Game.PlayerUnder(Game.NodeFor(ViewKey(e)), out r, out at);
+                if (!(pv is null))
+                {
+                    string page = PageName(panel, own);
+                    if (MaySay("above/" + page, 2)) Log.W($"profile: the person comes from FM's header on {page} ({up} parts above it: #{e.name})");
+                    return pv;
+                }
+                if (Ui.Same(e, panel)) break;
+            }
+            return null;
+        }
+
+        /// The binding scope a part makes for its children (default: none).
+        static Bindings.Key ScopeKey(VisualElement e)
+        {
+            try
+            {
+                var remap = e.TryCast<BindingRemapper>();
+                if (!(remap is null)) return remap.Key;
+                var vars = e.TryCast<BindingVariables>();
+                if (!(vars is null)) return vars.Key;
+                var root = e.TryCast<BindingRoot>();
+                if (!(root is null)) return root.Key;
+            }
+            catch { }
+            return default;
+        }
+
+        static Bindings.Key ViewKey(VisualElement e)
+        {
+            try { return BindingUtils.GetViewKey(e); } catch { return default; }
+        }
+
+        /// 1.0.1 (N4): a profile on screen for 2 s and nobody found on it: said in capa.log, with what is there.
+        static void NoPerson(VisualElement panel, bool own)
+        {
+            float now = Time.realtimeSinceStartup;
+            if (_noPersonSince < 0f) { _noPersonSince = now; return; }
+            if (now - _noPersonSince < 2f) return;
+            _noPersonSince = float.MaxValue;   // once per profile shown
+            if (Ui.Attached(_badge)) Display(_badge, false);   // still in this header: the last player's numbers must not stay (EnsureBadge shows it again)
+            string page = PageName(panel, own);
+            bool staff = !(Ui.Q(panel, "report-non-player-full-header-max-type-player", null) is null);
+            if (!MaySay((staff ? "staff/" : "nobody/") + page, staff ? 1 : 3)) return;
+            bool header = !(Ui.Q(panel, "report-player-full-header-max-body", null) is null), row = !(Ui.Q(panel, null, "pf-namenszeile") is null);
+            Log.W(staff ? $"profile: {page} shows a staff member - no tiles there"
+                : own && header && PlainRow(panel) is null ? $"profile: FM's header on {page} has no name block NFHub knows - no tiles (a small window?)"
+                : $"profile: no player found on {page} - no tiles (FM's header {(header ? "there" : "missing")}, {(own ? "its name block " + (PlainRow(panel) is null ? "missing" : "there") : "the skin's name row " + (row ? "there" : "missing"))})");
+        }
+
+        // 1.0.1 (N6): the skin builds its header a moment after FM shows the page (it gives up after 1.5 s): the tiles wait for
+        // its name row instead of landing in FM's plain spot first. A wait without a row (the skin's own views without one, FM's
+        // original look) is not repeated until a row was seen again
+        static float _rowWaitSince = -1f;
+        static bool _rowSeen, _rowGivenUp;
+        static int _skinThere = -1, _rowWaitLogs;
+        const float RowWait = 1.6f, RowLook = 0.05f;
+
+        static bool WaitForRow(float now)
+        {
+            if (_rowGivenUp || !(_rowSeen || SkinLoaded())) return false;
+            if (_rowWaitSince < 0f) _rowWaitSince = now;
+            if (now - _rowWaitSince < RowWait) return true;
+            _rowGivenUp = true;
+            if (_rowWaitLogs++ < 5) Log.W($"profile: no name row from the skin within {RowWait:0.0} s - the tiles go to FM's plain spot");
+            return false;
+        }
+
+        static bool SkinLoaded()
+        {
+            if (_skinThere < 0)
+            {
+                _skinThere = 0;
+                try { if (BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance.Plugins.ContainsKey("de.jonukas.skin.enhanced")) _skinThere = 1; }
+                catch (Exception e) { Log.ErrOnce("ProfileBadge skin", e); }
+            }
+            return _skinThere == 1;
         }
 
         static void Step()
@@ -101,17 +270,41 @@ namespace FM27CAPA
             if (!Plugin.ShowProfileBadge.Value) { AttrProjection.SweepIfPainted(); Detach(); return; }
             var root = Ui.MainRoot();
             if (root is null) { _row = null; HideChip(); return; }
-            var panel = FindPanel(root);
-            if (panel is null) { Detach(); return; }
+            var panel = FindPage(root, out bool own);
+            if (panel is null) { _rowWaitSince = _noPersonSince = -1f; Detach(); return; }
 
-            var pv = PersonForPanel(panel, out var r, out var at);
-            if (pv is null) { AttrProjection.Blank(panel); Detach(); return; }
+            // 1.0.1 (N4): the Contract and Transfer pages: FM's plain header (the skin leaves it alone: no waiting for its name row, and a
+            // wait begun on the profile starts over there)
+            VisualElement host = null;
+            if (own)
+            {
+                _rowWaitSince = -1f;
+                host = PlainRow(panel);
+                if (host is null) { Detach(); NoPerson(panel, true); return; }
+            }
+            InteropReference r;
+            var pv = own ? PersonAbove(panel, true, out r, out _) : PersonForPanel(panel, out r, out _);
+            if (pv is null) { AttrProjection.Blank(panel); Detach(); NoPerson(panel, own); return; }
+            _noPersonSince = -1f;
 
-            var host = Ui.Q(panel, null, "pf-namenszeile");
-            bool jonukas = !(host is null);
-            if (!jonukas) host = Ui.Q(panel, "ComponentElement", null) ?? panel;
-            EnsureBadge(host, jonukas, panel);
-            _row = jonukas ? host : null;
+            if (!own) host = Ui.Q(panel, null, "pf-namenszeile");
+            bool jonukas = !own && !(host is null), inRow = own || jonukas;   // inRow: right of the name block, with FitBadge
+            if (jonukas) { _rowSeen = true; _rowGivenUp = false; _rowWaitSince = -1f; }
+            if (!inRow && WaitForRow(Time.realtimeSinceStartup))   // 1.0.1 (N6): the tiles only; the person is read meanwhile
+            {
+                _panel = panel;
+                _next = Time.realtimeSinceStartup + RowLook;
+            }
+            else
+            {
+                if (!inRow) host = Ui.Q(panel, "ComponentElement", null) ?? panel;
+                EnsureBadge(host, inRow, panel, own ? "FM's header on " + PageName(panel, true) : jonukas ? "Jonukas header" : "vanilla panel");
+            }
+            _row = inRow ? host : null;
+            _plainRow = own;
+            bool noAttrs = NoAttrPanel(panel, own);
+            if (_noAttrs && !noAttrs && AttrProjection.PanelMode) Projection.Close();   // back on the attributes: their panel shows the numbers there
+            _noAttrs = noAttrs;
 
             var pd = Game.Person(pv, r);
             if (!ReferenceEquals(pd, _pd))
@@ -123,12 +316,16 @@ namespace FM27CAPA
                 Game.EnsureCAPA(pd, true);
                 Game.OfferDiscovery(pd);
             }
-            if (jonukas) Fit(host, pd); else HideChip();   // the vanilla spot is left as it was (never seen in a dump)
+            if (inRow) Fit(host, pd); else HideChip();   // the vanilla spot is left as it was (never seen in a dump)
             if (pd.Version != _shown) { _shown = pd.Version; Render(); }
             if (Hub.IsOpen) Projection.Close(); else Projection.Refresh(pd);
-            AttrProjection.Step(panel, pd);   // 0.10.28: the projected numbers in FM's attribute panel (own try / catch)
+            if (noAttrs) AttrProjection.Forget();   // 1.0.1 (N4): no attributes on this page
+            else AttrProjection.Step(panel, pd);   // 0.10.28: the projected numbers in FM's attribute panel (own try / catch)
             PaintPaState();
         }
+
+        static bool _noAttrs;    // the page on screen has no FM attribute panel (NoAttrPanel)
+        static bool _plainRow;   // _row is in FM's plain header (PlainRow), not the skin's
 
         static void Detach()
         {
@@ -142,23 +339,23 @@ namespace FM27CAPA
             _shown = -1;
         }
 
-        static void EnsureBadge(VisualElement host, bool jonukas, VisualElement panel)
+        static void EnsureBadge(VisualElement host, bool inRow, VisualElement panel, string where)
         {
-            if (Ui.Attached(_badge) && !(_badge.parent is null) && Ui.Same(_badge.parent, host)) return;
+            if (Ui.Attached(_badge) && !(_badge.parent is null) && Ui.Same(_badge.parent, host)) { Display(_badge, true); return; }
             try { _badge?.RemoveFromHierarchy(); } catch { }
-            Build(jonukas);
+            Build(inRow);
             HideChip();   // the new badge shows its button until FitBadge decides (it may wait for the row's layout)
             host.Add(_badge);
             _host = host;
             _panel = panel;
             _shown = -1;
-            if (++_attachCount <= 5 || _attachCount % 50 == 0) Log.W($"badge attached #{_attachCount} ({(jonukas ? "Jonukas header" : "vanilla panel")})");
+            if (MaySay("attached/" + where, 5) | ++_attachCount % 50 == 0) Log.W($"badge attached #{_attachCount} ({where})");
         }
 
-        static void Build(bool jonukas)
+        static void Build(bool inRow)
         {
             _badge = new VisualElement { name = "capa-badge" };
-            if (jonukas) Ui.Absolute(_badge, right: 24f, top: 0f, bottom: 0f);
+            if (inRow) Ui.Absolute(_badge, right: 24f, top: 0f, bottom: 0f);
             else Ui.Absolute(_badge, right: 430f, top: 18f);
             Ui.Row(_badge);
             _badge.pickingMode = PickingMode.Ignore;
@@ -291,7 +488,7 @@ namespace FM27CAPA
                 if (Hub.IsOpen) return;   // the profile under NFHub is not what the user is looking at
                 Log.W($"PA clicked (person {(_pd == null ? "none" : _pd.Label)})");
                 if (_pd == null || _panel is null || _paTile is null) return;
-                if (AttrProjection.PanelMode)
+                if (AttrProjection.PanelMode && !_noAttrs)
                 {
                     // 0.10.28 (the user, 14 Dec 2026): the numbers in FM's own attribute panel, on / off; painted by the
                     // next Step (main thread, outside this click), which runs on the next frame
@@ -338,11 +535,11 @@ namespace FM27CAPA
 
         /// 0.10.28: while the numbers in FM's attribute panel are on, the PA tile says so (gold frame, "ATTRIBUTES AT
         /// PA: ON"), or says why nothing shows (amber: "No growth (age 39)", "Window too narrow"...), at the width it had
-        /// (LockPaWidth). Off: the tile as before. Set only when it changes.
+        /// (LockPaWidth). Off, or on a page without FM's attribute panel (1.0.1, N4): the tile as before. Set only when it changes.
         static void PaintPaState()
         {
             if (_paCap is null || _paTile is null) return;
-            var st = AttrProjection.Current;
+            var st = _noAttrs ? AttrProjection.State.Off : AttrProjection.Current;
             int kind = st == AttrProjection.State.Off ? 0 : st == AttrProjection.State.Shown ? 1 : st == AttrProjection.State.Waiting ? 2 : 3;
             LockPaWidth(kind != 0);
             string text = kind == 0 ? PaCaption : AttrProjection.Note(st);
@@ -401,7 +598,9 @@ namespace FM27CAPA
         // flags, y 111..133 across the row's whole width) is a later sibling of the name row and would take its clicks.
 
         const float BadgeRight = 24f, SkinGap = 12f, TileGap = 4f, ChipH = 24f, ChipGap = 6f, FlagGap = 6f, Slack = 4f;
-        static VisualElement _hubInline, _caTile, _row, _edgeEl;   // _row: the name row the badge is in (Jonukas only)
+        // 1.0.1 (N4): in FM's plain header (PlainRow) the same: the row is FM's name block with the empty room beside it, the
+        // chip goes into #report-player-banner-max.
+        static VisualElement _hubInline, _caTile, _row, _edgeEl;   // _row: the name row the badge is in (the skin's, or FM's: _plainRow)
         static Button _chip;
         static Label _chipText;
         static bool _chipLight, _chipAfterFlags;
@@ -516,7 +715,7 @@ namespace FM27CAPA
             _fitLogs++;
             // the room that decided: the button's (12 px clear) for fit 0 with the button on, else the tiles' (4 px clear)
             bool hub = HubOn;
-            string end = $"the skin's blocks end at x {_edge:0} ({Cls(_edgeEl)})";
+            string end = $"{(_plainRow ? "FM's" : "the skin's")} blocks end at x {_edge:0} ({Cls(_edgeEl)})";
             string btn = $"room {_room:0} px for the button ({SkinGap:0} px clear)";
             string tiles = $"room {_roomT:0} px for the tiles ({TileGap:0} px clear)";
             string flags = hub && _fit > 0 && _chipAfterFlags ? $"; chip after the status flags (they end at x {_flagsEnd:0})" : "";

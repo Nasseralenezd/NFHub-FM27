@@ -29,7 +29,12 @@ namespace FM27CAPA
                 if (IsOpen) return;
                 var main = RoleCard();
                 var info = main is null ? null : ProfilePlayer();
-                if (info == null) return;
+                if (info == null)
+                {
+                    // 1.0.1 (S3): prev / next keeps FM's pitch: a player who isn't in NFHub's list must not show the last one's numbers
+                    if (!(main is null)) HidePitchNums(main);
+                    return;
+                }
                 var pitch = Ui.Q(main, "position-selector-pitch", null);
                 if (pitch is null) return;
                 var inds = UQueryExtensions.Query(pitch, null, (string)null).ToList();
@@ -80,7 +85,7 @@ namespace FM27CAPA
                     if (host is null || host.name == null || !host.name.StartsWith("data_display-positions-suitability")) continue;
                     if (!(sel.worldBound.width > 0f)) continue;
                     var info = TipPlayer(sel);
-                    if (info == null) continue;
+                    if (info == null) { HidePitchNums(sel); continue; }   // 1.0.1 (S3): not the last player's numbers
                     int painted = 0;
                     float slot = 0f;
                     var inds = UQueryExtensions.Query(sel, null, (string)null).ToList();
@@ -115,6 +120,13 @@ namespace FM27CAPA
         static readonly System.Collections.Generic.Dictionary<IntPtr, string> _pnLook = new();   // what each badge shows
         static string _pnLast = "";
 
+        /// 1.0.1 (S3): our numbers on this pitch hidden (PaintPitchDot shows them again on its next pass for a listed player).
+        static void HidePitchNums(VisualElement pitch)
+        {
+            var nums = UQueryExtensions.Query(pitch, PitchNumName, (string)null).ToList();
+            for (int i = 0; i < nums.Count; i++) nums[i].style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+        }
+
         /// One of FM's indicators: our number on its coloured dot, or none. True when a number is shown.
         /// size: the badge's diameter (local units of the indicator).
         static bool PaintPitchDot(VisualElement ind, int v, float size = PitchNumSize)
@@ -136,6 +148,7 @@ namespace FM27CAPA
                 badge.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
                 Ui.Pad(badge, 0f, 0f);
                 ind.Add(badge);   // the indicator (20+ px high), not the dot's 12 px row: nothing clips it
+                _pnLook.Remove(badge.Pointer);   // 1.0.1 (S17): a new label can reuse a freed label's address
             }
             // centred on the dot as laid out on screen (FM's card sizes differ)
             Rect d = dot.worldBound, o = ind.worldBound;

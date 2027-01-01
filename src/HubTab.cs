@@ -31,6 +31,7 @@ namespace FM27CAPA
                 var group = TabGroup(root);
                 if (group is null) return;
                 if (!(Ui.Attached(_tab) && Ui.Same(_tab.parent, group))) Build(group);
+                else FollowLook(group);
                 _chip.style.display = new StyleEnum<DisplayStyle>(Hub.IsOpen ? DisplayStyle.Flex : DisplayStyle.None);
                 _dot.style.display = new StyleEnum<DisplayStyle>(Updater.ReadyVersion != null ? DisplayStyle.Flex : DisplayStyle.None);
             }
@@ -81,6 +82,19 @@ namespace FM27CAPA
                 }
             }
             return null;
+        }
+
+        /// 1.0.1 (N1): FM's menu bar shows its tabs now: a save is on screen (it isn't there on the start-up screens, in a
+        /// match and while FM makes a new game; it is back on the Choose Team screen, where the new game is finished). While another save loads from inside a career, the old save's bar
+        /// stays until about 1 s before the new one. Main thread.
+        public static bool BarShown()
+        {
+            try
+            {
+                var root = Ui.MainRoot();
+                return !(root is null) && !(TabGroup(root) is null);
+            }
+            catch (Exception e) { Log.ErrOnce("HubTab bar", e); return false; }
         }
 
         static bool _noBarLogged;
@@ -177,16 +191,16 @@ namespace FM27CAPA
             _label.pickingMode = PickingMode.Ignore;
             Ui.Margin(_label, 0f, 0f, 0f, 0f);
             Ui.Pad(_label, 0f, 0f);
-            var fmText = CopyLook(club, _label);
 
-            // the line under the tab while NFHub is open: NFHub's gold, a darker gold where FM's tab text is dark (a
-            // light top bar, 0.10.4) - decided by the bar itself, which can differ from the paper below it
+            // the line under the tab while NFHub is open (its gold: PaintLook)
             _chip = new VisualElement { pickingMode = PickingMode.Ignore };
             _chip.style.height = new StyleLength(3f);
             _chip.style.width = new StyleLength(new Length(100f, LengthUnit.Percent));
             _chip.style.marginTop = new StyleLength(3f);
-            // (a see-through colour = FM had not styled its tab yet: keep the gold of 0.10.2)
-            _chip.style.backgroundColor = new StyleColor(Ui.Hex(fmText.HasValue && fmText.Value.a > 0.5f && Th.IsDarkText(fmText.Value) ? "#9E6400" : "#F5C542"));
+            _color = null;
+            _size = 0f;
+            _looks = 0;
+            PaintLook(group, club);
 
             b.Add(_label);
             b.Add(_chip);
@@ -203,28 +217,103 @@ namespace FM27CAPA
             int at = club is null ? group.childCount : group.IndexOf(club) + 1;
             group.Insert(Math.Max(0, Math.Min(at, group.childCount)), b);
             _tab = b;
+            Game.BarIsNew();   // 1.0.1 (N7)
             if (++_inserts <= 3 || _inserts % 50 == 0)
                 Log.W($"NFHUB tab inserted (#{_inserts}) in FM's tab group #{group.name} after " +
                       (club is null ? $"its last part - no tab named ...Button; its parts: {Outline(group, 0, 1)}" : "#" + club.name));
         }
 
-        /// Same font, size and colour as FM's own last tab's text (CLUB / NATION), whatever skin is active.
-        /// Returns that colour (null: none found).
-        static Color? CopyLook(VisualElement club, Label target)
+        static Color? _color;    // what the tab wears now (null: nothing read yet)
+        static float _size;
+        static int _looks;       // checks since the tab was made
+        static int _lookLogs;
+
+        /// 1.0.1 (31 Dec): the skin can colour FM's bar after NFHUB was put in it (a save loading from inside another
+        /// one), and a colour copied once then stayed: near-white NFHUB on a light bar. So the look is checked again on
+        /// every tick (0.5 s) and set only when it changed.
+        static void FollowLook(VisualElement group)
+        {
+            _looks++;
+            PaintLook(group, LastTab(group));
+        }
+
+        /// Same font and size as FM's own last tab's text (CLUB / NATION) and the colour most of FM's tabs have (one
+        /// under the mouse can differ for a moment), whatever skin is active.
+        static void PaintLook(VisualElement group, VisualElement club)
         {
             try
             {
-                var te = club is null ? null : Ui.Q(club, "text", null)?.TryCast<TextElement>();
-                if (te is null) { target.style.fontSize = new StyleLength(18f); return null; }
+                var te = TabText(club);
+                if (te is null)
+                {
+                    if (_size <= 0f) { _size = 18f; _label.style.fontSize = new StyleLength(18f); PaintChip(null); }
+                    return;
+                }
                 var rs = te.resolvedStyle;
-                var color = rs.color;
-                target.style.color = new StyleColor(color);
-                target.style.fontSize = new StyleLength(rs.fontSize);
-                target.style.unityFontDefinition = new StyleFontDefinition(rs.unityFontDefinition);
-                target.style.unityFontStyleAndWeight = new StyleEnum<FontStyle>(rs.unityFontStyleAndWeight);
-                return color;
+                var color = TabColor(group) ?? _color ?? rs.color;
+                float size = rs.fontSize;
+                bool recolour = !_color.HasValue || !Near(_color.Value, color);
+                bool resize = size > 0f && Mathf.Abs(size - _size) > 0.1f;
+                if (recolour)
+                {
+                    if (_looks > 0 && _lookLogs < 10)
+                    {
+                        _lookLogs++;
+                        Log.W($"NFHUB tab: colour follows FM's tabs: {Show(_color)} > {Show(color)}");
+                    }
+                    _color = color;
+                    _label.style.color = new StyleColor(color);
+                    PaintChip(color);
+                }
+                if (resize) { _size = size; _label.style.fontSize = new StyleLength(size); }
+                // the font can come late too: again with every change and for the first 10 s
+                if (recolour || resize || _looks < 20)
+                {
+                    _label.style.unityFontDefinition = new StyleFontDefinition(rs.unityFontDefinition);
+                    _label.style.unityFontStyleAndWeight = new StyleEnum<FontStyle>(rs.unityFontStyleAndWeight);
+                }
             }
-            catch (Exception e) { Log.ErrOnce("HubTab look", e); return null; }
+            catch (Exception e) { Log.ErrOnce("HubTab look", e); }
         }
+
+        /// NFHub's gold, a darker gold where FM's tab text is dark (a light top bar, 0.10.4) - decided by the bar itself,
+        /// which can differ from the paper below it. A see-through colour = FM had not styled its tab yet: the usual gold.
+        static void PaintChip(Color? text) =>
+            _chip.style.backgroundColor = new StyleColor(Ui.Hex(text.HasValue && text.Value.a > 0.5f && Th.IsDarkText(text.Value) ? "#9E6400" : "#F5C542"));
+
+        static TextElement TabText(VisualElement tab) => tab is null ? null : Ui.Q(tab, "text", null)?.TryCast<TextElement>();
+
+        /// The colour most of FM's tabs in the group have (a tie: the later tab's). Null: none can be read yet.
+        static Color? TabColor(VisualElement group)
+        {
+            var seen = new List<Color>();
+            for (int i = 0; i < group.childCount; i++)
+            {
+                var c = group[i];
+                if (c is null || Ui.Same(c, _tab)) continue;
+                string n = c.name;
+                if (string.IsNullOrEmpty(n) || n == "nfhub-tab" || !n.EndsWith("Button", StringComparison.Ordinal)) continue;
+                var te = TabText(c);
+                if (te is null) continue;
+                var col = te.resolvedStyle.color;
+                if (col.a > 0.5f) seen.Add(col);
+            }
+            Color? best = null;
+            int most = 0;
+            foreach (var a in seen)
+            {
+                int count = 0;
+                foreach (var b in seen) if (Near(a, b)) count++;
+                if (count >= most) { most = count; best = a; }
+            }
+            return best;
+        }
+
+        static bool Near(Color a, Color b) =>
+            Mathf.Abs(a.r - b.r) < 0.01f && Mathf.Abs(a.g - b.g) < 0.01f && Mathf.Abs(a.b - b.b) < 0.01f && Mathf.Abs(a.a - b.a) < 0.01f;
+
+        static string Show(Color? c) => c.HasValue
+            ? $"#{(int)(c.Value.r * 255f + 0.5f):X2}{(int)(c.Value.g * 255f + 0.5f):X2}{(int)(c.Value.b * 255f + 0.5f):X2} ({c.Value.a:0.##})"
+            : "none";
     }
 }

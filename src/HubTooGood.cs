@@ -21,7 +21,8 @@ namespace FM27CAPA
     /// level are worked out again for every query (TooGoodPrepare), and Tick re-runs the list when they change.
     /// The job is the one FM is in now: while the switch is on in PLAYERS, ClubTick (HubClub.cs) asks FM for the manager's
     /// team once per NFHub open, also outside CLUB, so in a dual job an open in the national team's context gets the
-    /// fallback and one in the club's context rule A (without the switch the job is looked up once per save, as before).
+    /// fallback and one in the club's context rule A (without the switch the job is looked up once per save, as before;
+    /// 1.0.1 (S5): also once per open while a role is picked, for the role list's ≈ numbers).
     static partial class Hub
     {
         /// The fallback's margin: his CA at least this much above his own club's level.
@@ -129,7 +130,7 @@ namespace FM27CAPA
             int ca = p.Rec.CA;
             if (t.RuleA && ca < t.Bar) { t.Below++; return false; }
             int owner = p.ContractClub >= 0 ? p.ContractClub : p.Club;
-            if (owner < 0) { t.Free++; return false; }
+            if (owner < 0 || p.Released) { t.Free++; return false; }
             bool listed = t.Table.TryGetValue(owner, out var his);
             // yours: his club's root is yours (yours out on loan, your B team's), or he plays at yours or your B team (loaned in)
             if (t.RuleA && ((listed ? his.Root : owner) == t.MyRoot || (p.Club >= 0 && t.Table.TryGetValue(p.Club, out var at) && at.Root == t.MyRoot)))
@@ -197,7 +198,7 @@ namespace FM27CAPA
         static string GenderClash()
         {
             var mine = _myClub >= 0 ? MemReader.ClubById(_myClub) ?? TooGoodClub() : null;
-            if (mine == null || Gender == 0 || (Gender == 2) == mine.Female) return "";
+            if (mine == null || Gender == 0 || _listMode || (Gender == 2) == mine.Female) return "";   // (LIST: MEN / WOMEN isn't applied)
             return mine.Female ? "; your club is a women's club" : "; your club is a men's club";
         }
 

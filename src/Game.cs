@@ -196,6 +196,22 @@ namespace FM27CAPA
             return null;
         }
 
+        /// 1.0.1 (N4): the person in a binding node's child named "Player", or null.
+        public static TypedValue PlayerUnder(IReadOnlyNode node, out InteropReference r, out IReadOnlyNode at)
+        {
+            r = null; at = null;
+            IReadOnlyNode c = null;
+            try { c = node?.FirstChild; } catch { }
+            for (int guard = 0; !(c is null) && guard < 64; guard++)
+            {
+                string n = null;
+                try { n = c.Name; } catch { }
+                if (n == "Player") return FindPersonValue(c, 0, out r, out at);
+                try { c = c.NextSibling; } catch { break; }
+            }
+            return null;
+        }
+
         public static IReadOnlyNode NodeFor(Bindings.Key key)
         {
             var b = B;
@@ -217,7 +233,8 @@ namespace FM27CAPA
                 TypedValue copy;
                 try { copy = TypedValue.CreateCopyFrom(personValue); }
                 catch { copy = personValue; }
-                pd = new PersonData { Id = id, Label = id, Src = copy, Ref = r, Session = SessionOf(r) };
+                // 1.0.1 (S30): LastUse at once - Evict throws out the longest unused, and 0 made the new person the first of them
+                pd = new PersonData { Id = id, Label = id, Src = copy, Ref = r, Session = SessionOf(r), LastUse = Time.realtimeSinceStartup };
                 _people[id] = pd;
                 if (_people.Count > 400) Evict();
             }
@@ -428,7 +445,7 @@ namespace FM27CAPA
             BootTick(now);
             GameDate.TickUi(now);
             History.MainTick(now, GameDate.Today, GameDate.FromFm);   // 0.10.28: CA history (never throws; every 5 s)
-            if (MemReader.TakeTableLost()) Rediscover("person table unreadable (another save loaded?)");
+            if (MemReader.TakeTableLost()) { Rediscover("person table unreadable (another save loaded?)"); TableGone(now, true); }
             var st = MemReader.State;
 
             // failed discovery: try again with another player (staff, odd records...), up to 5 times
@@ -457,7 +474,8 @@ namespace FM27CAPA
             else _failedAt = -1;
 
             // 0.10.13: the table moved - look for it with players the list knew, before anyone on screen
-            if (st == MemReader.Status.Idle && MemReader.TakeSpareUid(out int spare))
+            // (1.0.1, N3: not while it isn't clear yet whether another save took its place)
+            if (st == MemReader.Status.Idle && !SearchHeld(now) && MemReader.TakeSpareUid(out int spare))
             {
                 _lastCandidate = null;
                 Log.W($"mem: looking for the game database with a player from the list (uid {spare})");
@@ -465,7 +483,8 @@ namespace FM27CAPA
                 st = MemReader.State;
             }
 
-            if (st == MemReader.Status.Idle)
+            // 1.0.1 (S13): not in the 10 s after a save switch either (NoteSession): the old save's table must not be found
+            if (st == MemReader.Status.Idle && now >= _bootGraceUntil && !SearchHeld(now))
             {
                 // the profile the user is looking at is preferred, but only while it is on screen
                 PersonData cand = _discovery != null && !_discovery.NotPlayer && !_tried.Contains(_discovery.Id) && InCurrentSession(_discovery) && now - _discovery.LastUse < 10f ? _discovery
@@ -486,6 +505,16 @@ namespace FM27CAPA
             CheckLayout();
             st = MemReader.State;
             int gen = MemReader.Generation, idxVer = MemReader.IndexVersion;
+            // 1.0.1 (S7): a refused re-read is asked for again until it is accepted; a list published since settles it
+            if (_rereadWhy != null)
+            {
+                if (idxVer != 0 && idxVer != _rereadVer) _rereadWhy = null;
+                else if (now >= _rereadAt)
+                {
+                    _rereadAt = now + 5f;
+                    if (MemReader.ForceReread(_rereadWhy)) _rereadWhy = null;
+                }
+            }
             foreach (var pd in _people.Values)
             {
                 if (pd.Uid <= 0 || !InCurrentSession(pd)) continue;
@@ -503,7 +532,7 @@ namespace FM27CAPA
                                           : recent && now - pd.MemReadAt > 30f;
                 if (!due) continue;
                 pd.MemReadAt = now;
-                var rec = MemReader.Lookup(pd.Index, pd.Uid);
+                var rec = MemReader.Lookup(pd.Index, pd.Uid, quietMiss: pd.NotPlayer);   // 1.0.1 (S29): FM's manager is no player: his miss isn't logged
                 if (rec != null)
                 {
                     _distinctFailsInRow = 0;
@@ -534,11 +563,12 @@ namespace FM27CAPA
                         continue;
                     }
                     Rediscover($"{pd.Label} could no longer be read (and only {okR} of {triedR} players in the list)");
+                    TableGone(now, okR == 0);
                     break;
                 }
                 // each person counts once until found: people known not to be readable players
                 // (staff...) and the batch that already triggered a re-discovery don't count again
-                if (pd.MemFails == 1 && pd.CA != -2 && !pd.MissCounted)
+                if (pd.MemFails == 1 && pd.CA != -2 && !pd.MissCounted && !pd.NotPlayer)   // 1.0.1 (S29): nor does FM's manager
                 {
                     pd.MissCounted = true;
                     if (++_distinctFailsInRow >= 12)
@@ -548,11 +578,14 @@ namespace FM27CAPA
                         // list either: the list is read again, and thrown away only if it no longer reads
                         if (MemReader.IndexStillReadable(out int ok12, out int tried12))
                         {
-                            bool again = MemReader.ForceReread($"12 people in a row not in the list ({ok12} of {tried12} in the list still read fine)");
-                            if (!again && _keptLogs++ < 10) Log.W($"mem: 12 people in a row not in the list, {ok12} of {tried12} in the list read fine - list kept (staff or people FM just made)");
+                            string why12 = $"12 people in a row not in the list ({ok12} of {tried12} in the list still read fine)";
+                            bool again = MemReader.ForceReread(why12, out string refused);
+                            if (!again) WantReread(why12);   // 1.0.1 (S7): they don't count again, so ask again
+                            if (!again && _keptLogs++ < 10) Log.W($"mem: 12 people in a row not in the list, {ok12} of {tried12} in the list read fine - list kept for now (staff or people FM just made), to be read again as soon as it can be: {refused}");
                             continue;
                         }
                         Rediscover($"12 players in a row not found (and only {ok12} of {tried12} players in the list)");
+                        TableGone(now, ok12 == 0);
                         break;
                     }
                 }
@@ -563,8 +596,23 @@ namespace FM27CAPA
         /// Throw away the current table and find it again, with a candidate from what is on screen now.
         static int _keptLogs;
 
+        // 1.0.1 (S7): a re-read ForceReread refused (the list was under 2 minutes old): why, the list it was asked for, the
+        // next try. Asked once per 12 people (MissCounted), so people who are never in the list can't make it read forever
+        static string _rereadWhy;
+        static int _rereadVer;
+        static float _rereadAt;
+
+        /// 1.0.1 (N1): a re-read ForceReread refused, asked for again every 5 s until it is accepted or a newer list is there.
+        internal static void WantReread(string why)
+        {
+            _rereadWhy = why;
+            _rereadVer = MemReader.IndexVersion;
+            _rereadAt = Time.realtimeSinceStartup + 5f;
+        }
+
         static void Rediscover(string why)
         {
+            _rereadWhy = null;   // 1.0.1 (S7): a new list comes anyway
             MemReader.KeepSpareUids();   // 0.10.13: before the list goes, its strongest players to find the table again
             MemReader.Invalidate(why);
             _tried.Clear();
@@ -573,6 +621,9 @@ namespace FM27CAPA
         }
 
         static int _layoutChecks;
+        // 1.0.1 (S13): the check runs again for every save loaded (NoteSession). Once it passed in this FM run the layout is
+        // right, so a later mismatch means another save's table: look for the table again (once a save), never switch off
+        static bool _layoutOk, _layoutAgain;
 
         /// Safety net: the attributes read from memory must equal what the game itself displays
         /// for the profile the user opened. If they don't (wrong offsets, e.g. after a game patch),
@@ -581,7 +632,7 @@ namespace FM27CAPA
         {
             if (_layoutChecks >= 3 || MemReader.State != MemReader.Status.Ready) return;
             var pd = ProfileBadge.Current ?? _discovery;
-            if (pd == null || pd.Rec == null) return;
+            if (pd == null || pd.Rec == null || !InCurrentSession(pd)) return;   // 1.0.1 (S13): not with the old save's profile
             EnsureDiscoveryAttrs(pd); // no-op if already requested
             int compared = 0, wrong = 0;
             var diffs = new List<string>();
@@ -599,10 +650,34 @@ namespace FM27CAPA
             _layoutChecks = 3;
             if (wrong >= 4 && wrong * 3 >= compared) // a wrong layout gets most values wrong; scouting noise only a few
             {
+                // 1.0.1 (S13): it matched for an earlier save, or (no profile checked yet) another save was loaded in this FM run
+                if (_layoutOk || (_retiredSessions.Count > 0 && !_layoutAgain))
+                {
+                    string what = $"memory attributes don't match the screen for {pd.Label} ({wrong}/{compared}: {string.Join("; ", diffs.Take(5))}){(_layoutOk ? ", though they did for an earlier save" : ", and another save was loaded in this FM run")}";
+                    if (_layoutAgain) { Log.W("layout check: " + what + " - list kept (the table was already looked for again)"); return; }
+                    _layoutAgain = true;
+                    _layoutChecks = 0;
+                    Log.W("layout check: " + what + " - looking for the table again");
+                    // as after a save switch, not Rediscover: this list's own players would find the same table, and the
+                    // earlier save's memory gets another 10 s to go
+                    MemReader.NewSession();
+                    _tried.Clear();
+                    _discovery = _lastCandidate = null;
+                    _distinctFailsInRow = 0;
+                    _rereadWhy = null;
+                    _bootTries = 0;
+                    _nextBoot = _bootGraceUntil = Time.realtimeSinceStartup + 10f;
+                    foreach (var p in _people.Values) { p.Rec = null; p.CA = p.PA = -1; p.MemReadAt = -100; p.Version++; }   // read from the table found next
+                    return;
+                }
                 MemReader.LayoutWrong($"memory attributes don't match the screen for {pd.Label} ({wrong}/{compared}: {string.Join("; ", diffs.Take(5))})");
                 foreach (var p in _people.Values) { p.Rec = null; p.CA = p.PA = -2; p.Version++; }
             }
-            else Log.W($"layout check passed for {pd.Label}: {compared - wrong}/{compared} attributes match the screen");
+            else
+            {
+                _layoutOk = true;   // 1.0.1 (S13)
+                Log.W($"layout check passed for {pd.Label}: {compared - wrong}/{compared} attributes match the screen");
+            }
         }
 
         static void Evict()

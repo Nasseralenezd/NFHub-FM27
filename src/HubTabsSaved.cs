@@ -30,6 +30,8 @@ namespace FM27CAPA
         static uint? _restoreCheckedFor;     // the career PlanTabs ran for in this save (T7: CanWrite)
         static int _tabListVer = -1;         // the list (IndexVersion) and career id OnTabList last ran for
         static uint _tabListCareer;
+        static int _tabWaitVer = -1;         // 1.0.1 (M6): the list whose career id isn't decided yet, and how long its plan waits for it
+        static float _tabWaitUntil;
         static string _tabBaseSig;           // the shown tabs at FM start / right after a save switch (TabStartNow)
         static bool _tabBaseTaken, _tabCarried;   // _tabBaseSig is a save switch's carried tabs (else FM start's untouched ones)
         static bool _tabsLive;               // NFHub is open: the statics are the shown tab (closed: its snapshot is, Close saved it)
@@ -46,17 +48,17 @@ namespace FM27CAPA
         /// ResolveRestored) - it follows the object, shared by the live statics and the shown tab's snapshot.
         static readonly ConditionalWeakTable<Filters, PersonRef> _likeRefs = new();
 
-        static readonly string[] ModeWords = { "players", "staff", "club" };
-        static readonly string[] TabKeys = { "mode", "sort-players", "sort-staff", "sort-club", "gender", "find", "place", "mark", "mark-mode", "page", "page-pos", "list-title", "preset" };
+        static readonly string[] ModeWords = { "players", "staff", "club", "list" };   // SavedText.FilterKinds, in ModeOf's order
+        static readonly string[] TabKeys = { "mode", "sort-players", "sort-staff", "sort-club", "sort-list", "gender", "find", "place", "mark", "mark-mode", "page", "page-pos", "list-title", "preset" };
 
         static bool KeepTabs
         {
             get { try { return Plugin.HubKeepTabs != null && Plugin.HubKeepTabs.Value; } catch { return false; } }
         }
 
-        static string ModeWord(int m) => m >= 0 && m < 3 ? ModeWords[m] : "players";
+        static string ModeWord(int m) => m >= 0 && m < ModeCount ? ModeWords[m] : "players";
         static int ModeFromWord(string s) => Array.IndexOf(ModeWords, (s ?? "").Trim().ToLowerInvariant());
-        static string ModeTitle(int m) => m == 1 ? "Staff" : m == 2 ? "Club" : "Players";
+        static string ModeTitle(int m) => m == 1 ? "Staff" : m == 2 ? "Club" : m == 3 ? "List" : "Players";
         static string TabsText(int n) => n == 1 ? "1 tab" : n.ToString(CultureInfo.InvariantCulture) + " tabs";
 
         /// "tabs saved (...)" lines: their own cap (they would use up TabLog's 200 in a long session).
@@ -112,12 +114,13 @@ namespace FM27CAPA
         /// The live Filters and every tab's, each once (the shown tab shares the live objects).
         static List<Filters> AllFilters()
         {
-            var l = new List<Filters>(3 + 3 * _tabs.Count);
+            var l = new List<Filters>(ModeCount * (1 + _tabs.Count));
             void Add(Filters f) { if (f != null && !l.Any(x => ReferenceEquals(x, f))) l.Add(f); }
             Add(_playerF);
             Add(_staffF);
             Add(_clubF);
-            foreach (var t in _tabs) { Add(t.PlayerF); Add(t.StaffF); Add(t.ClubF); }
+            Add(_listF);
+            foreach (var t in _tabs) for (int m = 0; m < ModeCount; m++) Add(t.FiltersOf(m));
             return l;
         }
 
@@ -127,7 +130,9 @@ namespace FM27CAPA
         {
             try
             {
-                if (MemReader.All == null) return;
+                // 1.0.1 (S14): not for a list TabsSavedTick hasn't handled yet (it notes them itself then): it may be another
+                // save's, whose clubs have the same ids under other names
+                if (MemReader.All == null || MemReader.IndexVersion != _tabListVer) return;
                 foreach (var f in AllFilters())
                 {
                     NotePlaces(f);
@@ -171,8 +176,8 @@ namespace FM27CAPA
         {
             if (ReferenceEquals(a, b)) return;
             b.Mode = a.Mode;
-            b.PlayerF = a.PlayerF; b.StaffF = a.StaffF; b.ClubF = a.ClubF;
-            Array.Copy(a.Sorts, b.Sorts, 3);
+            b.PlayerF = a.PlayerF; b.StaffF = a.StaffF; b.ClubF = a.ClubF; b.ListF = a.ListF;
+            Array.Copy(a.Sorts, b.Sorts, ModeCount);
             b.Gender = a.Gender;
             b.Find = a.Find;
             b.Panel = a.Panel;
@@ -187,9 +192,9 @@ namespace FM27CAPA
             b.Used = a.Used;
             b.Preset = a.Preset;
             b.Unresolved = a.Unresolved;
-            Array.Copy(a.Like, b.Like, 3);
-            Array.Copy(a.LikePos, b.LikePos, 3);
-            Array.Copy(a.FExtra, b.FExtra, 3);
+            Array.Copy(a.Like, b.Like, ModeCount);
+            Array.Copy(a.LikePos, b.LikePos, ModeCount);
+            Array.Copy(a.FExtra, b.FExtra, ModeCount);
             b.Extra = a.Extra;
             b.ExtraBlocks = a.ExtraBlocks;
         }
@@ -212,12 +217,13 @@ namespace FM27CAPA
             int waitMarkMode = cur?.MarkMode ?? -1;
             bool waitFollow = cur?.PlaceFollow ?? false;
             int mode = ModeOf;
-            Array.Copy(_modeSorts, into.Sorts, 3);
+            Array.Copy(_modeSorts, into.Sorts, ModeCount);
             into.Sorts[mode] = (_sort, _desc);   // the shown mode's slot is only written when the mode is left
             into.Mode = mode;
             into.PlayerF = _playerF;   // the objects themselves (presets and Clear all replace them)
             into.StaffF = _staffF;
             into.ClubF = _clubF;
+            into.ListF = _listF;
             // as the Gender getter, without filling its cache
             into.Gender = _gender == NewTabWaits ? NewTabWaits : _gender >= 0 ? _gender : ParseGender(Plugin.HubGender?.Value);
             into.Find = _tabFindPending ?? _filterSearch?.value ?? "";
@@ -286,11 +292,11 @@ namespace FM27CAPA
                 into.Used = cur.Used;
                 into.Extra = cur.Extra;
                 into.ExtraBlocks = cur.ExtraBlocks;
-                Array.Copy(cur.FExtra, into.FExtra, 3);
+                Array.Copy(cur.FExtra, into.FExtra, ModeCount);
             }
         }
 
-        /// The shown tabs in one line: their count, and per tab its mode, MEN / WOMEN / ALL, a page or mark, and its three
+        /// The shown tabs in one line: their count, and per tab its mode, MEN / WOMEN / ALL, a page or mark, and each mode's
         /// filters (FilterSig). Not the sorts: a sort goes back by itself when a Similar target goes at a save switch, and a
         /// sort alone isn't worth keeping over a saved set. Not which tab is shown (review R1-1: a tab click is no change).
         /// TabStartNow compares it with FM start's / a switch's.
@@ -313,7 +319,7 @@ namespace FM27CAPA
             int g = t.Gender >= 0 || t.Gender == NewTabWaits ? t.Gender : ParseGender(Plugin.HubGender?.Value);
             return t.Mode.ToString(CultureInfo.InvariantCulture) + "," + g.ToString(CultureInfo.InvariantCulture) + "," +
                    (t.DetailIdx >= 0 ? "P" : "-") + (t.MarkIdx >= 0 ? "M" : "-") +
-                   "|" + FilterSig(t.PlayerF) + "|" + FilterSig(t.StaffF) + "|" + FilterSig(t.ClubF);
+                   "|" + FilterSig(t.PlayerF) + "|" + FilterSig(t.StaffF) + "|" + FilterSig(t.ClubF) + "|" + FilterSig(t.ListF);
         }
 
         /// The shown tabs since FM start / the last save switch: untouched, carried from the save before, or changed by the
@@ -361,11 +367,54 @@ namespace FM27CAPA
                 if (!_tabBaseTaken) { _tabBaseTaken = true; _tabBaseSig = TabsSig(); _tabCarried = false; }   // FM start: untouched
                 if (MemReader.All == null) return;
                 int ver = MemReader.IndexVersion;
-                uint career = MemReader.Hist?.CareerId ?? 0;
+                var hist = MemReader.Hist;
+                bool undecided = hist != null && hist.Saved == 0;   // (read before the id: History sets the id first, then this)
+                uint career = hist?.CareerId ?? 0;
                 if (ver == _tabListVer && career == _tabListCareer) return;
+                // 1.0.1 (M6): a new career has no id until its first reading is written (about 0.1 s after the list shows). 0 now
+                // means "not known yet", not "can't be told apart": planned at once it got the shared set, another save's tabs,
+                // and then kept them as its own. A write that is refused or fails says so (Saved -1) and the shared set comes as
+                // before; 10 s at most, should no answer ever come
+                if (career == 0 && undecided && ver != _tabListVer)
+                {
+                    float now = Time.realtimeSinceStartup;
+                    if (ver != _tabWaitVer) { _tabWaitVer = ver; _tabWaitUntil = now + 10f; }
+                    if (now < _tabWaitUntil) return;
+                    TabLog("the save's id didn't come in 10 s - its tabs are chosen without it");
+                }
+                // 1.0.1 (S14): the tabs are save X's and this list is save Y's: another save was loaded and NFHub hasn't noticed
+                // yet (a re-read in a new in-game month or by Read again can come first). A save switch, so the same reset: X's
+                // set stays as last saved (TabsWritable), its picks become names, its people go, and the plan sees carried tabs
+                uint before = _tabCareer ?? _tabListCareer;
+                // (a full list with too few newgens for an id: another save too, the same one never drops below that; 1.0.1 (N1): so
+                // is a list read while FM was still making a new game)
+                bool setUp = hist?.Why == History.WhySetUp;
+                bool other = career != 0 ? career != before : setUp || hist?.State == HistState.FewNewgens && !hist.Partial;
+                if (before != 0 && other)
+                {
+                    TabLog($"this list is another save's ({(career != 0 ? SavedText.CareerLabel(career) : "no id")}, the tabs are of {SavedText.CareerLabel(before)}) - as a save switch");
+                    _tabListCareer = 0;   // (once, whatever happens in there)
+                    ResetSession();
+                }
                 bool newList = ver != _tabListVer;
                 _tabListVer = ver;
                 _tabListCareer = career;
+                // 1.0.1 (S34): its history files were in use, so which save this is isn't known: nothing is brought in or written
+                // (the shared set would become this save's own at the next list, which decides). 1.0.1 (N1): the same for a list
+                // read while FM was still making the game: the real one follows
+                if (KeepTabs && career == 0 && !_tabCareer.HasValue && (hist?.SaveWhy == History.WhyLocked || setUp))
+                {
+                    // the carried tabs' waiting picks are found all the same (the file can stay locked for every list), without
+                    // making a tab the user didn't touch look edited
+                    if (!_tabs.Any(t => t.Carried)) return;
+                    TabStartNow(out var mine);   // tabs the user made or edited since the switch
+                    ResolveAllPending();
+                    var now = new ViewTab();
+                    CaptureShown(now, false);
+                    for (int i = 0; i < _tabs.Count; i++)
+                        if (_tabs[i].Carried && (mine == null || !mine.Contains(i))) _tabs[i].CarriedSig = TabSig(i == _tabAt ? now : _tabs[i]);
+                    return;
+                }
                 if (KeepTabs)
                 {
                     // review R1-1: yours - the shown tabs the user made or edited after a save switch (CarriedEdited)
@@ -560,7 +609,7 @@ namespace FM27CAPA
             var t = new ViewTab();
             int m = ModeFromWord(b.Get("mode"));
             t.Mode = m < 0 ? 0 : m;
-            for (int k = 0; k < 3; k++)
+            for (int k = 0; k < ModeCount; k++)
             {
                 string v = b.Get("sort-" + ModeWords[k]);
                 if (v != null && SavedText.ParseSort(v, words, out var key, out bool desc) && EnumByName(key, out SortKey sk)) t.Sorts[k] = (sk, desc);
@@ -617,7 +666,7 @@ namespace FM27CAPA
                 dropped.AddRange(dropped2);
                 t.FExtra[fm] = rec.Extra.Count > 0 ? new List<SavedEntry>(rec.Extra) : null;
                 if (rec.Like != null && fm != 1) { t.Like[fm] = rec.Like; t.LikePos[fm] = rec.LikePos; }
-                if (fm == 0) t.PlayerF = f; else if (fm == 1) t.StaffF = f; else t.ClubF = f;
+                if (fm == 0) t.PlayerF = f; else if (fm == 1) t.StaffF = f; else if (fm == 2) t.ClubF = f; else t.ListF = f;
                 foreach (var d in dropped) notes?.Add($"saved tab '{t.ListTitle}': {d} - left out");
             }
             t.Unresolved = true;
@@ -631,13 +680,13 @@ namespace FM27CAPA
             var words = SavedText.Vocab ?? SavedWords();
             var b = new SavedBlock("tab");
             b.AddRaw("mode", ModeWord(t.Mode));
-            for (int k = 0; k < 3; k++) b.AddRaw("sort-" + ModeWords[k], SavedText.FormatSort(t.Sorts[k].key.ToString(), t.Sorts[k].desc));
+            for (int k = 0; k < ModeCount; k++) b.AddRaw("sort-" + ModeWords[k], SavedText.FormatSort(t.Sorts[k].key.ToString(), t.Sorts[k].desc));
             if (t.Gender >= 0 && t.Gender <= 2) b.AddRaw("gender", t.Gender == 2 ? "women" : t.Gender == 0 ? "all" : "men");
             string find = SavedText.Clean(t.Find, SavedText.FindMax);
             if (find.Length > 0) b.Add("find", find);
             // a page / mark still waiting for its list (Unresolved) is written as it was read: not lost by a write meanwhile
-            bool mark = (t.MarkIdx >= 0 || t.Unresolved) && t.MarkMode >= 0 && t.MarkMode <= 2 && t.MarkRef != null && t.MarkRef.Uid > 0;
-            if (t.PlaceMode >= 0 && t.PlaceMode <= 2)
+            bool mark = (t.MarkIdx >= 0 || t.Unresolved) && t.MarkMode >= 0 && t.MarkMode < ModeCount && t.MarkRef != null && t.MarkRef.Uid > 0;
+            if (t.PlaceMode >= 0 && t.PlaceMode < ModeCount)
             {
                 float rows = RowH > 0f ? t.PlaceScroll / RowH : 0f;
                 if (float.IsNaN(rows) || float.IsInfinity(rows) || rows < 0f) rows = 0f;
@@ -659,9 +708,9 @@ namespace FM27CAPA
             var preset = PresetOf(t);
             if (preset != null) b.Add("preset", preset);
             if (t.Extra != null) foreach (var e in t.Extra) b.Keys.Add(e);
-            for (int m = 0; m < 3; m++)
+            for (int m = 0; m < ModeCount; m++)
             {
-                var f = m == 0 ? t.PlayerF : m == 1 ? t.StaffF : t.ClubF;
+                var f = t.FiltersOf(m);
                 var rec = ToRec(f, m, false, LikeOf(f));
                 if (rec.Like == null && m != 1 && t.Unresolved && t.Like[m] != null) { rec.Like = t.Like[m].Copy(); rec.LikePos = t.LikePos[m]; }   // (not looked up yet)
                 if (t.FExtra[m] != null) rec.Extra.AddRange(t.FExtra[m]);
@@ -679,7 +728,7 @@ namespace FM27CAPA
         /// The built-in preset a tab's list still is (T18: preset=, so it lights again when brought back); null for none.
         static string PresetOf(ViewTab t)
         {
-            var f = t.Mode == 1 ? t.StaffF : t.Mode == 2 ? t.ClubF : t.PlayerF;
+            var f = t.FiltersOf(t.Mode);
             if (f == null) return null;
             string sig = null;
             foreach (var (label, _) in t.Mode == 1 ? StaffPresets : PlayerPresets)
@@ -756,12 +805,12 @@ namespace FM27CAPA
                     }
                     if (pageNow && IsOpen && !DetailOpen && !_tabPageHeld) { _tabPageHeld = true; _tabPageWaits = true; }
                 }
-                for (int m = 0; m < 3; m += 2)   // PLAYERS and CLUB filters (staff filters have none)
+                for (int m = 0; m < ModeCount; m++)   // PLAYERS, CLUB and LIST filters (staff filters have none: TabFromBlock)
                 {
                     var r = t.Like[m];
                     if (r == null) continue;
                     t.Like[m] = null;
-                    var f = m == 0 ? t.PlayerF : t.ClubF;
+                    var f = t.FiltersOf(m);
                     var p = r.Staff ? null : MemReader.ByUid(r.Uid);
                     if (f != null && p?.Rec != null && PersonIs(r, p))
                     {
@@ -779,7 +828,7 @@ namespace FM27CAPA
                 }
                 if (t.Preset != null)
                 {
-                    var f = t.Mode == 1 ? t.StaffF : t.Mode == 2 ? t.ClubF : t.PlayerF;
+                    var f = t.FiltersOf(t.Mode);
                     string label = t.Preset;
                     if (label != "Reset" && f != null && (t.Mode == 1 ? StaffPresets : PlayerPresets).Any(x => x.label == label)) _presetSig[label] = FilterSig(f);
                     t.Preset = null;
@@ -806,6 +855,8 @@ namespace FM27CAPA
         {
             career = 0;
             if (!KeepTabs || !_tabCareer.HasValue) return false;
+            // 1.0.1 (S14): a list that isn't handled yet and isn't known to be this career's: its names must not reach the set
+            if (_tabCareer.Value != 0 && MemReader.All != null && MemReader.IndexVersion != _tabListVer && (MemReader.Hist?.CareerId ?? 0) != _tabCareer.Value) return false;
             if (!SavedText.CanWrite(_tabCareer, _restoreCheckedFor, false, TabFile().Sets)) return false;
             career = _tabCareer.Value;
             return true;
@@ -969,9 +1020,11 @@ namespace FM27CAPA
         /// The list a page needs: players for a player page, staff (and players) for a staff page.
         static bool PageListReady(bool staff) => MemReader.All != null && (!staff || MemReader.Staff != null);
 
-        /// The query PlaceOnOpen runs in had no list (or CLUB doesn't know the manager's club / nation yet): the place waits.
+        /// The query PlaceOnOpen runs in had no list (or CLUB doesn't know the manager's club / nation yet, or LIST isn't looked
+        /// up in this player list yet: PlayerListTick, 1.0.1): the place waits.
         static bool PlaceListMissing() =>
-            _staffMode ? _queriedStaff == null : _queriedAll == null || (_clubMode && _myClub < 0 && _myNation < 0 && !_noJob);
+            _staffMode ? _queriedStaff == null
+            : _queriedAll == null || (_clubMode && _myClub < 0 && _myNation < 0 && !_noJob) || (_listMode && _plVer != MemReader.IndexVersion);
 
         /// What a waiting place belongs to: a user change of the filters, sort or MEN / WOMEN / ALL since drops it (T22).
         static string PlaceSig() => FilterSig(F) + "|" + ModeOf + "|" + _sort + (_desc ? "d" : "a") + "|" + _gender;

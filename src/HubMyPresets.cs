@@ -199,6 +199,8 @@ namespace FM27CAPA
         /// D5: a name made from the filters' chip texts ("Age up to 21, PA 160+"), at most 24 characters. Notes in brackets
         /// ("(waits for the in-game date)", "(accomplished)") and symbols the skin's fonts lack go; a built-in preset's name
         /// gets " (mine)"; one of the user's own (taken) a number (" 2"). "" when there are no chips.
+        /// 1.0.1 (S22): a chip's date goes too ("New youth since 13 Jul 2026", "Fallers −3 since 1 Aug 2026"): the preset
+        /// follows the reading of the day, the date in its name wouldn't.
         public static string AutoName(IEnumerable<string> chips, Func<string, bool> builtIn, Func<string, bool> taken)
         {
             var parts = new List<string>();
@@ -207,6 +209,8 @@ namespace FM27CAPA
                 if (string.IsNullOrWhiteSpace(c)) continue;
                 string t = c;
                 int cut = t.IndexOf(" (", StringComparison.Ordinal);
+                if (cut > 0) t = t.Substring(0, cut);
+                cut = t.IndexOf(" since ", StringComparison.Ordinal);   // 1.0.1 (S22)
                 if (cut > 0) t = t.Substring(0, cut);
                 t = t.Replace("≤ ", "up to ").Replace("≤", "up to ").Replace("≥ ", "at least ").Replace("≥", "at least ").Replace("✕", "").Trim();
                 if (t.Length > 0) parts.Add(t);
@@ -325,6 +329,15 @@ namespace FM27CAPA
             if (SavedStore.WritesOn(SavedStore.Presets)) return "";
             string n = SavedStore.Note(SavedStore.Presets) ?? "NFHub can't save your presets right now (see capa.log)";
             return " " + n.TrimEnd('.') + ". It is kept until FM closes.";
+        }
+
+        /// 1.0.1 (S23): the same for a deleted preset, with its own ending: "kept until FM closes" is the wrong way round for it.
+        /// With an "if": one made since the last write that worked (or in a launch that couldn't read the file) is simply gone.
+        static string MyDeleteNote()
+        {
+            if (SavedStore.WritesOn(SavedStore.Presets)) return "";
+            string n = SavedStore.Note(SavedStore.Presets) ?? "NFHub can't save your presets right now (see capa.log)";
+            return " " + n.TrimEnd('.') + ". If it is in your saved presets file, it comes back the next time FM starts.";
         }
 
         // ------------------------------------------------------------ which preset, and is it lit
@@ -578,6 +591,9 @@ namespace FM27CAPA
                 if (p == null || (p.Kind == "staff") != _staffMode) return;   // a cell of the other kind, painted before a mode change
                 string tally = PlaceTally(p.Rec);
                 F = FromRec(p.Rec, ModeOf, out var dropped);   // a fresh object: editing the list never edits the preset
+                // 1.0.1 (S20): the role picker shows the preset's phase (in / out of possession), as when FILTERS opens
+                // (OpenFilterPanel): FILTERS is open already here, and the picked role was in the hidden half
+                if (F.RolePhase >= 0) _rolePhaseShown = F.RolePhase;
                 MyApplied(p);   // review R2-1: this one, not another with the same filters and another sort
                 if (!_staffMode && (F.TransferListed || F.LoanListed)) MemReader.RefreshListedIfOlderThan(15);   // as the built-ins
                 ApplyMySort(p);
@@ -666,7 +682,7 @@ namespace FM27CAPA
                 _myVer++;
                 WriteMyPresets();
                 MyLog($"deleted '{p.Name}' ({p.Kind})");
-                MyFlash($"Deleted \"{p.Name}\".{MyWriteNote()}");
+                MyFlash($"Deleted \"{p.Name}\".{MyDeleteNote()}");   // 1.0.1 (S23)
                 PaintMyPresets();
                 _myNameSeen = null;   // the strip's Save / Replace / Rename again
             }
@@ -1099,7 +1115,7 @@ namespace FM27CAPA
                 var f = F;
                 // review R2-6 / R4-1 / R3-1(a): a list published mid-frame (index thread) waits for TabsSavedTick's plan first -
                 // picks found before it would make carried tabs look changed (Merge / Adopt instead of Replace / one plain tab)
-                if (f == null || f.Pending.Count == 0 || !ListReadNow() || MemReader.IndexVersion != _tabListVer) return;
+                if (f == null || f.Pending.Count == 0 || !ListReadNow() || MemReader.IndexVersion != _tabListVer || _tabs.Any(t => t.Carried)) return;   // 1.0.1 (S34): carried tabs wait for their save's plan
                 ResolveAllPending();   // review R2-6: not ResolvePending(F) + _dirty (page 1 and the waiting place lost)
             }
             catch (Exception e) { Log.ErrOnce("NFHub my presets waiting picks", e); }

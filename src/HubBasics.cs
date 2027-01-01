@@ -731,7 +731,7 @@ namespace FM27CAPA
 
         static readonly List<(string title, VisualElement col)> _filterCols = new();   // FilterColumn adds every column
         static VisualElement _filterColsRow;
-        static readonly bool[] _layoutLogged = new bool[3];
+        static readonly bool[] _layoutLogged = new bool[ModeCount];
         static float _layoutSince = -1f;   // when this open (or mode) was first seen by FilterPanelTick
         static int _layoutMode = -1;
         static readonly StringBuilder _layoutText = new();
@@ -765,7 +765,7 @@ namespace FM27CAPA
                 float room = _filterColsRow is null ? 0f : _filterColsRow.resolvedStyle.width;
                 if (float.IsNaN(room)) room = 0f;
                 _layoutLogged[m] = true;
-                string mode = m == 1 ? "staff" : m == 2 ? (NationJob ? "nation" : "club") : "players";
+                string mode = m == 1 ? "staff" : m == 2 ? (NationJob ? "nation" : "club") : m == 3 ? "list" : "players";
                 Log.W($"NFHub filters layout ({mode}): screen {screen.ToString("0", CultureInfo.InvariantCulture)} px{sb}; the columns take " +
                       $"{need.ToString("0", CultureInfo.InvariantCulture)} of {room.ToString("0", CultureInfo.InvariantCulture)} px" +
                       (room > 0f && need > room + 0.5f ? $" - {(need - room).ToString("0", CultureInfo.InvariantCulture)} px TOO WIDE" : " - fits"));

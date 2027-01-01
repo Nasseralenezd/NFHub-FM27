@@ -36,7 +36,7 @@ The mod only **reads** the game. It never writes to memory and never changes you
   FM's arrows, and go off when you load another save or restart FM. When nothing can show, the tile says why, for
   example "No growth (age 31)", "PA not above CA" or "Window too narrow". Want the old pop-up with the projected and
   hidden attributes (consistency, important matches, injury proneness, personality values…)? Set
-  `PaTileClick = Popup`.
+  `PaTileClick = Popup`. The pages without FM's attribute panel (Personal, Contract, Transfer) always open that pop-up.
 - **Player tables:** the Player Database, squad and scouting lists show the true CA and PA in place of FM's star
   estimate. Sorting by **Ability** or **Potential** orders the rows by the true values.
 - **Role and position numbers:** FM's role stars get their number (20 = 5 stars), and FM's pitch dots on the
@@ -55,14 +55,22 @@ The mod only **reads** the game. It never writes to memory and never changes you
 | **PLAYERS** | Every player in the database (over 120,000 in a normal save) |
 | **STAFF** | Every staff member, rated for each of FM's 24 staff jobs |
 | **CLUB** | The club you manage: your squad, players loaned in, and your players out on loan |
+| **LIST** | Your own list: the players you want to scout or buy (see [Your list](#-your-list)) |
+
+Next to them, **NOTE** opens a page to write on (see [Your note](#-your-note)).
 
 - **Filters:** age, CA, PA, growth, CA change, preferred foot, positions on a pitch, up to 6 attribute minimums (all 54,
   hidden ones included), personality labels, contract ending, free agents, transfer listed, listed for loan, too good
   for club (CA at least your club's level, at a weaker club; with no club of yours: CA 15+ above their own club).
+- **An attribute now, or at PA:** each attribute minimum has a **CA | PA** switch. **CA** counts what the player has today.
+  **PA** counts what they could reach at their PA: the number after the arrow on NFHub's player page. "Corners 12+ at PA"
+  finds everyone who has 12 already or could get there. It is an estimate, because FM doesn't store future attributes.
+  From age 28 NFHub expects no more growth, so PA then counts the value now too. Attributes that don't grow with
+  ability (Determination, the hidden ones, the feet, personality) have no switch.
 - **Tabs:** up to 8, each with its own list, filters, sort and open player or staff page. **+ New tab** opens one,
   a click switches, × closes. FM's NFHUB button opens the person in their own tab, so your list stays. **Close other
   tabs** at the end of the tab row (with 2 or more tabs) keeps only the one shown. Your tabs come back when you start
-  FM again: each save opens with the tabs you left in it (see "Your presets and tabs are kept" below).
+  FM again: each save opens with the tabs you left in it (see "Your presets, tabs and list are kept" below).
 - **Nationality › League › Club** in one tree: pick a nation, a league or a single club.
 - **MEN / WOMEN / ALL:** search men only, women only, or both. The league and club tree follows your choice.
 - **Presets** in one click: Wonderkids, Young newgens, New youth, Hidden gems, Best now, Too good for club, FM
@@ -127,7 +135,35 @@ The mod only **reads** the game. It never writes to memory and never changes you
   count) reads it again now, without loading the save again (at most every 20 seconds). The note next to it says when
   the list was read.
 
-**Your presets and tabs are kept** in the `nfhub` folder inside the mod's folder (`BepInEx\plugins\FM27CAPA\nfhub`).
+### 📋 Your list
+A place for the players you want to scout or buy.
+
+- **Add a player:** open the player in NFHub and press **+ Add to list** at the top of the page. The button then says **Remove from
+  list**, which takes the player off again.
+- **See the list:** click **LIST** in the top bar, next to CLUB. It works like the other modes: sort by any column,
+  use FILTERS on it, click a row to open the player, and step through the list with **‹ ›** on the page. Men and women
+  can be on it together, so MEN / WOMEN / ALL isn't shown there.
+- **One list per save,** up to 200 players. It is saved at once and is there again when you start FM. Older and newer
+  saves of the same career share it. So do saves NFHub can't tell apart (for example with `HubHistory = false`): the
+  top line then says "Shared list".
+- **It is NFHub's own list.** FM's shortlist isn't read or changed, and nothing is written into your save.
+- **A player who leaves the game** (retired, for example) isn't shown any more. The line at the top says how many
+  ("1 more not in the game now"). They stay on the list, in case they come back, without taking one of the 200 places
+  (250 in all).
+- **Where it is:** `list.txt` in the `nfhub` folder (below). Players are kept by FM's ID number and a check number, never
+  by name. To start over (all saves), delete `list.txt` while FM is closed. NFHub knows a save by its folder in
+  `history`, which keeps the 20 saves played last. If that folder is gone, the save may start with an empty list.
+
+### 📝 Your note
+Click **NOTE** in the top bar, next to LIST, then click in the box and type anything you want.
+
+- **The same note in all your saves,** up to 10,000 characters. It isn't tied to a career, and nothing is written into your save.
+- **It saves by itself:** a second after you stop typing, and when you close the page. The line at the top says "saved".
+- **Leave it** with **‹ Back**, NOTE again or any other tab. `Esc` leaves the text box first and closes the page the second
+  time. What you typed stays.
+- **Where it is:** `note.txt` in the `nfhub` folder (below). Delete it while FM is closed to start over.
+
+**Your presets, tabs, list and note are kept** in the `nfhub` folder inside the mod's folder (`BepInEx\plugins\FM27CAPA\nfhub`).
 If NFHub can't write there, it uses `%LOCALAPPDATA%\FM27CAPA\nfhub`.
 
 - **Tabs come back per save.** Each save opens with the tabs you left in it: their lists, filters, sorts, the place in
@@ -142,7 +178,7 @@ If NFHub can't write there, it uses `%LOCALAPPDATA%\FM27CAPA\nfhub`.
   become its tabs when it has none. Old tabs you only clicked between or closed don't count as changed. Club, league
   and nation picks are found again by name in the new save (before, a Leeds United pick could turn into another club).
   A pick that isn't in that save is left out, with a note.
-- **What is in them:** two text files, `presets.txt` (your presets) and `tabs.txt` (the tabs). Presets keep their
+- **What is in them:** `presets.txt` (your presets) and `tabs.txt` (the tabs) are text files, like `list.txt` and `note.txt`. Presets keep their
   names, their filters and the names of their clubs, leagues and nations. In the tabs, people (an open page, the marked
   row, a Similar players target) are kept by FM's ID number and a check number, never by name. The text you typed in
   the name box and in the FIND box of FILTERS is kept as typed (the name box only with the tab's filters, not in its
@@ -202,10 +238,11 @@ compares.
   (or when you start FM again).
 - **It counts the players NFHub has read.** After an intake, press **Read again** to count them now. Otherwise the
   line shows the next time NFHub reads the list (when a save loads, or when you open NFHub in a new in-game month).
-- **New youth** are newgens FM made after NFHub's reading of last month (the last reading of this save before the
+- **New youth** are newgens aged 16 or younger that FM made after NFHub's reading of last month (the last reading of this save before the
   current in-game month, or the save's first reading). So the date it counts from stays the same all month, also after
   you load the save again (unless you load an older save of this career from before this month). The count grows when
-  more youth arrive later in the month.
+  more youth arrive later in the month. FM also makes older newgens all season (most are 22 or older); those don't
+  count.
 - **Any league, any club:** the same filter is the **New youth** switch in FILTERS › BASICS (CA CHANGE · YOUTH, next
   to Newgens only) and the **New youth** preset. Pick a league in the tree to see just its intake, or use it in CLUB for one club's.
 - **The first time you load a save there is nothing to count from yet.** NFHub needs its reading of the save from an
@@ -221,7 +258,8 @@ birth dates and, in the attribute readings, the attributes.
   save: about 0.6 MB for a small database, up to about 7 MB for a very big one.
 - **NFHub cleans up by itself:** for each save it keeps the newest 36 in-game months (counted back from the date of the
   save you play) and its first reading, and it keeps the readings of at most 20 saves (the one played longest ago goes
-  first). The 36-month rule never removes the attribute reading. With `HubChangeMonths` = 1, 3 or 12, NFHub keeps one
+  first). The 36-month rule never removes the attribute reading. After an FM update that NFHub
+  doesn't know yet, it keeps all months of a save until NFHub is updated too. With `HubChangeMonths` = 1, 3 or 12, NFHub keeps one
   attribute reading per in-game month too, but only the first one and the newest few (the setting + 2).
 - **Updates keep it.** Deleting the mod folder deletes it. To start over, delete the `history` folder (all saves).
 
@@ -266,7 +304,7 @@ birth dates and, in the attribute readings, the attributes.
 ## How to use
 
 1. **Load a save.** The player list is read once, a few seconds after the save loads.
-2. **Open a player's profile** to see their CA / PA tiles. Click PA to see the projected attributes in FM's own
+2. **Open a player's profile** to see their CA / PA tiles (also on its Personal, Contract and Transfer pages). Click PA to see the projected attributes in FM's own
    attribute panel; click it again to hide them.
 3. **Click NFHUB** in the top bar (after CLUB) to search.
    - Type a name, or click **FILTERS** for the big filter screen. Its **FIND** box searches everything in it:
@@ -282,7 +320,7 @@ birth dates and, in the attribute readings, the attributes.
 | Shortcut | Action |
 |---|---|
 | `Ctrl` + `F6` | Projected attributes on the open player profile (the same as clicking PA) |
-| `Esc` | Close NFHub, its filter screen or Compare (in a number box: cancel the number you typed; with **Save as preset** open: close that first; with one of FM's menus open: FM closes its menu, NFHub stays) |
+| `Esc` | Close NFHub, its filter screen or Compare (in a number box: cancel the number you typed; in the name box: leave the box, the name stays; with **Save as preset** open: close that first; with one of FM's menus open: FM closes its menu, NFHub stays) |
 | `Ctrl` + `F7` / `Ctrl` + `F8` | Write troubleshooting dumps to the log (only if asked) |
 
 > [!TIP]
@@ -313,7 +351,7 @@ closed. NFHub's own buttons (ROWS, MEN / WOMEN / ALL, Look) save their choice he
 | **HubKeepTabs** | Your NFHub tabs come back when you start FM again, one set per save (kept in the `nfhub` folder). `false`: every start begins with one plain tab, and the tab file isn't read or written. Your own presets are kept either way | `true` |
 | **RoleNumbersInProfile** | Numbers next to the stars of FM's role table | `true` |
 | **PositionNumbersInProfile** | Position numbers on FM's pitch dots | `true` |
-| **PaTileClick** | What a click on the PA tile (and `Ctrl` + `F6`) does. `Panel`: projected numbers in FM's own attribute panel, on and off. `Popup`: the old pop-up with the projected and hidden attributes | `Panel` |
+| **PaTileClick** | What a click on the PA tile (and `Ctrl` + `F6`) does. `Panel`: projected numbers in FM's own attribute panel, on and off (on the Personal, Contract and Transfer pages: the pop-up). `Popup`: always the old pop-up with the projected and hidden attributes | `Panel` |
 | **StaffAttributeNumbers** | True 1–20 numbers in place of the words on FM's staff screens, and the star numbers on Coach Assignments | `true` |
 | **FmFaces** | No face pack photo of a person: show the picture FM shows on its profile (the face FM draws for newgens) | `true` |
 | **FacepackFolder** | Your face pack folder(s), separated by `;`. Empty: found by itself | *(empty)* |
@@ -340,7 +378,7 @@ The game you are playing keeps the old version until you restart. To turn the ch
 ## Uninstall
 
 - **The mod:** delete the folder `BepInEx\plugins\FM27CAPA` in the game folder. The CA readings of Risers and fallers
-  and your own presets and tabs are in it and go with it. If NFHub had to keep them in `%LOCALAPPDATA%\FM27CAPA`
+  and your own presets, tabs and list are in it and go with it. If NFHub had to keep them in `%LOCALAPPDATA%\FM27CAPA`
   (`history`, `nfhub`), delete that folder too.
 - **BepInEx too** (only if no other mod uses it): delete `winhttp.dll` from the game folder.
 

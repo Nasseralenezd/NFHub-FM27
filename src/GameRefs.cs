@@ -57,23 +57,29 @@ namespace FM27CAPA
             bool first = _refSession == 0;
             if (!first) _retiredSessions.Add(_refSession);
             _refSession = s;
-            if (first) return;
+            if (first) { _nextTemplateScan = 0; return; }   // 1.0.1 (M2): look again at once: what is in the tree now was left behind, a save loaded in the next 30 s was not
             Log.W("new FM session detected (another save loaded) - resetting references, memory table and date");
             _template = null;
             _madeRefs.Clear();
             _templateScans = 0;
             _nextTemplateScan = 0;
+            _newS = _otherSeenLogs = 0;     // 1.0.1 (M2): what FindTemplate noted belongs to the old session
+            _fewLooks.Clear();
+            _rereadWhy = null;              // 1.0.1 (S7): the re-read still wanted was for the old save's list
+            _layoutChecks = 0;              // 1.0.1 (S13): the new save's table is checked against the screen too
+            _layoutAgain = false;
             DropOtherSessions();
             _tried.Clear();
             _discovery = _lastCandidate = null;
             _distinctFailsInRow = 0;
+            float wait = SwitchWait();   // 1.0.1 (N3)
             MemReader.NewSession();      // the old save's table and index must not be shown or self-tested
             History.ResetSession();      // 0.10.28: the CA history's month watch starts over for the new save
             // the early start works for the new save too (unique ids are the same in every save of a
             // database); give the old save's memory a few seconds to go first
             if (MemReader.LastUid >= 0) { _bootUid = MemReader.LastUid; _bootIndex = MemReader.LastIndex; }   // 0 = unusable: no early start
             _bootTries = 0;
-            _nextBoot = _bootGraceUntil = Time.realtimeSinceStartup + 10f;   // the old save's memory must not be found: nothing may start earlier
+            _nextBoot = _bootGraceUntil = Time.realtimeSinceStartup + wait;   // the old save's memory must not be found: nothing may start earlier
             Hub.ResetSession();
             GameDate.ResetSession();
         }
@@ -122,24 +128,82 @@ namespace FM27CAPA
         static float _nextTemplateScan;
         static int _templateScans;
 
+        // 1.0.1 (N3): the list's memory was gone (Rediscover). Mostly FM is loading another save, and its people reach the
+        // data tree seconds later: on 22 Dec 2026 the new list was read at once, thrown away 27 s later when the session
+        // was noticed, and read again. So the search waits a little and the tree is looked at every 2.5 s:
+        // - people of a new session show up: NoteSession, and the search starts then (one read);
+        // - some are there but prove nothing yet: the wait goes on, 20 s in all at most;
+        // - none within 6 s: the table only moved, or the load is a slow one: the search starts. The list is back that much
+        //   later (about 16 s without FM's menu bar: MayReadList's 10 s come on top). Before the list is read the tree is looked
+        //   at once more (_lookAtBar). On a slow load that can still be too early (the old save's menu bar stays until the new
+        //   one comes, and the new save's people can come after that): then the list is read twice, both right.
+        static float _goneAt = -1f, _holdUntil = -1f;
+        static bool _lookAtBar, _goneWhole;   // _goneWhole: none of the old list's memory was left: the new save's table can't be mistaken for it
+        const float HoldFirst = 6f, HoldMost = 20f, HoldLook = 2.5f;
+
+        static void TableGone(float now, bool whole)
+        {
+            _goneAt = now;
+            _goneWhole = whole;
+            _lookAtBar = true;
+            _holdUntil = now + HoldFirst;
+            _newLooks = 0;
+            _nextTemplateScan = now;
+        }
+
+        /// 1.0.1 (N7): FM made its menu bar anew (HubTab): after a load the new save is on screen now. The tree is looked at in 1 s,
+        /// then every 2.5 s for 10 s: the timer alone comes up to 30 s later. Never sooner than 2.5 s after the last look.
+        public static void BarIsNew()
+        {
+            float now = Time.realtimeSinceStartup;
+            _watchUntil = now + BarWatch;
+            _nextTemplateScan = Math.Min(_nextTemplateScan, Math.Max(now + 1f, _lookedAt + HoldLook));
+        }
+
+        /// No search for the player table now (TableGone).
+        static bool SearchHeld(float now) => now < _holdUntil;
+
+        /// The wait after another save was noticed (NoteSession, before MemReader.NewSession): 10 s, so the old save's table
+        /// can't be found again; 1 s when it was gone altogether before that.
+        static float SwitchWait()
+        {
+            bool gone = _goneAt >= 0f && _goneWhole && MemReader.State != MemReader.Status.Ready;
+            _goneAt = _holdUntil = -1f;
+            return gone ? 1f : 10f;
+        }
+
         /// Looks through FM's live data tree (manager, news, staff...) for person references.
         /// Without a template: takes a person of this session and asks for its ids like any other
         /// person (CheckDrf then makes it the template). Backs off to one scan every 30 s but never
         /// gives up (the main menu has no people; a save loaded later does).
         /// With a template: a scan every 30 s (and on every NFHub open) only watches for another
         /// save - people of a session not seen before, even if no profile or table was shown yet.
-        /// A switch needs those people to outnumber the current session's people in the same scan,
-        /// because it can't be undone (the old session is retired for the launch).
+        /// A switch can't be undone (the old session is retired for the launch), so it needs proof:
+        /// those people outnumber the current session's people in the same scan, or (1.0.1, M2) they
+        /// are there in two scans in a row, 2 s or more apart, while the current session's people
+        /// didn't become more. FM leaves the old save's people in the tree (22 Dec 2026: 139 in two
+        /// scans 30 s apart, long after the new save was on screen), so outnumbering them can take a
+        /// minute or longer. No session but the save's own ever showed up in three logs, except after
+        /// a real load. A session that was already in the tree when the current one took over is a
+        /// save left behind too: it counts only once it gets more people (a dead one never does).
+        /// 1.0.1 (N7): one or two people prove nothing, but a save just loaded can start like that (22 Dec 2026: 2 people as its
+        /// screen came, 111 at the next look 30 s later, so the list was there after 43 s): the next looks come every 2.5 s, 12
+        /// for each such session.
         static void FindTemplate(float now, bool force = false)
         {
             bool probe = _template != null;
             if (!force && now < _nextTemplateScan) return;
-            if (probe) _nextTemplateScan = now + 30f;
+            if (probe)
+            {
+                if (force || now >= _timerLook) _timerLook = now + 30f;   // 1.0.1 (N7): the quick looks between don't push the timer's next one back
+                _nextTemplateScan = _timerLook;
+            }
             else
             {
                 _templateScans++;
                 _nextTemplateScan = now + Math.Min(30f, 2f * _templateScans);
             }
+            _lookedAt = now;
             var b = B;
             if (b is null) return;
             try
@@ -149,9 +213,10 @@ namespace FM27CAPA
                 if (root is null) return;
                 q.Enqueue((root, 0));
                 int visited = 0, cur = 0, other = 0, otherS = 0;
-                TypedValue curV = null, otherV = null;
-                InteropReference curR = null, otherR = null;
-                while (q.Count > 0 && visited++ < 4000)
+                TypedValue curV = null;
+                InteropReference curR = null;
+                var others = new Dictionary<int, (int n, TypedValue v, InteropReference r)>();   // 1.0.1 (M2): unseen sessions: people, the first of them
+                while (q.Count > 0 && visited++ < MaxTreeNodes)
                 {
                     var (n, d) = q.Dequeue();
                     TypedValue v = null;
@@ -165,10 +230,11 @@ namespace FM27CAPA
                             cur++;
                             if (curR is null) { curV = v; curR = r; }
                         }
-                        else if (s != 0 && !_retiredSessions.Contains(s) && (otherS == 0 || s == otherS))
+                        else if (_retiredSessions.Contains(s)) continue;   // 1.0.1 (M2): what hangs under a retired save's person doesn't use up the nodes
+                        else if (s != 0)
                         {
-                            other++;
-                            if (otherR is null) { otherV = v; otherR = r; otherS = s; }
+                            others.TryGetValue(s, out var o);
+                            others[s] = o.n == 0 ? (1, v, r) : (o.n + 1, o.v, o.r);
                         }
                     }
                     if (d >= 7) continue;
@@ -178,19 +244,66 @@ namespace FM27CAPA
                     while (!(c is null) && k++ < 200) { q.Enqueue((c, d + 1)); try { c = c.NextSibling; } catch { break; } }
                 }
 
+                // 1.0.1 (M2): which unseen session counts, and whether it is proven (see above)
+                if (q.Count > 0 && _treeFullLogs++ < 3)
+                    Log.W($"data tree: more than {MaxTreeNodes:N0} nodes ({(Time.realtimeSinceStartup - now) * 1000f:0} ms) - people further down aren't counted ({cur} of the current session so far)");
+                if (_refSession != 0 && _leftFor != _refSession) NoteLeftSessions(others);
+                foreach (var (s, o) in others)
+                {
+                    if (_leftSessions.TryGetValue(s, out int was) && o.n < was + NewSavePeople) continue;   // left behind, or not proven alive yet
+                    if (o.n > other) { other = o.n; otherS = s; }
+                }
+                bool newSave = other > cur, soon = false;
+                string looks = "";
+                if (!newSave && other >= NewSavePeople)
+                {
+                    // NFHub's own requests put people of the current session into the tree (a page of rows when it opens):
+                    // growth they explain is not growth
+                    int own = _reqCallbacks.Count + _people.Values.Sum(p => p.Keys.Count);
+                    float gap = _newS == otherS ? now - _newAt : -1f;   // since the last look that counted; -1: first seen now
+                    if (gap >= 2f && (cur <= _newCur || cur - own <= _newCur - _newOwn))
+                    {
+                        newSave = true;
+                        looks = $", there for {gap:0.0} s while the current one's didn't become more ({_newCur} before)";
+                    }
+                    else
+                    {
+                        if (gap < 0f) _newLooks = 0;
+                        if (gap < 0f || gap >= 2f) { _newS = otherS; _newAt = now; _newCur = cur; _newOwn = own; }   // (a look sooner proves nothing)
+                        if (_newLooks++ < 12) _nextTemplateScan = Math.Max(now, _newAt + 2.5f);   // look again soon; after 12 looks every 30 s
+                        if (_otherSeenLogs++ < 5)
+                            Log.W($"data tree: {other} people of an unknown session vs {cur} of the current one - looking again in {Math.Max(0f, _nextTemplateScan - now):0.0} s");
+                    }
+                }
+                else if (!newSave)
+                {
+                    _newS = 0;   // not there (any more): two looks in a row
+                    if (other > 0)
+                    {
+                        _fewLooks.TryGetValue(otherS, out int looked);   // 1.0.1 (N7)
+                        _fewLooks[otherS] = looked + 1;
+                        soon = looked < 12;
+                        if (looked == 0 && _otherSeenLogs++ < 5)
+                            Log.W($"data tree: {other} people of an unknown session vs {cur} of the current one - too few to tell, looking again every {HoldLook:0.0} s for {12 * HoldLook:0} s");
+                    }
+                }
+                if (!newSave && (soon |= now < _watchUntil)) _nextTemplateScan = Math.Min(_nextTemplateScan, now + HoldLook);
+
+                if (!newSave && SearchHeld(now))   // 1.0.1 (N3)
+                {
+                    if (other > 0) _holdUntil = Math.Min(_goneAt + HoldMost, now + HoldFirst);
+                    _nextTemplateScan = Math.Min(_nextTemplateScan, now + HoldLook);
+                }
+
                 TypedValue pick = null; InteropReference pickR = null;
-                if (!(otherR is null) && other > cur)
+                if (newSave)
                 {
-                    Log.W($"data tree: {other} people of a new session vs {cur} of the current one");
-                    NoteSession(otherR);   // another save is loaded: its first person can be the template
-                    pick = otherV; pickR = otherR;
+                    Log.W($"data tree: {other} people of a new session vs {cur} of the current one{looks}");
+                    (_, pick, pickR) = others[otherS];
+                    NoteSession(pickR);   // another save is loaded: its first person can be the template
+                    NoteLeftSessions(others);
                 }
-                else
-                {
-                    if (!(otherR is null) && _otherSeenLogs++ < 3)
-                        Log.W($"data tree: {other} people of an unknown session, outnumbered by {cur} of the current one - ignored");
-                    if (!probe && !(curR is null)) { pick = curV; pickR = curR; }
-                }
+                else if (!probe && !(curR is null)) { pick = curV; pickR = curR; }
                 if (pickR is null) return;
                 var pd = Person(pick, pickR);
                 // 0.10.19: the data tree's first person is FM's human manager (every log so far): no player object
@@ -200,7 +313,7 @@ namespace FM27CAPA
                 pd.NotPlayer = true;
                 EnsureCAPA(pd, false);
                 Log.W($"template person found in the data tree ({visited} nodes): {pd.Id}");
-                _nextTemplateScan = now + 30f; // wait for its ids to arrive (CheckDrf sets _template)
+                if (_newS == 0 && !soon && _leftFor == _refSession) _nextTemplateScan = now + 30f; // wait for its ids to arrive (CheckDrf sets _template); 1.0.1 (M2): not when a new save is being watched, nor before what was left behind is noted (NoteSession)
                 if (fresh && MemReader.State != MemReader.Status.Ready && _bootUid > 0)
                 {
                     // a person in the data tree means a save is loaded and its players are in memory: try the
@@ -213,7 +326,29 @@ namespace FM27CAPA
             catch (Exception e) { Log.ErrOnce("FindTemplate", e); }
         }
 
-        static int _otherSeenLogs;
+        static int _otherSeenLogs, _treeFullLogs;
+
+        // 1.0.1 (M2), FindTemplate's watch for another save
+        const int MaxTreeNodes = 8000;   // was 4,000: the tree had 3,597 after one more save in the same FM run, and each one adds
+        const int NewSavePeople = 3;     // fewer people of an unknown session prove nothing
+        static int _newS, _newCur, _newOwn, _newLooks;   // the unseen session of the last scans (0 = none); then: the current one's people, NFHub's own requests; the looks at it
+        static float _newAt;
+        // 1.0.1 (N7): the looks at each unseen session with one or two people; every look's time; FM's menu bar is new until then;
+        // the 30 s timer's next look
+        static readonly Dictionary<int, int> _fewLooks = new();
+        static float _lookedAt = -100f, _watchUntil = -1f, _timerLook;
+        const float BarWatch = 10f;
+        /// Unseen sessions that were already in the tree when _leftFor became the current session, with their people then.
+        static readonly Dictionary<int, int> _leftSessions = new();
+        static int _leftFor;
+
+        static void NoteLeftSessions(Dictionary<int, (int n, TypedValue v, InteropReference r)> others)
+        {
+            _leftFor = _refSession;
+            _leftSessions.Clear();
+            foreach (var (s, o) in others) if (s != _refSession) _leftSessions[s] = o.n;
+            if (_leftSessions.Count > 0) Log.W($"data tree: {_leftSessions.Values.Sum()} people of a session that was there before the current one - left behind by an earlier save, ignored unless they become more");
+        }
 
         /// The game's person Index in a person reference (DatabaseReferenceField - 0x01000000), or -1.
         public static int IndexOfRef(InteropReference r)
@@ -250,7 +385,7 @@ namespace FM27CAPA
         /// A PersonReference value for any database index (null if not possible).
         public static TypedValue MakePersonValue(int index)
         {
-            if (!CanMakeReferences) return null;
+            if (!CanMakeReferences || Hub.ReferenceRefused(index)) return null;   // 1.0.1 (S16): FM named this one person otherwise: nothing is asked for him (HubDetail.cs)
             if (_madeRefs.TryGetValue(index, out var cached)) return cached;
             try
             {
@@ -558,6 +693,8 @@ namespace FM27CAPA
             var st = MemReader.State;
             if (st == MemReader.Status.Ready)
             {
+                _goneAt = -1f;   // 1.0.1 (N3): found again
+                if (MemReader.ListDue && !MayReadList(now)) return;   // 1.0.1 (N1)
                 MemReader.EnsureIndex();
                 MemReader.RefreshIndexIfOlderThan(600);   // only with RereadListMinutes > 0: new players (youth intakes...) join over time
                 if (_savedGen != MemReader.Generation)
@@ -579,7 +716,7 @@ namespace FM27CAPA
 
             // nobody on screen to locate the table with (or only people already tried, e.g. the
             // manager): try the remembered player every 15 s (up to ~10 minutes per save)
-            if (st == MemReader.Status.Idle && _bootUid > 0 && _bootTries < 40 && now >= _nextBoot)
+            if (st == MemReader.Status.Idle && _bootUid > 0 && _bootTries < 40 && now >= _nextBoot && !SearchHeld(now))
             {
                 _nextBoot = now + 15f;
                 if (!_people.Values.Any(p => p.Uid > 0 && !p.NotPlayer && !_tried.Contains(p.Id) && InCurrentSession(p)))
@@ -588,6 +725,54 @@ namespace FM27CAPA
                     MemReader.BeginBootstrap(_bootUid, _bootIndex);
                 }
             }
+        }
+
+        // 1.0.1 (N1), MayReadList: the table it is about, since when that is found, the next look at FM's menu bar
+        static int _heldGen = -1, _heldLogs, _heldLogGen = -1;
+        static float _tableAt, _nextBarLook;
+        const float ListWait = 10f, OldTable = 30f;
+
+        /// 1.0.1 (N1): whether the found table's list may be read now: once a save is on screen. FM has the players in memory
+        /// long before that while it makes a new game: on 18 Dec 2026 NFHub read the list (and kept a reading) 112 s after
+        /// FM's start, dated 30 Nov 2024 and without the 12,000 newgens FM makes last. In a normal load the table is found at
+        /// most about 2 s before FM's menu bar shows (3 logs), so the list comes that much later at worst.
+        /// - FM's menu bar shows its tabs: yes. A table found more than 30 s before that is looked for again first: a game
+        ///   given up in its set-up may have left it behind.
+        /// - No menu bar (a match, a skin without it): once people of a session were seen, the table is known for 10 s and FM's
+        ///   date isn't long before the save's first day. The people can be an earlier save's of this FM run: a new career made after
+        ///   it has only the 10 s and that date to go by, and what gets through is stopped in History.
+        /// - NFHub is open: the user waits for the list.
+        static bool MayReadList(float now)
+        {
+            if (_heldGen != MemReader.Generation) { _heldGen = MemReader.Generation; _tableAt = now; _nextBarLook = 0f; }
+            if (Hub.IsOpen) return true;
+            if (now < _nextBarLook) return false;
+            _nextBarLook = now + 0.25f;
+            if (HubTab.BarShown())
+            {
+                if (_lookAtBar)
+                {
+                    // 1.0.1 (N3): after the old list was gone: is it another save? This list would be thrown away once its people are
+                    // noticed
+                    _lookAtBar = false;
+                    FindTemplate(now, true);
+                    if (MemReader.State != MemReader.Status.Ready) return false;
+                }
+                if (now - _tableAt < OldTable) return true;
+                Rediscover($"found {now - _tableAt:0} s before a save was on screen");
+                _bootTries = 0;
+                _nextBoot = now;
+                return false;
+            }
+            if (_refSession != 0 && now - _tableAt >= ListWait && !MemReader.BeforeFirstDay()) return true;
+            if (now - _tableAt >= 5f && _heldLogGen != MemReader.Generation && _heldLogs < 5)
+            {
+                _heldLogs++;
+                _heldLogGen = MemReader.Generation;
+                Log.W("mem: the player table is found, but FM's menu bar isn't there (" + (_refSession == 0 ? "no save on screen yet, a new game being made?) - the list is read once it shows"
+                    : "a match, or a new game being made?) - the list is read once it shows, or in a few seconds") + "; " + MemReader.DatesNow());
+            }
+            return false;
         }
 
         static int _kickLogs;
@@ -621,8 +806,9 @@ namespace FM27CAPA
                     var after = MemReader.State;
                     bool someone = _people.Values.Any(p => p.Uid > 0 && !p.NotPlayer && !_tried.Contains(p.Id) && InCurrentSession(p));
                     string what = after == MemReader.Status.Searching ? "a search is already running"
+                        : SearchHeld(now) ? $"searching in {_holdUntil - now:0.0} s, or once the new save is noticed (the old list's memory is gone)"   // 1.0.1 (N3)
                         : after == MemReader.Status.Failed ? "5 searches failed - the next round starts 2 minutes after the last one, while a player is on screen"
-                        : someone ? "searching with a player on screen"
+                        : someone ? (now < _bootGraceUntil ? $"searching with a player on screen in {_bootGraceUntil - now:0.0} s (another save was just loaded)" : "searching with a player on screen")   // 1.0.1 (S13)
                         : _bootUid > 0 ? (_nextBoot > now ? $"early start in {_nextBoot - now:0.0} s (another save was just loaded)" : "early start now")
                         : "waiting for a player on screen (no remembered player)";
                     Log.W($"NFHub opened without a player list (memory {st}{(retried ? ", failed search retried" : "")}) - {what}");

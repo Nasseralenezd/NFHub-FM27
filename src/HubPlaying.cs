@@ -54,13 +54,26 @@ namespace FM27CAPA
             { 7, "Fringe Player" }, { 10, "Breakthrough Prospect" }, { 11, "Future Prospect" }, { 15, "First-Choice Goalkeeper" },
         };
 
-        /// FM's order (SortValue) for each text: FullContract.PossiblePlayingTimes of the Chelsea squad (MCPFM bridge, 11 Dec).
+        /// 1.0.1 (N5): the other codes, from FM's own list of names (game_plugin.dll: EMERGENCY_BACKUP 9, YOUNGSTER 13, B_CLUB_REGULAR 14,
+        /// ALL_CUPS_KEEPER 16 ... SURPLUS_TO_REQUIREMENT 22; all 22 read on 22 Dec 2026, and they agree with every code FM's
+        /// answers had taught). Its order (SortValue) runs 24..3 over the same 22; "Emergency Backup" is two codes, the
+        /// goalkeeper's (21) one place lower. Used until FM has answered for the code. FM's four with "_FMT" (6, 8, 12, 19;
+        /// probably Football Manager Touch's) were never seen on a player and their words aren't known: left out.
+        static readonly Dictionary<int, (string text, int sort)> PtNames = new()
+        {
+            { 5, ("Impact Sub", 19) }, { 9, ("Emergency Backup", 6) }, { 13, ("Youngster", 7) }, { 14, ("B Team Regular", 4) },
+            { 16, ("Cup Goalkeeper", 17) }, { 17, ("Domestic Cup Goalkeeper", 16) }, { 18, ("Continental Cup Goalkeeper", 15) },
+            { 20, ("Backup", 11) }, { 21, ("Emergency Backup", 5) }, { 22, ("Surplus to Requirements", 3) },
+        };
+
+        /// FM's order (SortValue) for each text: FullContract.PossiblePlayingTimes of the Chelsea squad (MCPFM bridge, 11 Dec);
+        /// B Team Regular from FM's answer in the 22 Dec log.
         static readonly Dictionary<string, int> PtSortSeed = new(StringComparer.OrdinalIgnoreCase)
         {
             { "Star Player", 24 }, { "Important Player", 23 }, { "Regular Starter", 22 }, { "First-Choice Goalkeeper", 21 },
             { "Squad Player", 20 }, { "Impact Sub", 19 }, { "Cup Goalkeeper", 17 }, { "Domestic Cup Goalkeeper", 16 },
             { "Continental Cup Goalkeeper", 15 }, { "Fringe Player", 13 }, { "Backup", 11 }, { "Breakthrough Prospect", 10 },
-            { "Future Prospect", 9 }, { "Youngster", 7 }, { "Emergency Backup", 6 }, { "Surplus to Requirements", 3 },
+            { "Future Prospect", 9 }, { "Youngster", 7 }, { "Emergency Backup", 6 }, { "B Team Regular", 4 }, { "Surplus to Requirements", 3 },
             { "Out On Loan", 2 },
         };
 
@@ -68,12 +81,18 @@ namespace FM27CAPA
         static readonly Dictionary<int, Dictionary<string, int>> _ptLearned = new();   // code -> FM text -> players who answered it
         static readonly Dictionary<int, string> _ptWordsOf = new();                      // code -> its learned words (other words need more votes)
         static readonly Dictionary<string, int> _ptSortByText = new(StringComparer.OrdinalIgnoreCase);   // FM's words -> its SortValue
+        static readonly Dictionary<string, int> _ptSortByCode = new(StringComparer.OrdinalIgnoreCase);   // 1.0.1 (N5): "code|words" -> its SortValue (two codes can share their words)
         static int _ptLearnVer;
         static int[] _ptKeys;
         static int _ptKeysVer = -1;
         static readonly HashSet<string> _ptVoters = new();                                // "index|code|words": one vote per player
         static readonly Dictionary<int, int> _ptSortOf = new();                           // player index -> FM's order, where FM's words (shown) differ from memory's
         const string LoanWords = "Out On Loan";                                            // FM's word for the manager's own loaned-out players
+        // 1.0.1 (S15): FM's words for "Scouting Required" and "Out On Loan" in the language FM runs in, learned from its
+        // record: SortValue 1 is the first (all 7 answers in the logs), 2 the second (PtSortSeed). FM's words, not a
+        // person's or a save's: kept. Nothing learned yet (or a record that can't tell): the English words, as before.
+        static readonly HashSet<string> _ptScoutWords = new(StringComparer.OrdinalIgnoreCase), _ptLoanWords = new(StringComparer.OrdinalIgnoreCase);
+        static int _ptWordLogs;
 
         /// Names FM may give the contract's playing time, best first (AgreedPlayingTime is in FM's metadata).
         static readonly string[] PtWanted = { "AgreedPlayingTimeText", "AgreedPlayingTimeString", "AgreedPlayingTimeName", "AgreedPlayingTime", "PlayingTime" };
@@ -107,7 +126,28 @@ namespace FM27CAPA
         /// "Out On Loan" (FM's word for the manager's own loaned-out players, who keep an ordinary code in memory): memory's
         /// words are shown instead, and nothing is learned from it.
         static bool PlayingHidden(string t) => t != null
-            && (t.IndexOf("Scouting", StringComparison.OrdinalIgnoreCase) >= 0 || string.Equals(t, LoanWords, StringComparison.OrdinalIgnoreCase));
+            && (t.IndexOf("Scouting", StringComparison.OrdinalIgnoreCase) >= 0 || string.Equals(t, LoanWords, StringComparison.OrdinalIgnoreCase)
+                || _ptScoutWords.Contains(t) || _ptLoanWords.Contains(t));   // 1.0.1 (S15): the same two in FM's language
+
+        /// 1.0.1 (S15): from FM's playing time callbacks, before PlayingHidden is asked: true when FM's record says this answer
+        /// is one of the two (its words are remembered). An English playing time never is, whatever its SortValue.
+        static bool NotePlayingWords(string text, int sort)
+        {
+            if ((sort != 1 && sort != 2) || text.Length > 60 || !PlayingUsable(text.Length > 32 ? text.Substring(0, 32) : text)) return false;
+            if (PtSortSeed.TryGetValue(text, out var known) && known != sort) return false;
+            if ((sort == 1 ? _ptScoutWords : _ptLoanWords).Add(text) && _ptWordLogs++ < 10)
+                Log.W($"NFHub playing time: '{text}' is FM's \"{(sort == 1 ? "Scouting Required" : LoanWords)}\" (sort {sort})");
+            return true;
+        }
+
+        /// 1.0.1 (S15): from the player page, until FM's "Scouting Required" is known: his playing time record tells it, and the
+        /// page's personality and media handling (plain texts, nothing but the words) go by it.
+        static void AskScoutWords(TypedValue tv, PlayerInfo p)
+        {
+            if (_ptScoutWords.Count > 0 || p.EndYear == 0) return;
+            var k = Game.RequestRaw(tv, PlayingPaths()[0], v => NotePlayingWords(Clean(PlayingText(v, out int sort)).Trim(), sort));
+            if (k.m_key != 0) _detailKeys.Add(k);
+        }
 
         /// FM's text for a playing time answer: the record's DisplayValue (FM27), else the plain text; sort = its SortValue.
         static string PlayingText(TypedValue v, out int sort)
@@ -126,12 +166,21 @@ namespace FM27CAPA
             return text ?? "";
         }
 
-        /// FM's words for a code: what FM answered most for it, else the seed; null = not known yet.
+        /// FM's words for a code: what FM answered most for it, else the seed, else FM's name for it (1.0.1, N5); null = not known yet.
         static string PlayingTextOf(int code)
         {
             if (code <= 0) return null;
             if (_ptWordsOf.TryGetValue(code, out var w)) return w;
-            return PtSeed.TryGetValue(code, out var t) ? t : null;
+            return PtSeed.TryGetValue(code, out var t) ? t : PtNames.TryGetValue(code, out var nm) ? nm.text : null;
+        }
+
+        /// FM's order for a code with these words: what FM answered for the code, else for the words, else what is known.
+        static int PlayingSortOf(int code, string words)
+        {
+            if (words == null) return -1;
+            if (_ptSortByCode.TryGetValue(code + "|" + words, out var s)) return s;
+            if (PtNames.TryGetValue(code, out var nm) && string.Equals(nm.text, words, StringComparison.OrdinalIgnoreCase)) return nm.sort;
+            return _ptSortByText.TryGetValue(words, out s) ? s : PtSortSeed.TryGetValue(words, out s) ? s : 0;   // 0: known words, no order: after the rest
         }
 
         /// The PLAYING TIME sort key: FM's order (SortValue, Star Player 24 highest); -1 = nothing to sort by (sorted last).
@@ -153,12 +202,7 @@ namespace FM27CAPA
             PlayingDateCheck();   // a sort on a new in-game date mustn't use the old date's answers (_ptSortOf)
             if (_ptKeys != null && _ptKeysVer == _ptLearnVer) return;
             var k = new int[256];
-            for (int c = 0; c < 256; c++)
-            {
-                string t = PlayingTextOf(c);
-                if (t == null) { k[c] = -1; continue; }
-                k[c] = _ptSortByText.TryGetValue(t, out var s) ? s : PtSortSeed.TryGetValue(t, out s) ? s : 0;   // 0: known words, no order: after the rest
-            }
+            for (int c = 0; c < 256; c++) k[c] = PlayingSortOf(c, PlayingTextOf(c));
             _ptKeys = k;
             _ptKeysVer = _ptLearnVer;
         }
@@ -204,7 +248,8 @@ namespace FM27CAPA
         static void PaintLoanStamp(RowUi row, PlayerInfo p)
         {
             if (row.Ln is null) return;
-            bool fmLoan = _ptOf.TryGetValue(p.Index, out var fm) && string.Equals(fm, LoanWords, StringComparison.OrdinalIgnoreCase);
+            bool fmLoan = _ptOf.TryGetValue(p.Index, out var fm) && fm != null
+                && (string.Equals(fm, LoanWords, StringComparison.OrdinalIgnoreCase) || _ptLoanWords.Contains(fm));   // 1.0.1 (S15)
             bool on = p.EndYear != 0 && ((row.LnMem && !row.LnGone) || fmLoan);
             row.Ln.style.display = new StyleEnum<DisplayStyle>(on ? DisplayStyle.Flex : DisplayStyle.None);
         }
@@ -221,7 +266,7 @@ namespace FM27CAPA
                 try { type = v.DataType?.Name ?? ""; } catch { }
                 string raw = PlayingText(v, out int sort);
                 string text = Clean(raw).Trim();
-                bool ok = PlayingUsable(text);
+                bool ok = NotePlayingWords(text, sort) || PlayingUsable(text);   // 1.0.1 (S15): the words first, PlayingHidden goes by them
                 if (_ptAnswerLogs < 12)
                 {
                     _ptAnswerLogs++;
@@ -278,6 +323,7 @@ namespace FM27CAPA
             _ptLearned.Clear();
             _ptWordsOf.Clear();
             _ptSortByText.Clear();
+            _ptSortByCode.Clear();
             _ptAllNamed = false;
             _ptVoters.Clear();
             _ptLearnGen++;
@@ -352,11 +398,15 @@ namespace FM27CAPA
                         int curVotes = cur != null && d.TryGetValue(cur, out var cv) ? cv : -1;
                         if (cur == null || n + 1 > curVotes) _ptWordsOf[code] = text;
                         string now2 = PlayingTextOf(code);
-                        if (!string.Equals(now2, before, StringComparison.OrdinalIgnoreCase))
-                        {
-                            learned = true;
-                            Log.W($"NFHub playing time: code {code} = '{now2}' (FM's order {sort}; from {p.Name})");
-                        }
+                        bool other = !string.Equals(now2, before, StringComparison.OrdinalIgnoreCase);
+                        learned |= other;
+                        if (other || cur == null) Log.W($"NFHub playing time: code {code} = '{now2}'{(other ? "" : ", as NFHub had it")} (FM's order {sort}; from {p.Name})");
+                    }
+                    // 1.0.1 (N5): and per code: two codes can have the same words
+                    if (sort >= 0 && string.Equals(PlayingTextOf(code), text, StringComparison.OrdinalIgnoreCase))
+                    {
+                        int was = PlayingSortOf(code, text);
+                        if (_ptSortByCode.TryAdd(code + "|" + text, sort) && was != sort) learned = true;   // the order may change
                     }
                     // FM's order for these words: the first answer with them (the code's order follows its words)
                     if (sort >= 0 && !_ptSortByText.ContainsKey(text))
@@ -407,7 +457,7 @@ namespace FM27CAPA
         static readonly HashSet<int> _ptAskedIdx = new();
         static readonly int[] _ptTries = new int[256];
         static readonly List<(Bindings.Key key, float at)> _ptLearnKeys = new();
-        static int _ptLearnAsks, _ptLearnGen, _ptLearnLogs;
+        static int _ptLearnAsks, _ptLearnGen, _ptLearnLogs, _ptLearnDrops;
         static float _ptLearnAt;
         static bool _ptCodesLogged, _ptAllNamed, _ptLearnWait;
         const int PtLearnMax = 150, PtTriesPerCode = 8;
@@ -437,11 +487,11 @@ namespace FM27CAPA
                 for (int c = 1; c < 256; c++) if (count[c] > 0) parts.Add($"{c} {PlayingTextOf(c) ?? "?"} ({count[c]}{(loans[c] > 0 ? ", " + loans[c] + " on loan" : "")})");
                 Log.W("NFHub playing time memory codes (code, words, players): " + string.Join(", ", parts));
             }
-            // the codes still without words (and tries left); none: nothing to scan for
+            // the codes FM hasn't answered for yet (and tries left); none: nothing to scan for
             var need = new bool[256];
             bool any = false;
-            for (int c = 1; c < 256; c++) if (count[c] > 0 && _ptTries[c] < PtTriesPerCode && PlayingTextOf(c) == null) { need[c] = true; any = true; }
-            // nothing to ask: no code without words, or the save's asks used up -> a look every 30 s; waiting for FM's
+            for (int c = 1; c < 256; c++) if (count[c] > 0 && _ptTries[c] < PtTriesPerCode && !PtSeed.ContainsKey(c) && !_ptWordsOf.ContainsKey(c)) { need[c] = true; any = true; }   // (a code of PtNames too: FM's own words win)
+            // nothing to ask: FM answered for every code, or the save's asks used up -> a look every 30 s; waiting for FM's
             // references or the self-test -> every 5 s
             _ptAllNamed = !any || _ptLearnAsks >= PtLearnMax;
             _ptLearnWait = !Game.CanMakeReferences || !_selfTestOk;
@@ -477,9 +527,13 @@ namespace FM27CAPA
                     // inside FM's callback: fields only
                     if (gen != _ptLearnGen) return;
                     string text = Clean(PlayingText(v, out int sort)).Trim();
-                    if (!PlayingUsable(text) || PlayingHidden(text) || _ptPending.Count >= 4000) return;
+                    if (NotePlayingWords(text, sort) || !PlayingUsable(text) || PlayingHidden(text) || _ptPending.Count >= 4000)   // 1.0.1 (S15)
+                    {
+                        if (_ptLearnDrops++ < 10) Log.W($"NFHub playing time: FM's answer for code {code} says nothing about it: '{text}' (sort {sort})");   // 1.0.1 (N5)
+                        return;
+                    }
                     _ptPending.Add((idx, text, sort));
-                });
+                }, () => { if (gen == _ptLearnGen && _ptLearnDrops++ < 10) Log.W($"NFHub playing time: FM has no value for code {code}"); });
                 if (key.m_key != 0) _ptLearnKeys.Add((key, now));
             }
         }

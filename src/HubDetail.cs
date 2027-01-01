@@ -191,6 +191,7 @@ namespace FM27CAPA
             UpdateStepper();
             if (!(_dSimBtn is null)) _dSimBtn.style.display = new StyleEnum<DisplayStyle>(SimilarOn ? DisplayStyle.Flex : DisplayStyle.None);   // 0.10.28: the config may change while FM runs
             PaintCompareButtons();   // 0.10.28: "+  Compare" / "Remove from compare" for him
+            PaintListButton();       // 1.0.1: "+  Add to list" / "Remove from list"
             _dSwapAll = null;   // the next DetailTick checks once whether p is from the list shown now
             RenderDetail();
             FetchDetailExtras(p);
@@ -329,6 +330,7 @@ namespace FM27CAPA
             _dLive = null;        // 0.10.28: nor his live record
             _dLiveFor = null;
             _dSwapAll = null;
+            _sSwapAll = null;     // 1.0.1 (S6): nor the staff list his page was checked against
             _sdetail = null;
             _detailRef = null;   // 0.10.28
             _dNameOk = _dIsPlayer = false;
@@ -355,6 +357,7 @@ namespace FM27CAPA
             // FM accepted "open profile": get out of the way (not inside the click, where FM may
             // still be working on the request)
             if (_closeAfterOpen) { _closeAfterOpen = false; Close("profile opened"); return true; }
+            if (RefusedTick()) return false;   // 1.0.1 (S16): FM named the page's person otherwise: shown again without FM's answers
             if (_sdetail != null) { StaffDetailTick(); return false; }
             if (_detail == null) return false;
             // the memory index was dropped (re-discovery) or switched off (layout check): its numbers can't be trusted.
@@ -365,6 +368,8 @@ namespace FM27CAPA
             // FM's person references turned on (or off) since the detail was filled: fill it again
             if (Game.CanMakeReferences != _dRefsAt) { ShowDetail(_detail); return false; }
             LiveTick(now);   // 0.10.28: his numbers read again every LiveEvery seconds, drawn again when they changed
+            ClubGoneTick(now);    // 1.0.1 (S11): FM has no club for him: released since the list was read?
+            ScoutWordsTick();     // 1.0.1 (S15)
             // the in-game date became known: ages and projections can use the real age now
             if (_dAgeDate != GameDate.Today)
             {
@@ -372,6 +377,7 @@ namespace FM27CAPA
                 _calcDone = false;    // 0.10.19: and NFHub's role numbers (on another FM build they wait for FM's date)
             }
             AttrChangesTick();   // 0.10.28: a new list / history, or this list's attribute reading kept: the attribute part again
+            if (IsRefused(_detail.Index, _detail.Uid)) RolesRefused();   // 1.0.1 (S16)
             RolesTick(now);   // FM's role ratings: ask, take the answers, draw (outside FM's callbacks)
             return false;
         }
@@ -414,17 +420,38 @@ namespace FM27CAPA
 
         // ------------------------------------------------------------ game data (club, nation, value, name check)
 
+        static float _dClubNoneAt = -1f;   // 1.0.1 (S11): when FM said it has no club for the page's player (-1: it hasn't, or named one since)
+
+        /// 1.0.1 (S11): FM's "no club" (an empty text or no value). Inside FM's callback: only noted, ClubGoneTick decides.
+        static void NoClubSaid() { if (_dClubNoneAt < 0f) _dClubNoneAt = Time.realtimeSinceStartup; }
+
+        /// 1.0.1 (S11), from DetailTick: FM has no club for a player the list has at one: released since the list was read. FM
+        /// may say "no value" first and the club a moment later, so this waits a second, and only a player whose contract is
+        /// gone in memory too turns into "Free agent"; else the club from memory stays. A club named later still shows.
+        static void ClubGoneTick(float now)
+        {
+            if (_dClubNoneAt < 0f || now - _dClubNoneAt < 1f) return;
+            _dClubNoneAt = -1f;
+            var p = _detail;
+            if (p == null || p.Club < 0 || !MemReader.ContractGone(p)) return;
+            _dClub.text = MemClubName(-1);   // "Free agent"
+            _dLoan.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
+        }
+
         static void FetchDetailExtras(PlayerInfo p)
         {
             _dValue.text = "";   // (club and nation are from memory, set in RenderDetailBody)
             HideFacts();
             _dRefsAt = Game.CanMakeReferences;   // DetailTick fills the detail again when this changes
-            var tv = Game.MakePersonValue(p.Index);
+            _dClubNoneAt = p.Club >= 0 && (p.Released || p.EndYear != 0) ? Time.realtimeSinceStartup : -1f;   // 1.0.1 (S11): FM may give no answer at all for "no club": ClubGoneTick looks at his contract in a second
+            bool refused = IsRefused(p.Index, p.Uid);   // 1.0.1 (S16)
+            var tv = refused ? null : Game.MakePersonValue(p.Index);
             if (tv is null)
             {
                 _dValue.text = "–";
                 _dOpenNote.text = Game.ReferencesDisabled
                     ? "FM's person references are off for this session (a name check failed) - value not shown (the club is from memory)."
+                    : refused ? "FM's name for this player doesn't match - value not shown (the club is from memory)."   // 1.0.1 (S16)
                     : "The value needs FM's person references (not available yet).";
                 return;
             }
@@ -437,14 +464,17 @@ namespace FM27CAPA
             }
             var memClub = MemReader.ClubById(p.Club);   // 0.10.17: the loan line only while FM's club is still the memory one
             string memShort = memClub == null ? null : Fold(memClub.Short ?? ""), memName = memClub == null ? null : Fold(memClub.Name ?? "");
-            Req("Club.Name", s =>
+            var ck = Game.RequestValue(tv, "Club.Name", s =>   // 1.0.1 (S11): not by Req: FM's "no value" counts here too
             {
+                if (!Live()) return;
                 var fm = Clean(s);
                 NoteClubAnswer(p, fm);
-                if (fm.Length == 0) return;
+                if (fm.Length == 0) { NoClubSaid(); return; }
+                _dClubNoneAt = -1f;
                 _dClub.text = fm;
                 try { string f = Fold(fm); if (memClub == null || (f != memShort && f != memName)) _dLoan.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None); } catch { }
-            });
+            }, () => { if (Live()) NoClubSaid(); });
+            if (ck.m_key != 0) _detailKeys.Add(ck);
             Req("Name", s => CheckName(p, s));
             Req("IsPersonFemale", s => NoteGenderCheck(p.Name, p.Index, p.Female, s));   // the memory bit vs FM (0.10.8)
             for (int i = 0; i < LoanPaths.Length; i++)   // FM's own loan state vs memory (0.10.17: reserve teams aren't loans)
@@ -489,6 +519,7 @@ namespace FM27CAPA
                 if (ng != _dNewgen) { _dNewgen = ng; UpdatePersonalityLabels(); }
                 try { PaintNewgenTag(); } catch { }   // the page follows FM when it answers
             });
+            AskScoutWords(tv, p);   // 1.0.1 (S15): before the facts, which go by the words
             // facts (cells of the header grid): person properties that need no screen context
             foreach (var f in _dFacts)
             {
@@ -548,7 +579,8 @@ namespace FM27CAPA
                 {
                     bool pers = f.Path == PersonalityPath;
                     string mine = pers ? _dPersLabel : _dMediaLabel;
-                    bool unknown = text.Length == 0 || text.Equals("Scouting Required", StringComparison.OrdinalIgnoreCase);
+                    bool unknown = text.Length == 0 || text.Equals("Scouting Required", StringComparison.OrdinalIgnoreCase)
+                        || _ptScoutWords.Contains(text);   // 1.0.1 (S15): in FM's language, once its playing time record told the words
                     if (!unknown) { if (pers) _dPersFmText = text; else _dMediaFmText = text; }   // compared when the detail closes
                     if (unknown && !string.IsNullOrEmpty(mine)) return;   // keep NFHub's
                     if (pers) _dPersFm = !unknown; else _dMediaFm = !unknown;
@@ -564,6 +596,18 @@ namespace FM27CAPA
                 f.Cell.style.display = new StyleEnum<DisplayStyle>(text.Length > 0 ? DisplayStyle.Flex : DisplayStyle.None);
             }
             catch (Exception e) { Log.ErrOnce("NFHub fact " + f.Path, e); }
+        }
+
+        static int _dScoutSeen;   // 1.0.1 (S15): how many of FM's "Scouting Required" words the page's labels were looked at with
+
+        /// 1.0.1 (S15), from DetailTick: NFHub has just learned FM's "Scouting Required" in the language FM runs in: a cell that
+        /// took those words for FM's own label shows NFHub's again (and they aren't counted as a label of FM's).
+        static void ScoutWordsTick()
+        {
+            if (_ptScoutWords.Count == _dScoutSeen) return;
+            _dScoutSeen = _ptScoutWords.Count;
+            if (_dPersFmText != null && _ptScoutWords.Contains(_dPersFmText)) { _dPersFmText = null; _dPersFm = false; ShowComputed(PersonalityPath, _dPersLabel); }
+            if (_dMediaFmText != null && _ptScoutWords.Contains(_dMediaFmText)) { _dMediaFmText = null; _dMediaFm = false; ShowComputed(MediaPath, _dMediaLabel); }
         }
 
         // FM's FullContract is a reference (FM.UI.ContractReference), not a record: its parts are asked as
@@ -835,6 +879,8 @@ namespace FM27CAPA
             _listMediaChecks = _listMediaAgree = _listMediaLogs = _listMediaSamples = 0;
             _dPersFmText = _dMediaFmText = null;
             _pageNgChecks = _pageNgAgree = _regenLogs = _regenTrueLogs = 0;   // 0.10.22: the page's newgen tally
+            _refusedIdx = -1;   // 1.0.1 (S16): the refused person belongs to the old save
+            _refusedTodo = false;
         }
 
         // 0.10.28: the values the page shows (live, Shown), as the hidden line beside the label
@@ -876,6 +922,105 @@ namespace FM27CAPA
                 Log.W($"NFHub label check: {_labelAgree} of {_labelChecks} FM labels agree with NFHub's (personality {_labelAgreeBy[0]}/{_labelChecksBy[0]}, media handling {_labelAgreeBy[1]}/{_labelChecksBy[1]})");
         }
 
+        // ------------------------------------------------------------ one person FM names otherwise (1.0.1, S16)
+        //
+        // One name that didn't match switched FM's person references off for everyone until FM was started again. Once the
+        // reference self-test has passed the rule itself works, so one such name is this one entry (somebody else has the index
+        // since the list was read, or FM answered with an empty name): only his FM answers go. Nothing more is asked for his
+        // index and what was kept from it is dropped; the page shows memory's numbers. The fail-safe against another person's
+        // data stays: a second person who doesn't match, or a mismatch before the self-test passed, switches everything off.
+
+        static int _refusedIdx = -1, _refusedUid;   // the one person refused in this save (index, unique id); -1: nobody
+        static bool _refusedTodo;                   // the part that can't be done inside FM's callback waits for RefusedTick
+
+        static bool IsRefused(int index, int uid) => _refusedIdx >= 0 && index == _refusedIdx && uid == _refusedUid;
+
+        /// No reference is made for this index (Game.MakePersonValue asks): the refused person's page is open, or the list read
+        /// now still has him there. Somebody else at the index in a later list is asked about as usual.
+        internal static bool ReferenceRefused(int index)
+        {
+            if (_refusedIdx < 0 || index != _refusedIdx) return false;
+            if ((_detail != null && IsRefused(_detail.Index, _detail.Uid)) || (_sdetail != null && IsRefused(_sdetail.Index, _sdetail.Uid))) return true;
+            int? uid = MemReader.ByIndex(index)?.Uid ?? MemReader.StaffByIndex(index)?.Uid;
+            return !uid.HasValue || uid.Value == _refusedUid;
+        }
+
+        /// From CheckName / CheckStaffName (inside FM's callback: plain fields only, nothing is released).
+        static void NameMismatch(int index, int uid, string why)
+        {
+            if (!_selfTestOk) { Game.DisableReferences(why); return; }   // the rule is wrong: the list stops using it too
+            if (_refusedIdx >= 0 && !IsRefused(index, uid)) { Game.DisableReferences(why + " (a second person)"); return; }
+            if (_refusedIdx < 0) Log.W($"NFHub: {why} (index {index}) - the reference self-test passed, so only this person's FM answers are dropped");
+            _refusedIdx = index;
+            _refusedUid = uid;
+            _refusedTodo = true;
+            DropRefusedAnswers();
+        }
+
+        /// What was kept from FM's answers for the refused index, which may be somebody else's: his value ("" = none known, so
+        /// a VALUE sort doesn't wait for him), playing time and job. Dictionaries only: also inside FM's callback.
+        static void DropRefusedAnswers()
+        {
+            int i = _refusedIdx;
+            NoteValue(i, -1, "");
+            _valueRetry.Remove(i);
+            _ptOf.Remove(i);
+            _ptSortOf.Remove(i);
+            _ptPending.RemoveAll(x => x.index == i);
+            _ptAskedIdx.Add(i);
+            _jobOf.Remove(i);
+            _boardRetry.Remove(i);
+            _isBoard[i] = false;   // looked at: the board check goes on with the next person
+        }
+
+        /// From DetailTick (every frame while NFHub is open, outside FM's callbacks): the rest of a refusal, once. True: the
+        /// page was shown again, without FM's answers.
+        static bool RefusedTick()
+        {
+            if (_refusedIdx < 0) return false;
+            try
+            {
+                int i = _refusedIdx;
+                if (!_refusedTodo)
+                {
+                    // a new in-game date clears what was kept: without these two the VALUE sort and the board check would wait for him
+                    if ((!_valueOf.ContainsKey(i) || !_isBoard.ContainsKey(i)) && ReferenceRefused(i)) DropRefusedAnswers();
+                    return false;
+                }
+                _refusedTodo = false;
+                if (_valueAsks.TryGetValue(i, out var va)) { _valueAsks.Remove(i); Game.Release(va.Key); }
+                if (_boardAsks.TryGetValue(i, out var ba)) { _boardAsks.Remove(i); foreach (var k in ba.Keys) Game.Release(k); }
+                DropRefusedAnswers();   // again: an answer may have come in since
+                if (_ownSamples.RemoveAll(x => x.Player == i) > 0)   // FM's role numbers for him don't check NFHub's any more
+                {
+                    _ownSeen.RemoveWhere(x => x.player == i);
+                    EvaluateOwn();
+                }
+                _autoDirty = true;   // the rows again: his may show FM's answers
+                if (_detail != null && IsRefused(_detail.Index, _detail.Uid)) { ShowDetail(_detail); return true; }
+                if (_sdetail != null && IsRefused(_sdetail.Index, _sdetail.Uid)) { ShowStaffDetail(_sdetail); return true; }
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub refused person", e); }
+            return false;
+        }
+
+        /// FM's picture off the page at once, the initials back (plain fields and styles: inside FM's callback). The clone is
+        /// let go of when the page is shown again (SetPhoto).
+        static void HideFmFace(FmFace f)
+        {
+            if (!f.Want) return;
+            f.Shown = false;
+            ApplyFaceShown(f);
+        }
+
+        /// The refused player's page asks FM for no role ratings: NFHub's own numbers show, as when FM gives none.
+        static void RolesRefused()
+        {
+            if (_rolesTimedOut && _roleSides[0].Asked) return;
+            _rolesTimedOut = true;
+            foreach (var s in _roleSides) { s.Asked = true; s.Dirty = true; }
+        }
+
         /// FM's name for the reference must be this player (the same check as the reference
         /// self-test); otherwise club / nation / value belong to someone else. The name itself is
         /// only compared, never displayed (it is FM link text - see the class comment).
@@ -899,7 +1044,12 @@ namespace FM27CAPA
                 HideFacts();   // they were the other person's too
                 UpdatePersonalityLabels();
                 _dOpenNote.text = "FM's name for this player doesn't match - value not shown (the club is from memory).";
-                if (expect.Length > 0) Game.DisableReferences("detail name mismatch");   // the rule is wrong: the list stops using it too
+                // 1.0.1 (S16): also when his name matched a moment ago: the profile isn't opened, FM's picture goes
+                _dClubNoneAt = -1f;
+                _dNameOk = _dIsPlayer = false;
+                UpdateNameHint();
+                HideFmFace(_faceP);
+                if (expect.Length > 0) NameMismatch(p.Index, p.Uid, "detail name mismatch");   // 1.0.1 (S16): was: references off for everyone
                 return;
             }
             // opening a profile needs more than "same surname": FM's name must be the shown name,
@@ -1183,6 +1333,10 @@ namespace FM27CAPA
             Ui.Margin(_dCmpBtn, 0f, 0f, 4f, 0f);
             _dCmpBtn.style.display = new StyleEnum<DisplayStyle>(SimilarOn ? DisplayStyle.Flex : DisplayStyle.None);
             left.Add(_dCmpBtn);
+            // 1.0.1: he goes on the user's list (LIST, HubList.cs) or off it. Text: PaintListButton
+            _dListBtn = Btn("+  Add to list", ToggleShownInList);
+            Ui.Margin(_dListBtn, 0f, 0f, 4f, 0f);
+            left.Add(_dListBtn);
             bar.Add(left);
             var right = new VisualElement();
             Ui.Row(right);
@@ -1348,7 +1502,7 @@ namespace FM27CAPA
             photo.image = tex;
             initials.text = tex is null ? Initials(name) : "";
             note.text = tex is null ? why : "";
-            if (tex is null) WantFmFace(face, photo.parent, initials, note, index, uid, name);
+            if (tex is null && !IsRefused(index, uid)) WantFmFace(face, photo.parent, initials, note, index, uid, name);   // 1.0.1 (S16): FM's picture isn't his
             else DropFmFace(face);
         }
 

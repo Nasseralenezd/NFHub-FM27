@@ -35,6 +35,8 @@ namespace FM27CAPA
         static bool _dismissed;
         static VisualElement _toast;
         static bool _toastHidden;   // 0.10.28: display None while NFHub is open
+        static bool _toastLight;    // 1.0.1 (S24): the paper the note was coloured for (Th.FmLightNow)
+        static string _toastFor;    // 1.0.1 (S26): the version it names (a newer one can take its place in the same run)
         static Il2CppSystem.Action _dismiss;
 
         /// The line for NFHub's top bar ("" = nothing to say).
@@ -155,11 +157,17 @@ namespace FM27CAPA
                 Say(manual, "update download is not NFHub - not installed", $"update: the download is '{name ?? "not an assembly"}', not FM27CAPA");
                 return;
             }
-            // the running DLL can't be overwritten, but it can be renamed: it waits as .old until the next start
-            if (File.Exists(old)) File.Delete(old);
-            File.Move(cur, old);
-            try { File.Move(dl, cur); }
-            catch { try { File.Move(old, cur); } catch { } throw; }
+            // 1.0.1 (S26): an update is already in place in this run: .old is the DLL FM is running (it can't be deleted), and
+            // the one waiting isn't loaded yet, so the newer one simply takes its place
+            if (_ready != null) File.Move(dl, cur, true);
+            else
+            {
+                // the running DLL can't be overwritten, but it can be renamed: it waits as .old until the next start
+                if (File.Exists(old)) File.Delete(old);
+                File.Move(cur, old);
+                try { File.Move(dl, cur); }
+                catch { try { File.Move(old, cur); } catch { } throw; }
+            }
             _ready = tag.TrimStart('v', 'V');
             _message = $"NFHub {_ready} downloaded - restart the game to install it";
             _log.Enqueue($"update: {tag} downloaded ({bytes.Length:N0} bytes, SHA-256 {sha.Substring(0, 16)}..., matches the release's) and put in place - FM runs {Plugin.VERSION} until it restarts");
@@ -182,7 +190,8 @@ namespace FM27CAPA
             {
                 var root = Ui.MainRoot();
                 if (root is null) return;
-                if (!(Ui.Attached(_toast) && Ui.Same(_toast.parent, root))) BuildToast(root);
+                // 1.0.1 (S24): built again when FM's paper was decided after the build (the note can come before that)
+                if (!(Ui.Attached(_toast) && Ui.Same(_toast.parent, root)) || _toastLight != Th.FmLightNow || _toastFor != _ready) BuildToast(root);
                 // 0.10.28: NFHub no longer goes over every FM layer (Hub.PlaceRoot), so the note would lie over its top-right
                 // buttons (page arrows, Look, × Close): hidden while NFHub is open - its top bar says the same (UpdateNoteTick)
                 bool hide = Hub.IsOpen;
@@ -195,22 +204,27 @@ namespace FM27CAPA
             catch (Exception e) { Log.ErrOnce("update note", e); }
         }
 
+        /// The note's colours: FM's paper once it is known, NFHub's own dark ones before (FmLightNow).
+        static Color NoteCol(string hex, float a = 1f) => Th.FmLightNow ? Th.Fm(hex, a) : Ui.Hex(hex, a);
+
         static void BuildToast(VisualElement root)
         {
             try { _toast?.RemoveFromHierarchy(); } catch { }
+            string ver = _toastFor = _ready;
+            _toastLight = Th.FmLightNow;
             var t = new VisualElement { name = "nfhub-update-note" };
             t.style.position = new StyleEnum<Position>(Position.Absolute);
             t.style.top = new StyleLength(86f);
             t.style.right = new StyleLength(24f);
             t.style.maxWidth = new StyleLength(360f);
-            Ui.Box(t, Ui.Hex("#161B22", 0.97f), 4f, Ui.Hex("#F5C542"), 2f);
+            Ui.Box(t, NoteCol("#161B22", 0.97f), 4f, NoteCol("#F5C542"), 2f);   // 1.0.1 (S24): it sits on FM's screen, in the colours of FM's paper
             Ui.Pad(t, 14f, 10f);
             Ui.Row(t);
             var col = new VisualElement();
             Ui.Column(col);
             col.style.flexShrink = new StyleFloat(1f);
-            col.Add(Th.Text($"NFHub {_ready} is ready", 15f, Ui.Hex("#F5C542"), true));
-            var sub = Th.Text("New update downloaded. Restart the game to install it.", 12f, Ui.Hex("#E6EDF3"));
+            col.Add(Th.Text($"NFHub {ver} is ready", 15f, NoteCol("#F5C542"), true));
+            var sub = Th.Text("New update downloaded. Restart the game to install it.", 12f, NoteCol("#E6EDF3"));
             sub.style.whiteSpace = new StyleEnum<WhiteSpace>(WhiteSpace.Normal);
             col.Add(sub);
             t.Add(col);
@@ -218,8 +232,8 @@ namespace FM27CAPA
             _dismiss ??= (Action)Dismiss;
             ok.add_clicked(_dismiss);
             ok.style.fontSize = new StyleLength(12f);
-            ok.style.color = new StyleColor(Ui.Hex("#161B22"));
-            Ui.Box(ok, Ui.Hex("#F5C542"), 3f);
+            ok.style.color = new StyleColor(NoteCol("#161B22"));
+            Ui.Box(ok, NoteCol("#F5C542"), 3f);
             Ui.Pad(ok, 12f, 3f);
             Ui.Margin(ok, 14f, 0f, 0f, 0f);
             ok.style.alignSelf = new StyleEnum<Align>(Align.Center);
@@ -227,7 +241,7 @@ namespace FM27CAPA
             root.Add(t);
             _toast = t;
             _toastHidden = false;
-            Log.W($"update: note shown at the top right (NFHub {_ready} ready)");
+            Log.W($"update: note shown at the top right (NFHub {ver} ready)");
         }
 
         static void Dismiss()

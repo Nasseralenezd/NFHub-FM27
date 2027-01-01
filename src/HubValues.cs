@@ -23,14 +23,15 @@ namespace FM27CAPA
             public float At;
             public Bindings.Key Key;
             public bool Answered;
-            public double V = -1;
+            public double V = -1, Rec = -1;   // Rec: 1.0.1 (M8), the record's own number
             public string Text = "";
         }
 
         const int ValueInFlight = 100, ValueSortMax = 2000, ValueTries = 2;
         const float ValueTimeout = 3f, ValueRetryAfter = 2f;
 
-        static readonly Dictionary<int, (double v, string text)> _valueOf = new();   // player index -> FM's value (v < 0: none) and the text shown
+        static readonly Dictionary<int, (double v, double rec, string text)> _valueOf = new();   // player index -> FM's value (v < 0: none), the same by its record's numbers (1.0.1 (M8)) and the text shown
+        static bool _valueByRecord;   // 1.0.1 (M8): a text FM gave can't be read for certain (ValueRead): sort by the record's numbers
         static readonly Dictionary<int, ValueAsk> _valueAsks = new();                 // in flight
         static readonly Dictionary<int, (int tries, float next)> _valueRetry = new(); // asked without an answer: try again later
         static readonly List<int> _valueTargets = new();                              // the players the shown VALUE sort needs a value for
@@ -44,21 +45,36 @@ namespace FM27CAPA
         static bool ValueSortOn => !_staffMode && _sort == SortKey.Value;
 
         /// The number the VALUE sort goes by: FM's value, -1 = none known.
-        static double ValueKey(PlayerInfo p) => _valueOf.TryGetValue(p.Index, out var x) ? x.v : -1;
+        static double ValueKey(PlayerInfo p) => _valueOf.TryGetValue(p.Index, out var x) ? ValueNum(x) : -1;
+
+        /// 1.0.1 (M8): the text's middle (FM in English: as always), or the record's for every player once one text couldn't be
+        /// read for certain. The two are on different scales (the shown currency, FM's own), so never both in one list.
+        static double ValueNum((double v, double rec, string text) x) => _valueByRecord ? x.rec : x.v;
 
         /// The text FM gave for this player's value (null: not asked yet).
         static string CachedValueText(PlayerInfo p) => _valueOf.TryGetValue(p.Index, out var x) ? x.text : null;
 
         /// Remember FM's answer (also from inside FM's callbacks: nothing else happens here, no throws).
+        /// Right after ValueRead: its record number (_readRec) goes with it, once. No text (FM gave nothing): no number.
         static void NoteValue(int index, double v, string text)
         {
-            try { _valueOf[index] = (v, text ?? ""); } catch { }
+            double rec = string.IsNullOrEmpty(text) ? -1 : _readRec;
+            _readRec = -1;
+            NoteValue(index, v, text, rec);
+        }
+
+        static void NoteValue(int index, double v, string text, double rec)
+        {
+            try { _valueOf[index] = (v, rec, text ?? ""); } catch { }
         }
 
         /// From Requery, after the players query: the players a VALUE sort needs a value for. None missing: the order
         /// just made is the final one.
         static void ValueQueried(List<PlayerInfo> res)
         {
+            // 1.0.1 (S1): the in-game date may have moved while NFHub was closed: Open queries before ValueTick's look at
+            // the date, and the old date's values counted as known - the list stayed in their order
+            ExpireValues();
             _valueTargets.Clear();
             _valueBig = false;
             _valueListCount = res.Count;
@@ -107,11 +123,11 @@ namespace FM27CAPA
                         _valueAsks.Remove(a.Index);
                         Game.Release(a.Key);
                         if (a.Session != _valueSession) continue;
-                        if (a.Answered) { NoteValue(a.Index, a.V, a.Text); _valueRetry.Remove(a.Index); continue; }
+                        if (a.Answered) { NoteValue(a.Index, a.V, a.Text, a.Rec); _valueRetry.Remove(a.Index); continue; }
                         int t = _valueRetry.TryGetValue(a.Index, out var r) ? r.tries + 1 : 1;
                         if (t < ValueTries) { _valueRetry[a.Index] = (t, now + ValueRetryAfter); continue; }
                         _valueRetry.Remove(a.Index);
-                        if (!_valueOf.ContainsKey(a.Index)) NoteValue(a.Index, -1, "");   // never answered: sorts with the unknown ones
+                        if (!_valueOf.ContainsKey(a.Index)) NoteValue(a.Index, -1, "", -1);   // never answered: sorts with the unknown ones
                     }
             }
 
@@ -144,7 +160,7 @@ namespace FM27CAPA
 
             // every value asked for is in: sort again, from page 1 (the order is new)
             int known = 0;
-            foreach (var idx in _valueTargets) if (_valueOf.TryGetValue(idx, out var x) && x.v >= 0) known++;
+            foreach (var idx in _valueTargets) if (_valueOf.TryGetValue(idx, out var x) && ValueNum(x) >= 0) known++;
             float secs = now - _valueWaitSince;
             _valueWaitSince = -1f;
             Log.W($"NFHub value sort: {_valueTargets.Count:N0} players, {known:N0} with a value from FM, {_valueTargets.Count - known:N0} without " +
@@ -160,8 +176,8 @@ namespace FM27CAPA
             var a = new ValueAsk { Index = index, Session = _valueSession, At = now };
             // record only: the release and the sort happen in ValueTick
             a.Key = Game.RequestRaw(tv, "TransferValueRange",
-                v => { a.Text = ValueRead(v, out double num); a.V = num; a.Answered = true; },
-                () => { a.Text = ""; a.V = -1; a.Answered = true; });
+                v => { a.Text = ValueRead(v, out double num); a.V = num; a.Rec = _readRec; a.Answered = true; },
+                () => { a.Text = ""; a.V = a.Rec = -1; a.Answered = true; });
             if (a.Key.m_key == 0) return false;   // FM took no request
             _valueAsks[index] = a;
             return true;
@@ -172,7 +188,7 @@ namespace FM27CAPA
         {
             foreach (var a in _valueAsks.Values)
             {
-                if (a.Answered && a.Session == _valueSession) NoteValue(a.Index, a.V, a.Text);
+                if (a.Answered && a.Session == _valueSession) NoteValue(a.Index, a.V, a.Text, a.Rec);
                 Game.Release(a.Key);
             }
             _valueAsks.Clear();
@@ -184,6 +200,7 @@ namespace FM27CAPA
             _valueSession++;
             ReleaseValueAsks();
             _valueOf.Clear();
+            _valueByRecord = false;   // 1.0.1 (M8): seen again with the first text that needs it
             _valueRetry.Clear();
             _valueTargets.Clear();
             _valueWaitSince = -1f;
@@ -203,6 +220,7 @@ namespace FM27CAPA
             _valueSession++;   // answers still on their way are for the old date
             ReleaseValueAsks();
             _valueOf.Clear();
+            _valueByRecord = false;   // 1.0.1 (M8)
             _valueRetry.Clear();
             Log.W($"NFHub values: in-game date is {today:d MMM yyyy} - values learned earlier will be asked again");
         }

@@ -119,6 +119,10 @@ namespace FM27CAPA
         /// look (0.10.4, the user: "Yes, follow it").
         public static bool FmLight { get { if (_paper < 0) SensePaper(null, false); return _paper == 1; } }
 
+        /// 1.0.1 (S24): the same for the update note, which FM's start menu can show: too few of FM's labels there to decide
+        /// the paper for the whole run, so it isn't asked before a save's players were read (dark until then).
+        public static bool FmLightNow => (_paper >= 0 || MemReader.IndexVersion > 0) && FmLight;
+
         /// Light or dark paper, once: the colour the skin gives FM's text classes (global-text-primary / -secondary,
         /// 70-160 labels on FM's screens in the UI dumps). Dark text on most = light paper. Too few labels to tell: the
         /// look named in Jonukas' own log; with none, dark when NFHub builds now (must), else ask again a second later.

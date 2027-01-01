@@ -124,7 +124,7 @@ namespace FM27CAPA
     }
 
     /// Every Hub.Filters field as plain values (HubSaved.ToRec / FromRec map them): enums, positions, attributes and roles by
-    /// NAME, so a reorder in a later NFHub or FM can't shift them. Kind: "players" | "staff" | "club" (which mode's
+    /// NAME, so a reorder in a later NFHub or FM can't shift them. Kind: "players" | "staff" | "club" | "list" (which mode's
     /// filters; a preset is "players" or "staff"). Like / LikePos: the Similar players target, tabs only.
     sealed class FilterRec
     {
@@ -139,6 +139,7 @@ namespace FM27CAPA
         public List<string> Pers = new List<string>(), Pos = new List<string>();
         public string[] AttrKey = new string[SavedText.AttrSlots], StaffAttrKey = new string[SavedText.AttrSlots];
         public int[] AttrMin = new int[SavedText.AttrSlots], StaffAttrMin = new int[SavedText.AttrSlots];
+        public bool[] AttrPa = new bool[SavedText.AttrSlots];   // 1.0.1: that minimum counts at the player's PA
         public PersonRef Like;
         public int LikePos = -1;   // a Positions index
         /// Lines of the filters block this NFHub doesn't know: written back unchanged (T5).
@@ -189,7 +190,7 @@ namespace FM27CAPA
 
     static class SavedText
     {
-        public const string PresetsHeader = "NFHUB PRESETS", TabsHeader = "NFHUB TABS";
+        public const string PresetsHeader = "NFHUB PRESETS", TabsHeader = "NFHUB TABS", ListHeader = "NFHUB LIST", NoteHeader = "NFHUB NOTE";   // 1.0.1: list.txt (ListText.cs), note.txt (NoteText.cs)
         /// The format number this NFHub writes and fully understands (T4: it goes up only when an existing key changes
         /// meaning; new keys never bump it).
         public const int Format = 1;
@@ -526,7 +527,7 @@ namespace FM27CAPA
 
         // ------------------------------------------------------------ filters (T16, T20)
 
-        public static readonly string[] FilterKinds = { "players", "staff", "club" };
+        public static readonly string[] FilterKinds = { "players", "staff", "club", "list" };   // "list": 1.0.1 (an older NFHub keeps that block unread)
         static readonly string[] FootWords = { "any", "left", "right", "either" };          // Filters.Foot 0..3
         static readonly string[] LoanWords = { "any", "out", "hide" };                      // Filters.Loans 0..2
         static readonly string[] ChangeWords = { "off", "show", "risers", "fallers" };      // Filters.ChangeDir 0..3
@@ -535,7 +536,7 @@ namespace FM27CAPA
         static readonly int[] RoleMinSteps = { 0, 100, 120, 140, 160 };                     // HubRoleSearch.RoleMins
         static readonly int[] TrainHalfSteps = { 0, 6, 7, 8, 9, 10 };
 
-        /// Oldest age on the kind's age stepper: staff 90, players and CLUB 45 (Hub.AgeTop).
+        /// Oldest age on the kind's age stepper: staff 90, players, CLUB and LIST 45 (Hub.AgeTop).
         public static int AgeTop(string kind) => kind == "staff" ? 90 : 45;
 
         /// "filters players" -> "players" (null when the block isn't a filters block of a known kind).
@@ -563,6 +564,7 @@ namespace FM27CAPA
             if (b == null) return r;
             int top = AgeTop(kind);
             string roleName = null;
+            var atPa = new List<string>();   // 1.0.1: attr-pa's attributes, put on their slots at the end
             int n = 0;
             foreach (var e in b.Keys)
             {
@@ -586,6 +588,16 @@ namespace FM27CAPA
                             int pi = words.PosIndex(t);
                             if (pi < 0) dropped.Add($"position '{Clean(t, 20)}' (unknown)");
                             else if (!r.Pos.Contains(words.Positions[pi])) r.Pos.Add(words.Positions[pi]);
+                        }
+                        break;
+                    case "attr-pa":   // 1.0.1, by name: an older NFHub keeps the line and may move or remove the slots
+                        foreach (var x in v.Split(','))
+                        {
+                            var t = x.Trim();
+                            if (t.Length == 0) continue;
+                            var k = SavedVocab.Find(words.PlayerAttrs, t);
+                            if (k == null) dropped.Add($"attribute '{Clean(t, 40)}' at PA (unknown)");
+                            else atPa.Add(k);
                         }
                         break;
                     case "pos-min": r.PosMin = Snapped(v, PosMinSteps, r.PosMin, "position level"); break;
@@ -672,6 +684,7 @@ namespace FM27CAPA
                 }
                 else r.RoleName = string.IsNullOrEmpty(now) ? (string.IsNullOrEmpty(roleName) ? null : roleName) : now;
             }
+            for (int j = 0; j < AttrSlots; j++) r.AttrPa[j] = r.AttrKey[j] != null && atPa.Contains(r.AttrKey[j]);   // (one without a slot: gone meanwhile)
             Normalize(r);
             return r;
 
@@ -709,6 +722,7 @@ namespace FM27CAPA
                     return;
                 }
                 int ca = Math.Max(lo, Math.Min(hi, a)), cz = Math.Max(lo, Math.Min(hi, z));
+                if (ca > cz) (ca, cz) = (cz, ca);   // 1.0.1 (S10): saved with the minimum over the maximum (CA 140-130 matches nobody): put in order
                 if (ca != a || cz != z) dropped.Add($"{what} {a}-{z} ({ca}-{cz} used)");
                 min = ca;
                 max = cz;
@@ -759,6 +773,7 @@ namespace FM27CAPA
             if (r.RolePhase < 0) { r.RolePhase = -1; r.RoleBit = 0; r.RoleMin = 0; r.RoleName = null; }
             if (r.ChangeDir == 0) r.ChangeMin = 1;
             if (r.Train == "None") r.TrainMinHalves = 0;
+            for (int j = 0; j < AttrSlots; j++) if (r.AttrKey[j] == null || r.AttrMin[j] <= 0) r.AttrPa[j] = false;   // 1.0.1
             if (r.Kind == "staff") { r.Like = null; r.LikePos = -1; }
             if (r.Like == null) r.LikePos = -1;
         }
@@ -803,6 +818,8 @@ namespace FM27CAPA
             int persEnd = b.Keys.Count;
             for (int j = 0; j < AttrSlots; j++)
                 if (r.AttrKey[j] != null && r.AttrMin[j] > 0) b.AddRaw("attr" + I(j), Esc(r.AttrKey[j]) + " " + I(r.AttrMin[j]));
+            var atPa = Enumerable.Range(0, AttrSlots).Where(j => r.AttrPa[j] && r.AttrKey[j] != null && r.AttrMin[j] > 0).Select(j => Esc(r.AttrKey[j])).ToList();
+            if (atPa.Count > 0) b.AddRaw("attr-pa", string.Join(",", atPa));   // 1.0.1
             for (int j = 0; j < AttrSlots; j++)
                 if (r.StaffAttrKey[j] != null && r.StaffAttrMin[j] > 0) b.AddRaw("staff-attr" + I(j), Esc(r.StaffAttrKey[j]) + " " + I(r.StaffAttrMin[j]));
             if (!string.IsNullOrEmpty(r.StaffRole) && r.StaffRole != d.StaffRole) b.Add("job", r.StaffRole);
@@ -855,7 +872,7 @@ namespace FM27CAPA
             s.Append('|');
             foreach (var x in r.Pos.OrderBy(x => x, StringComparer.Ordinal)) s.Append(Esc(x)).Append(',');
             s.Append('|');
-            for (int j = 0; j < AttrSlots; j++) s.Append(Esc(r.AttrKey[j])).Append(':').Append(I(r.AttrMin[j])).Append(',');
+            for (int j = 0; j < AttrSlots; j++) s.Append(Esc(r.AttrKey[j])).Append(':').Append(I(r.AttrMin[j])).Append(r.AttrPa[j] ? "p" : "").Append(',');
             s.Append('|');
             for (int j = 0; j < AttrSlots; j++) s.Append(Esc(r.StaffAttrKey[j])).Append(':').Append(I(r.StaffAttrMin[j])).Append(',');
             s.Append('|');
@@ -1077,9 +1094,11 @@ namespace FM27CAPA
         ///   - career unknown (no list yet): Wait. Tab changes stay in memory; nothing is written (rule 5).
         ///   - same save, a later list with the same career, or 0 after a known X (history went off, a re-read with few
         ///     newgens): Stay. Writes keep going to the career the tabs belong to.
-        ///   - same save, the career went 0 -> X (a brand-new career's first history write) or X -> Y: Flip. The shown tabs
-        ///     become X's set from now on; the shared set isn't written again by this save. If X already has a saved set
-        ///     (rare: history switched on mid-run in an old career) it is Merge instead: nothing saved is lost silently.
+        ///   - same save, the career went 0 -> X (a brand-new career's first history write): Flip. The shown tabs become X's
+        ///     set from now on; the shared set isn't written again by this save. If X already has a saved set (rare: history
+        ///     switched on mid-run in an old career) it is Merge instead: nothing saved is lost silently.
+        ///   - 1.0.1 (S14) the career went X -> Y, both known: another save, whose load NFHub hasn't noticed yet. X's tabs never
+        ///     become Y's: as a save switch (the first-list branches below), the shown tabs counted as carried but for yours.
         ///   - first list, the career (0: the shared set) has a saved set with tabs:
         ///       untouched or carried tabs -> Replace (the saved set takes their place; pages and places wait for the list
         ///       as in T22, which is already there);
@@ -1115,13 +1134,16 @@ namespace FM27CAPA
             {
                 uint was = shownCareer.Value;
                 if (c == was || c == 0) return new TabPlan { Kind = TabPlanKind.Stay, Career = was };
-                if (has) return Merge(TabPlanKind.Merge, was);
-                return new TabPlan
+                if (was == 0)
                 {
-                    Kind = TabPlanKind.Flip, Career = c, From = was,
-                    Log = $"this save got its own id ({CareerLabel(c)}): its {Tabs(shownCount)} are its set from now on" +
-                          (was == 0 ? " (the shared set isn't touched again by this save)" : $" (was {CareerLabel(was)})"),
-                };
+                    if (has) return Merge(TabPlanKind.Merge, was);
+                    return new TabPlan
+                    {
+                        Kind = TabPlanKind.Flip, Career = c, From = was,
+                        Log = $"this save got its own id ({CareerLabel(c)}): its {Tabs(shownCount)} are its set from now on (the shared set isn't touched again by this save)",
+                    };
+                }
+                if (mine == null) start = TabStart.Carried;   // 1.0.1 (S14): another save - X's tabs are only carried here
             }
             string who = c == 0 ? "save not told apart (history off / few newgens / no date): the shared tab set is used - " : $"this save's tabs ({CareerLabel(c)}): ";
             if (has)

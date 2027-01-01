@@ -87,6 +87,7 @@ namespace FM27CAPA
         static TypedValue _teamTv, _teamAlt;                   // his Team (what FM's role panel uses); ManagedClubTeam if that stays silent
         static int _humanIndex = -1, _teamStep;                // 0 not asked, 1 asking for the manager, 2 asking for his team, 3 known, 9 none
         static float _teamAt;
+        static int _teamNull;                                  // 1.0.1 (S12): FM answered "no value" for his Team (1), ManagedClubTeam (2)
 
         static int BestPosition(PlayerRecord r)
         {
@@ -121,6 +122,7 @@ namespace FM27CAPA
             _teamTv = _teamAlt = null;
             _humanIndex = -1;
             _teamStep = 0;
+            _teamNull = 0;
         }
 
         /// A new player detail: the roles of his best position.
@@ -209,7 +211,7 @@ namespace FM27CAPA
             if (!Game.CanMakeReferences) return;
             if (_teamStep == 0)
             {
-                var holder = shown.Club >= 0 && shown.EndYear != 0 ? shown : MemReader.All?.FirstOrDefault(x => x.Club >= 0 && x.EndYear != 0);
+                var holder = shown.Club >= 0 && shown.EndYear != 0 && !ReferenceRefused(shown.Index) ? shown : MemReader.All?.FirstOrDefault(x => x.Club >= 0 && x.EndYear != 0 && !ReferenceRefused(x.Index));
                 var tv = holder == null ? null : Game.MakePersonValue(holder.Index);
                 if (tv is null) return;
                 _teamStep = 1;
@@ -224,9 +226,9 @@ namespace FM27CAPA
                 if (tv is null) return;
                 _teamStep = 2;
                 _teamAt = now;
-                var k1 = Game.RequestRaw(tv, "Team", v => { if (_teamTv is null) _teamTv = TypedValue.CreateCopyFrom(v); });
+                var k1 = Game.RequestRaw(tv, "Team", v => { if (_teamTv is null) _teamTv = TypedValue.CreateCopyFrom(v); }, () => _teamNull |= 1);
                 if (k1.m_key != 0) _teamKeys.Add(k1);
-                var k2 = Game.RequestRaw(tv, "ManagedClubTeam", v => { if (_teamAlt is null) _teamAlt = TypedValue.CreateCopyFrom(v); });
+                var k2 = Game.RequestRaw(tv, "ManagedClubTeam", v => { if (_teamAlt is null) _teamAlt = TypedValue.CreateCopyFrom(v); }, () => _teamNull |= 2);
                 if (k2.m_key != 0) _teamKeys.Add(k2);
                 return;
             }
@@ -243,7 +245,7 @@ namespace FM27CAPA
             }
             if (now - _teamAt > 4f)
             {
-                Log.W($"NFHub roles: the manager's team is not known (step {_teamStep}, manager index {_humanIndex}) - no role ratings");
+                Log.W($"NFHub roles: the manager's team is not known (step {_teamStep}, manager index {_humanIndex}{(_teamNull == 3 ? ", FM answered: no value" : "")}) - no role ratings");
                 _teamStep = 9;
             }
         }

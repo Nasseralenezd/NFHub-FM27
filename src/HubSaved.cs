@@ -33,7 +33,7 @@ namespace FM27CAPA
 
         // ------------------------------------------------------------ Filters <-> record
 
-        /// The Filters of one mode (0 players, 1 staff, 2 club / nation: ModeOf) as a plain record. forPreset (T16, D8): no
+        /// The Filters of one mode (0 players, 1 staff, 2 club / nation, 3 list: ModeOf) as a plain record. forPreset (T16, D8): no
         /// name box text, no Similar players target, kind "players" or "staff"; from one-club CLUB only what its chips show
         /// (no clubs, leagues, Free agents or Too good: not applied there). A tab keeps everything; its Similar target goes
         /// by uid + fingerprint - the PersonRef the tab captured when the target was set (ADDENDUM B: like), else the
@@ -41,7 +41,7 @@ namespace FM27CAPA
         /// unchanged (T11), so a write before the list is read loses none.
         static FilterRec ToRec(Filters f, int mode, bool forPreset, PersonRef like = null)
         {
-            string kind = mode == 1 ? "staff" : mode == 2 && !forPreset ? "club" : "players";
+            string kind = mode == 1 ? "staff" : forPreset ? "players" : ModeWord(mode);   // (a kind of its own per mode: two alike would overwrite each other)
             var r = FilterRec.For(kind);
             if (f == null) return r;
             bool oneClub = forPreset && mode == 2 && !NationJob;
@@ -84,6 +84,7 @@ namespace FM27CAPA
             {
                 r.AttrKey[j] = f.AttrKey[j];
                 r.AttrMin[j] = f.AttrMin[j];
+                r.AttrPa[j] = f.AttrPa[j] && Model.Grows(f.AttrKey[j]);   // 1.0.1
                 r.StaffAttrKey[j] = f.StaffAttrKey[j];
                 r.StaffAttrMin[j] = f.StaffAttrMin[j];
             }
@@ -102,7 +103,7 @@ namespace FM27CAPA
             return r;
         }
 
-        /// A record into a fresh Filters of mode (0 players, 1 staff, 2 club): the mode's defaults (staff ages up to 90),
+        /// A record into a fresh Filters of mode (0 players, 1 staff, 2 club, 3 list): the mode's defaults (staff ages up to 90),
         /// every value checked again (a record needn't come from SavedText.ReadFilters), attribute slots in their slot
         /// numbers (FilterSig compares slot by slot), enums by name. Places become Pending refs and are found by name in the
         /// list read now (ResolvePending), else they wait for it. The Similar target is never set here: Part C finds rec.Like
@@ -123,6 +124,10 @@ namespace FM27CAPA
             f.CaMax = Math.Max(1, Math.Min(200, r.CaMax));
             f.PaMin = Math.Max(1, Math.Min(200, r.PaMin));
             f.PaMax = Math.Max(1, Math.Min(200, r.PaMax));
+            // 1.0.1 (S10): a pair saved the wrong way round (minimum over maximum: nobody matches) is put in order
+            if (f.AgeMin > f.AgeMax) (f.AgeMin, f.AgeMax) = (f.AgeMax, f.AgeMin);
+            if (f.CaMin > f.CaMax) (f.CaMin, f.CaMax) = (f.CaMax, f.CaMin);
+            if (f.PaMin > f.PaMax) (f.PaMin, f.PaMax) = (f.PaMax, f.PaMin);
             f.GrowthMin = Math.Max(0, Math.Min(100, r.GrowthMin));
             f.FreeAgents = r.FreeAgents;
             f.LoanListed = r.LoanListed && !r.FreeAgents;
@@ -165,6 +170,7 @@ namespace FM27CAPA
                 {
                     f.AttrKey[j] = k;
                     f.AttrMin[j] = Math.Max(1, Math.Min(20, r.AttrMin[j]));
+                    f.AttrPa[j] = r.AttrPa[j] && Model.Grows(k);   // 1.0.1: one that doesn't grow has no "at PA"
                 }
                 else if (k != null) dropped.Add($"attribute '{k}' (unknown)");
                 // Staff.ByKey[key] runs on every staff query: an unknown key there would stop the list (HubStaff.cs:54)
@@ -245,6 +251,7 @@ namespace FM27CAPA
             c.ContractMonths = f.ContractMonths;
             Array.Copy(f.AttrKey, c.AttrKey, AttrSlots);
             Array.Copy(f.AttrMin, c.AttrMin, AttrSlots);
+            Array.Copy(f.AttrPa, c.AttrPa, AttrSlots);
             Array.Copy(f.StaffAttrKey, c.StaffAttrKey, AttrSlots);
             Array.Copy(f.StaffAttrMin, c.StaffAttrMin, AttrSlots);
             c.Role = f.Role;

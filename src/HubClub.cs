@@ -23,7 +23,7 @@ namespace FM27CAPA
         static PlayerInfo _holder;      // any player with a contract: FM's answer about it names the manager
         static int _clubRetries;        // lookups asked again after one timed out (per NFHub open)
         static float _clubRetryAt;
-        static TypedValue _jobTv;       // 0.10.28: the team answer ClubTick last took in (Too good for club: once per open)
+        static TypedValue _jobTv;       // 0.10.28: the team answer ClubTick last took in (Too good for club, 1.0.1 a role search: once per open)
 
         // 0.10.19: the national team the manager runs (asked only when his team is no club's first team)
         static int _myNation = -1;      // NationInfo id, -1 not known
@@ -105,8 +105,10 @@ namespace FM27CAPA
             // or the national team), so outside CLUB the job is then looked up once per open as well: not over until this
             // open's answer was taken in here (Open's ForgetTeam asks again; a player page's TeamTick can answer first, so
             // the answer itself is compared). A new club or nation re-runs the list through Tick's TooGoodKey check.
+            // 1.0.1 (S5): the same while a role is picked: the list's ≈ numbers are measured against the team he has now
+            // (ListTeamId), not the one found once per save.
             bool lookupOver = _myClub >= 0 || _myNation >= 0 || _noJob || _natStep == 9 || _teamStep == 9;
-            bool followJob = F.TooGood && !_staffMode;   // (outside CLUB OneClub is false: Tick's own condition)
+            bool followJob = !_staffMode && (F.TooGood || RoleSearchOn(F));   // (outside CLUB OneClub is false: Tick's own condition)
             bool tookThisOpen = _teamStep == 9 || (_teamStep == 3 && ReferenceEquals(_teamTv, _jobTv));
             if (!_clubMode && lookupOver && (!followJob || tookThisOpen))
             {
@@ -126,6 +128,7 @@ namespace FM27CAPA
             // every tick, also once answered: TeamTick then releases its requests to FM
             if (_holder != null) TeamTick(now, _holder);
             if (asking && _myClub < 0 && _myNation < 0) why = Game.CanMakeReferences ? null : "Waiting for FM - open any player's profile once";
+            else if (asking && _clubRetries == 0) why = null;   // 1.0.1 (S12): asked anew on this open - an earlier open's note goes
 
             if (_teamStep == 3)
             {
@@ -164,13 +167,19 @@ namespace FM27CAPA
                     // 0.10.19: every tick, not only when the team changes. A re-ask (reopen, the 3 s retry, a player
                     // detail) cleared `why` while it asked, and the same team id then left "Finding the club…" for good.
                     if (_myClub < 0) why = NationWhy(now);
+                    else why = null;   // 1.0.1 (S12): a club again
                 }
+                if (!ReferenceEquals(_teamTv, _jobTv)) _nextRoleCheck = 0f;   // 1.0.1 (S5): the list's ≈ numbers on the next frame, not up to 0.5 s later
                 _jobTv = _teamTv;   // this answer is taken in (the gate above, 0.10.28)
             }
             else if (_teamStep == 9 && _clubMode)   // (outside CLUB: one try per open, this frame's timeout included)
             {
                 // no answer in time (FM can be slow right after a load): ask again a few times, 3 s apart; an earlier
-                // club stays shown meanwhile
+                // club stays shown meanwhile. 1.0.1 (S12): after them too, but the status line then says that NFHub doesn't know
+                // the team now (sacked?). From the second try on when FM answered "no value" for the whole 4 s of it, else (no
+                // answer at all) once the tries are used up: never while FM is only late
+                if ((_myClub >= 0 || _myNation >= 0) && (_clubRetries >= 5 || (_clubRetries >= 1 && _teamNull == 3)))
+                    why = "NFHub couldn't find the team you manage (no job?)";
                 if (_clubRetries < 5)
                 {
                     if (_clubRetryAt <= 0f) _clubRetryAt = now + 3f;
@@ -257,13 +266,16 @@ namespace FM27CAPA
 
         static string ClubStatus()
         {
+            // 1.0.1 (S12): the list is still the last known team's (_clubRetries: only this open's own tries count)
+            string lost = _clubRetries > 0 && _myClubWhy != null ? _myClubWhy + " - still showing " : null;
             if (NationJob)
             {
                 var n = MemReader.NationById(_myNation);
+                if (lost != null) return lost + (_myNationTeam ?? n?.Name);
                 return $"{_myNationTeam ?? n?.Name}: every {n?.Adj ?? "national"} player (first nationality), wherever he plays";
             }
             var c = _myClub >= 0 ? MemReader.ClubById(_myClub) : null;
-            if (c != null) return $"{c.Name}: the players at your club, and yours out on loan";
+            if (c != null) return lost != null ? lost + c.Name : $"{c.Name}: the players at your club, and yours out on loan";
             return _myClubWhy ?? "Finding the club you manage…";
         }
     }

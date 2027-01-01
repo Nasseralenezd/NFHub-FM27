@@ -13,7 +13,7 @@ namespace FM27CAPA
     {
         Missing,   // no file yet: start empty (nothing logged but "none yet")
         Ok,        // read (BadBlocks: blocks left out; a .bad copy is kept before the first rewrite)
-        FromBak,   // damaged: renamed .bad, the last good copy (.bak) loaded
+        FromBak,   // damaged: renamed .bad, the last good copy (.bak) loaded (1.0.1: and written as the file again)
         Empty,     // damaged: renamed .bad, no good copy - start empty
         Locked,    // can't be read now (locked, no access, too big): NOT damaged, kept as it is, not written this launch
         Newer,     // a newer NFHub's format: read, never written this launch
@@ -32,7 +32,7 @@ namespace FM27CAPA
         public int BadBlocks;
     }
 
-    /// 0.10.28, saved files: NFHub's own files on disk (presets.txt, tabs.txt; SavedText.cs is their format). No Unity, FM
+    /// 0.10.28, saved files: NFHub's own files on disk (presets.txt, tabs.txt, 1.0.1 list.txt and note.txt; SavedText.cs is their format). No Unity, FM
     /// or BepInEx code in here on purpose (the offline harness compiles this very file); the caller passes the time.
     ///
     /// Main thread only: a click or a tab event marks a file dirty with a producer (MarkDirty), and Tick (Runner.Update,
@@ -48,8 +48,9 @@ namespace FM27CAPA
     /// 3 failed writes in a row turn that file's writes off for the launch.
     static class SavedStore
     {
-        public const string Presets = "presets.txt", Tabs = "tabs.txt";
-        /// T9 read caps. Tabs: one set per save (D1 = b), up to 40 sets of 8 tabs, so 1 MB (design T9 had 64 KB for one set).
+        public const string Presets = "presets.txt", Tabs = "tabs.txt", Lists = "list.txt", Notes = "note.txt";
+        /// T9 read caps. The lists: up to 41 of 250 players, about 50 bytes each - TabsCap too.
+        /// Tabs: one set per save (D1 = b), up to 40 sets of 8 tabs, so 1 MB (design T9 had 64 KB for one set).
         public const int PresetsCap = 256 * 1024, TabsCap = 1024 * 1024;
         const int MaxFails = 3;
         /// A file marked dirty again and again is still written this long after its first change.
@@ -61,6 +62,7 @@ namespace FM27CAPA
             public SavedLoad Load;
             public string ReadPath;            // the copy read (and after the first write, the one written)
             public bool Off;                   // no writes this launch
+            public bool OffFails;              // Off after failed writes, not by what Load found (1.0.1: list.txt tries again)
             public Func<string> Produce;       // the pending write's producer (runs once, when due)
             public string Text;                // a produced text waiting for a retry (the producer never runs twice)
             public string Tag;                 // the pending write's tag (tabs: its career): another tag flushes it first
@@ -142,13 +144,20 @@ namespace FM27CAPA
         static string HeaderOf(string file) =>
             string.Equals(file, Presets, StringComparison.OrdinalIgnoreCase) ? SavedText.PresetsHeader
             : string.Equals(file, Tabs, StringComparison.OrdinalIgnoreCase) ? SavedText.TabsHeader
+            : IsList(file) ? SavedText.ListHeader
+            : IsNote(file) ? SavedText.NoteHeader
             : "NFHUB " + Path.GetFileNameWithoutExtension(file).ToUpperInvariant();
 
-        static int CapOf(string file) => string.Equals(file, Tabs, StringComparison.OrdinalIgnoreCase) ? TabsCap : PresetsCap;
+        static bool IsList(string file) => string.Equals(file, Lists, StringComparison.OrdinalIgnoreCase);
+        static bool IsNote(string file) => string.Equals(file, Notes, StringComparison.OrdinalIgnoreCase);
+        /// Made by hand, and one thing ("your list was", "your note was"): failed writes don't switch it off for the launch.
+        static bool ByHand(string file) => IsList(file) || IsNote(file);
+
+        static int CapOf(string file) => string.Equals(file, Tabs, StringComparison.OrdinalIgnoreCase) || IsList(file) ? TabsCap : PresetsCap;
 
         static string What(string file) =>
             string.Equals(file, Presets, StringComparison.OrdinalIgnoreCase) ? "presets"
-            : string.Equals(file, Tabs, StringComparison.OrdinalIgnoreCase) ? "tabs" : Path.GetFileNameWithoutExtension(file);
+            : string.Equals(file, Tabs, StringComparison.OrdinalIgnoreCase) ? "tabs" : Path.GetFileNameWithoutExtension(file);   // "list", "note"
 
         // ------------------------------------------------------------ read
 
@@ -246,7 +255,8 @@ namespace FM27CAPA
                 try
                 {
                     if (!File.Exists(bak) || new FileInfo(bak).Length > CapOf(file)) continue;
-                    var doc = SavedText.Parse(new UTF8Encoding(false).GetString(File.ReadAllBytes(bak)), HeaderOf(file), out _);
+                    string text = new UTF8Encoding(false).GetString(File.ReadAllBytes(bak));
+                    var doc = SavedText.Parse(text, HeaderOf(file), out _);
                     if (doc == null) continue;
                     res.Doc = doc;
                     res.BadBlocks = doc.BadBlocks;
@@ -259,6 +269,11 @@ namespace FM27CAPA
                     }
                     res.State = SavedState.FromBak;
                     Say($"{file} is damaged ({damage}) - kept as {file}.bad, loaded the last good copy (.bak)");
+                    // 1.0.1 (S27): the file itself written again now, with the good copy's whole text (the .bak stays: BakDone).
+                    // With no change made this launch nothing else writes it, and the next launch found no file and started empty
+                    // (it can't fall back to the .bak then: deleting the file is how a user starts over). A write that fails is
+                    // tried again by Tick. Not over a file that is there (the damaged one was the other folder's)
+                    if (_dir != null && !File.Exists(Path.Combine(_dir, file))) FlushNow(file, () => text);
                     return res;
                 }
                 catch { }
@@ -305,6 +320,13 @@ namespace FM27CAPA
                 int n = doc.Blocks.Count(b => b.Kind == "tabset");
                 return n == 0 ? $"{file} - none yet{by}" : $"{file} - {n} tab set{(n == 1 ? "" : "s")} read{by}";
             }
+            if (IsList(file))
+            {
+                var ls = doc.Blocks.Where(b => b.Kind == "list").ToList();
+                int players = ls.Sum(b => b.Keys.Count(k => k.Key == "player"));
+                return ls.Count == 0 ? $"{file} - none yet{by}" : $"{file} - the list{(ls.Count == 1 ? "" : "s")} of {ls.Count} save{(ls.Count == 1 ? "" : "s")} read, {players} player{(players == 1 ? "" : "s")}{by}";
+            }
+            if (IsNote(file)) return doc.Blocks.Any(b => b.Kind == "note") ? $"{file} - your note read{by}" : $"{file} - empty{by}";
             return $"{file} - {doc.Blocks.Count} block{(doc.Blocks.Count == 1 ? "" : "s")} read{by}";
         }
 
@@ -313,6 +335,9 @@ namespace FM27CAPA
         /// True while this file can be written this launch: its Load ran and found nothing that forbids it, a folder can be
         /// written, and fewer than 3 writes in a row failed.
         public static bool WritesOn(string file) => _dir != null && _files.TryGetValue(file, out var st) && st.Load != null && !st.Off;
+
+        /// WritesOn, or off only after failed writes of a file that tries again at its next change (ByHand).
+        public static bool CanStillWrite(string file) => WritesOn(file) || (_dir != null && ByHand(file) && _files.TryGetValue(file, out var st) && st.OffFails);
 
         /// A write waits (MarkDirty, or a failed one waiting for its retry).
         public static bool Pending(string file) => _files.TryGetValue(file, out var st) && st.Pending;
@@ -331,6 +356,9 @@ namespace FM27CAPA
                 if (!st.NotReadLogged) { st.NotReadLogged = true; Say($"{file} isn't read yet - not written (never before it is read)"); }
                 return;
             }
+            // 1.0.1: the list (and the note) is made by hand, one click at a time: a file another program had open for a second isn't given up for
+            // the launch - the next change writes all of it. (Presets and tabs: as before)
+            if (st.OffFails && ByHand(file)) { st.OffFails = st.Off = false; st.Fails = 0; }
             if (!WritesOn(file)) return;
             if (st.Pending && st.Tag != tag) WriteNow(st, now);
             if (!st.Pending) st.FirstAt = now;
@@ -379,11 +407,11 @@ namespace FM27CAPA
             switch (st.Load.State)
             {
                 case SavedState.Locked: return $"NFHub can't read your saved {what} right now - changes aren't saved this launch (see capa.log)";
-                case SavedState.Newer: return $"Your {what} were saved by a newer NFHub - changes aren't saved this launch";
+                case SavedState.Newer: return $"Your {what} {(ByHand(file) ? "was" : "were")} saved by a newer NFHub - changes aren't saved this launch";
             }
             if (st.Off) return $"NFHub can't save your {what} right now (see capa.log)";
             if (st.Load.State == SavedState.FromBak) return $"NFHub couldn't read your saved {what}. It kept the file as {file}.bad and loaded the last good copy.";
-            if (st.Load.State == SavedState.Empty) return $"NFHub couldn't read your saved {what}. It kept the file as {file}.bad and started without them.";
+            if (st.Load.State == SavedState.Empty) return $"NFHub couldn't read your saved {what}. It kept the file as {file}.bad and started without {(ByHand(file) ? "it" : "them")}.";
             return null;
         }
 
@@ -464,9 +492,9 @@ namespace FM27CAPA
                 st.Fails++;
                 if (st.Fails >= MaxFails)
                 {
-                    st.Off = true;
+                    st.Off = st.OffFails = true;
                     st.Clear();
-                    Say($"{file} can't be written ({Err(e)}, {MaxFails} tries) - not saved again this launch");
+                    Say($"{file} can't be written ({Err(e)}, {MaxFails} tries) - {(ByHand(file) ? "tried again at the next change" : "not saved again this launch")}");
                 }
                 else
                 {

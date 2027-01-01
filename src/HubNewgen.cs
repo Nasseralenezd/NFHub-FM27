@@ -121,6 +121,7 @@ namespace FM27CAPA
             for (int i = 0; i < _ngQueue.Count && _ngAsks.Count < NgInFlight;)
             {
                 var a = _ngQueue[i];
+                if (ReferenceRefused(a.P.Index)) { _ngQueue.RemoveAt(i); continue; }   // 1.0.1 (S16): can't be asked about: not waited for
                 if (now < a.NotBefore || _ngAsks.ContainsKey(a.P.Index)) { i++; continue; }
                 if (!StartNewgenAsk(a, now)) { _ngStartAfter = now + 2f; break; }   // references can't be made right now: back off
                 _ngQueue.RemoveAt(i);

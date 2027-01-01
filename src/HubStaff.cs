@@ -65,7 +65,8 @@ namespace FM27CAPA
                     if (ageFilter)
                     {
                         var age = GameDate.AgeOf(r);
-                        if (age.HasValue && (age < F.AgeMin || age > F.AgeMax)) continue;
+                        // 1.0.1 (S2): the highest age is "no upper limit" (no chip for it): with only a lowest age set, staff over it stay
+                        if (age.HasValue && (age < F.AgeMin || (F.AgeMax < AgeTop && age > F.AgeMax))) continue;
                     }
                     bool attrsOk = true;
                     foreach (var a in slots)
@@ -414,6 +415,8 @@ namespace FM27CAPA
         static bool _sRefsAt, _sAgeKnown;
         static bool _sNameOk;    // FM's name for the person reference is exactly this person (safe to open the profile)
         static bool _sIsStaff;   // FM's report type for the person is NonPlayer (FM opens its staff screen for those)
+        static StaffInfo[] _sSwapAll;   // 1.0.1 (S6): the staff list SwapStaleStaffPage last looked at (once per new list)
+        static int _sSwapLogs;
 
         static void ShowStaffDetail(StaffInfo s)
         {
@@ -426,6 +429,7 @@ namespace FM27CAPA
             _detailRef = PersonOf(s);   // 0.10.28 (ADDENDUM B): the page's person as a lasting reference, now (tabs.txt)
             _sNameOk = _sIsStaff = false;
             _closeAfterOpen = false;
+            _sSwapAll = null;   // 1.0.1 (S6): the next StaffDetailTick checks once whether s is from the list shown now
             if (!(_resultsCol is null)) _resultsCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             if (!(_detailCol is null)) _detailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.None);
             _sdetailCol.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
@@ -437,12 +441,40 @@ namespace FM27CAPA
             Log.W($"NFHub staff detail: {s.Name} (index {s.Index}, CA {s.Rec.CA}, PA {s.Rec.PA}, best at {Staff.BestAt(s.Rec)}; best training {Staff.TrainName(bt)} {Staff.TrainScore(s.Rec, bt):0.0} = {Staff.TrainStars(s.Rec, bt):0.#} stars)");
         }
 
+        /// 1.0.1 (S6): NFHub read the list again while a staff page was open (Read again, a new month): the page moves to his
+        /// entry in the new list, as SwapStalePage does for players - before, it kept the old CA, PA and attributes. The
+        /// page's scroll and its place in the tab stay (ShowStaffDetail touches neither). Once per published list; true when
+        /// shown again.
+        static bool SwapStaleStaffPage()
+        {
+            try
+            {
+                var all = MemReader.Staff;
+                var s = _sdetail;
+                if (s == null || all == null || ReferenceEquals(all, _sSwapAll)) return false;
+                _sSwapAll = all;
+                var cur = MemReader.StaffByIndex(s.Index);
+                if (ReferenceEquals(cur, s)) return false;
+                if (cur == null || !SamePerson(cur.Uid, s.Uid))
+                {
+                    if (_sSwapLogs++ < 20) Log.W($"NFHub staff detail: {s.Name} (index {s.Index}) isn't in the list read again - the page keeps the earlier list's entry");
+                    return false;
+                }
+                if (_sSwapLogs++ < 20) Log.W($"NFHub staff detail: {s.Name} - the list was read again, the page moves to its new entry (list CA {s.Rec?.CA} -> {cur.Rec?.CA})");
+                ShowStaffDetail(cur);
+                return true;
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub staff detail list swap", e); return false; }
+        }
+
         /// From DetailTick while the staff detail is open.
         static void StaffDetailTick()
         {
             // the memory index was dropped (re-discovery) or switched off: its numbers can't be trusted. 0.10.28 (T22): the
             // page waits in the tab for the list (HoldShownPage), not lost
             if (MemReader.All == null || MemReader.Staff == null) { HoldShownPage(); CloseDetail(); return; }
+            // 1.0.1 (S6): a new list was published while the page was open: his entry in it (once per list)
+            if (SwapStaleStaffPage()) return;
             // FM's person references turned on (or off) since the detail was filled: fill it again
             if (Game.CanMakeReferences != _sRefsAt) { ShowStaffDetail(_sdetail); return; }
             // the in-game date became known: show the real age
@@ -489,12 +521,14 @@ namespace FM27CAPA
         {
             _sJob.text = _sClub.text = "";
             _sRefsAt = Game.CanMakeReferences;   // StaffDetailTick fills the detail again when this changes
-            var tv = Game.MakePersonValue(s.Index);
+            bool refused = IsRefused(s.Index, s.Uid);   // 1.0.1 (S16)
+            var tv = refused ? null : Game.MakePersonValue(s.Index);
             if (tv is null)
             {
                 _sJob.text = "–"; _sClub.text = "–";
                 _sOpenNote.text = Game.ReferencesDisabled
                     ? "FM's person references are off for this session (a name check failed) - job and club not shown."
+                    : refused ? "FM's name for this person doesn't match - job and club not shown."   // 1.0.1 (S16)
                     : "Job and club need FM's person references (not available yet).";
                 return;
             }
@@ -547,7 +581,12 @@ namespace FM27CAPA
                 _detailGen++;   // later answers for this reference are dropped too
                 _sJob.text = _sClub.text = "–";
                 _sOpenNote.text = "FM's name for this person doesn't match - job and club not shown.";
-                if (expect.Length > 0) Game.DisableReferences("staff detail name mismatch");   // the rule is wrong: the list stops using it too
+                // 1.0.1 (S16): also when his name matched a moment ago: the profile isn't opened, FM's picture goes
+                _sNameOk = _sIsStaff = false;
+                UpdateStaffNameHint();
+                HideFmFace(_faceS);
+                _sJobDiag = null;   // the job answers were the other person's
+                if (expect.Length > 0) NameMismatch(s.Index, s.Uid, "staff detail name mismatch");   // 1.0.1 (S16): was: references off for everyone
                 return;
             }
             // opening a profile needs FM's name to be the shown name, the common name, or contain first and last name

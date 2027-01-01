@@ -62,7 +62,9 @@ namespace FM27CAPA
             if (_teamStep != 3)
             {
                 HideProfileRoles();
-                if (_teamStep != 9) _ppNext = now;   // a few frames: the answers come one after the other
+                // a few frames: the answers come one after the other. 1.0.1 (S32): every frame only while FM can be asked, and
+                // for 5 s at most (TeamTick can return before its own time-out: step 9 then never comes)
+                if (_teamStep != 9 && Game.CanMakeReferences && now - _ppEmptySince < 5f) _ppNext = now;
                 return;
             }
             if (now - _ppEmptySince < 0.7f) { HideProfileRoles(); return; }

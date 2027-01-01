@@ -37,7 +37,7 @@ namespace FM27CAPA
             try
             {
                 var root = Ui.MainRoot();
-                var layer = root is null ? null : Ui.Q(root, "FloatingElement", null);
+                var layer = root is null ? null : StaffProfile.FloatingLayer(root);   // 1.0.1 (S31): no walk over FM's whole screen
                 if (layer is null || layer.childCount == 0) { HideStaleTipPitches(); return; }
                 var tiles = UQueryExtensions.Query(layer, "PlayerPositionalTooltip", (string)null).ToList();
                 for (int i = 0; i < tiles.Count; i++) PaintTipTile(tiles[i]);
@@ -61,6 +61,27 @@ namespace FM27CAPA
             _tpShown.Clear();
         }
 
+        static string TipPitchNameOf(VisualElement tile) => TipPitchName + "-" + tile.Pointer.ToInt64().ToString("X");
+
+        /// 1.0.1 (S33): FM rebuilt the tile inside a card's frame: the pitch made for the old tile (named after it) goes, it
+        /// would stay in the frame unseen. Only NFHub's own pitches, and only when no tile in the frame has that name now.
+        /// From TipPitchTick (Plugin.Update), outside FM's callbacks.
+        static void RemoveLeftoverTipPitches(VisualElement host)
+        {
+            var tiles = UQueryExtensions.Query(host, "PlayerPositionalTooltip", (string)null).ToList();
+            for (int i = host.childCount - 1; i >= 0; i--)
+            {
+                var c = host.ElementAt(i);
+                string n = c?.name;
+                if (n == null || !n.StartsWith(TipPitchName + "-", StringComparison.Ordinal)) continue;
+                bool used = false;
+                for (int k = 0; k < tiles.Count && !used; k++) used = n == TipPitchNameOf(tiles[k]);
+                if (used) continue;
+                _tpLook.Remove(c.Pointer);
+                c.RemoveFromHierarchy();   // HideStaleTipPitches drops it from _tpMine in this pass
+            }
+        }
+
         static void PaintTipTile(VisualElement tile)
         {
             var fm = Ui.Q(tile, null, "tactics-accent-pitch-container-positional-ability");
@@ -79,13 +100,15 @@ namespace FM27CAPA
             float s = host.layout.width > 1f ? host.worldBound.width / host.layout.width : 1f;
             float k = s > 0.2f && s < 5f ? 1f / s : 1f;
             float w = (6 * TipColW + 2 * TipPad) * k, h = (3 * TipRowH + 2 * TipPad) * k;
-            string myName = TipPitchName + "-" + tile.Pointer.ToInt64().ToString("X");
+            string myName = TipPitchNameOf(tile);
             var mine = Ui.Q(host, myName, null);
             if (mine is null)
             {
+                RemoveLeftoverTipPitches(host);   // 1.0.1 (S33)
                 mine = new VisualElement { name = myName };
                 mine.pickingMode = PickingMode.Ignore;
                 host.Add(mine);
+                _tpLook.Remove(mine.Pointer);   // 1.0.1 (S17): a new pitch can reuse a freed pitch's address
                 _tpMine.Add(mine);
             }
             _tpShown.Add(mine.Pointer);

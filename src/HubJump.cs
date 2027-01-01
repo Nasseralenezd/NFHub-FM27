@@ -20,7 +20,7 @@ namespace FM27CAPA
                 // NFHub's index: the name search then runs over every player)
                 // (while the club / nation isn't known yet - the first jump after a load - CLUB stays: it fills in once known;
                 // known to be none (no job): CLUB lists nobody, so it is left)
-                if (_staffMode || (_clubMode && (p == null || ((_myClub >= 0 || _myNation >= 0 || _noJob) && !InMyList(p))))) SetMode(0);
+                if (_staffMode || (_clubMode && (p == null || ((_myClub >= 0 || _myNation >= 0 || _noJob) && !InMyList(p)))) || (_listMode && !OnList(p))) SetMode(0);   // 1.0.1: LIST too
                 if (p != null) { ShowDetail(p); return; }
                 SearchName(nameIfMissing, "player");
             }

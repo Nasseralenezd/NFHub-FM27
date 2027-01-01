@@ -25,9 +25,9 @@ namespace FM27CAPA
 
         sealed class ViewTab
         {
-            public int Mode;                                     // 0 players, 1 staff, 2 club / nation (ModeOf)
-            public Filters PlayerF = new(), StaffF = new() { AgeMax = 90 }, ClubF = new();   // never NewFilters(): it follows the live mode
-            public readonly (SortKey key, bool desc)[] Sorts = { (SortKey.PA, true), (SortKey.CA, true), (SortKey.CA, true) };
+            public int Mode;                                     // 0 players, 1 staff, 2 club / nation, 3 list (ModeOf)
+            public Filters PlayerF = new(), StaffF = new() { AgeMax = 90 }, ClubF = new(), ListF = new();   // never NewFilters(): it follows the live mode
+            public readonly (SortKey key, bool desc)[] Sorts = { (SortKey.PA, true), (SortKey.CA, true), (SortKey.CA, true), (SortKey.PA, true) };
             public int Gender = -1;                              // -1: the config's (HubGender)
             public string Find = "";                             // the filter screen's FIND text
             public bool Panel;                                   // the filter screen was open
@@ -53,15 +53,15 @@ namespace FM27CAPA
             public PersonRef DetailRef, MarkRef;
             public bool PlaceFollow;                             // the place follows the marked row (PlaceIdx == MarkIdx)
             // brought back from tabs.txt and not looked up in a list yet (ResolveRestored): the page / mark refs above, the
-            // Similar targets of the PLAYERS / CLUB filters (index = mode) and the built-in preset its list was
+            // Similar targets of the PLAYERS / CLUB / LIST filters (index = mode) and the built-in preset its list was
             public bool Unresolved;
-            public readonly PersonRef[] Like = new PersonRef[3];
-            public readonly int[] LikePos = { -1, -1, -1 };
+            public readonly PersonRef[] Like = new PersonRef[ModeCount];
+            public readonly int[] LikePos = { -1, -1, -1, -1 };
             public string Preset;
             // lines and blocks of its record this NFHub doesn't know, written back unchanged (T5); per filters kind too
             public List<SavedEntry> Extra;
             public List<SavedBlock> ExtraBlocks;
-            public readonly List<SavedEntry>[] FExtra = new List<SavedEntry>[3];
+            public readonly List<SavedEntry>[] FExtra = new List<SavedEntry>[ModeCount];
             // review R1-1: carried over a save switch (TabsAfterSwitch) and its TabSig then; cleared once the new save's
             // list was handled (TabsSavedTick). A tab made after the switch is never carried; one whose TabSig moved since
             // is the user's (TabStartNow). Never copied (CopyTab): it belongs to this tab object
@@ -74,9 +74,12 @@ namespace FM27CAPA
                 DetailIdx = -1; DetailK = -1; RolePos = -1; DetailName = null; DetailRef = null;
                 PlaceMode = -1; PlaceIdx = -1; PlacePage = 0; PlaceScroll = 0f; PlaceFollow = false;
                 MarkIdx = -1; MarkMode = -1; MarkStaff = false; MarkRef = null;
-                Unresolved = false; Like[0] = Like[1] = Like[2] = null;
+                Unresolved = false; Array.Clear(Like, 0, Like.Length);
                 Title = ListTitle;
             }
+
+            /// The filters of mode m (ModeOf's numbers).
+            public Filters FiltersOf(int m) => m == 1 ? StaffF : m == 2 ? ClubF : m == 3 ? ListF : PlayerF;
         }
 
         static readonly List<ViewTab> _tabs = new();
@@ -98,7 +101,7 @@ namespace FM27CAPA
             {
                 if (_tabs.Count == 0)
                 {
-                    _tabs.Add(new ViewTab { Mode = ModeOf, PlayerF = _playerF, StaffF = _staffF, ClubF = _clubF });
+                    _tabs.Add(new ViewTab { Mode = ModeOf, PlayerF = _playerF, StaffF = _staffF, ClubF = _clubF, ListF = _listF });
                     _tabAt = 0;
                 }
                 if (_tabAt < 0 || _tabAt >= _tabs.Count) _tabAt = 0;
@@ -266,8 +269,8 @@ namespace FM27CAPA
             saveTitle = null;
             try
             {
-                string mode = _staffMode ? "Staff" : _clubMode ? (NationJob ? "Nation" : "Club") : "Players";
-                if (!OneClub && Gender != 1) mode += Gender == 2 ? " (women)" : " (all)";
+                string mode = _staffMode ? "Staff" : _clubMode ? (NationJob ? "Nation" : "Club") : _listMode ? "List" : "Players";
+                if (!OneClub && !_listMode && Gender != 1) mode += Gender == 2 ? " (women)" : " (all)";
                 var f = F;
                 string own = null;
                 MyPresetTitle(f, _staffMode, ref own);   // 0.10.28: the user's own presets first (Part B, HubSaved.cs hook)
@@ -299,7 +302,8 @@ namespace FM27CAPA
         {
             try
             {
-                if (i == _tabAt || i < 0 || i >= _tabs.Count) return;
+                if (i < 0 || i >= _tabs.Count) return;
+                if (i == _tabAt) { CloseCompare("tab"); return; }   // 1.0.1 (S21): the lit tab over Compare shows its list (or page), like a mode button
                 SwitchTab(i, $"tab {i + 1} of {_tabs.Count}");
                 MarkTabsDirty("tab switch");   // 0.10.28: tabs.txt 2 s later (HubTabsSaved.cs)
             }
@@ -418,7 +422,7 @@ namespace FM27CAPA
             // the list's name (RefreshAll worked it out; the button takes the person's name once ShowTabPage opens his page)
             // and the page the list landed on (PlaceOnOpen ran: the marked person's row at today's ROWS). Before ShowTabPage,
             // which clears the tab's saved page
-            TabLog($"{why}: list '{t.ListTitle}' ({(t.Mode == 1 ? "staff" : t.Mode == 2 ? "club" : "players")}, page {_page + 1}" +
+            TabLog($"{why}: list '{t.ListTitle}' ({ModeWord(t.Mode)}, page {_page + 1}" +
                    (t.DetailIdx >= 0 ? $", page of {t.DetailName} open" : "") + ")");
             ShowTabPage(t);
             if (t.Panel)   // 0.10.20 check: over the tab's page too (FILTERS no longer closes it)
@@ -443,10 +447,12 @@ namespace FM27CAPA
 
             _staffMode = t.Mode == 1;
             _clubMode = t.Mode == 2;
+            _listMode = t.Mode == 3;
             _playerF = t.PlayerF;   // the backing fields: F's setter writes only the shown mode's slot
             _staffF = t.StaffF;
             _clubF = t.ClubF;
-            Array.Copy(t.Sorts, _modeSorts, 3);
+            _listF = t.ListF;
+            Array.Copy(t.Sorts, _modeSorts, ModeCount);
             (_sort, _desc) = _modeSorts[t.Mode];
             if (_sort == SortKey.Role && (!_staffMode || F.Role == Staff.Role.Any)) (_sort, _desc) = (_staffMode ? SortKey.CA : SortKey.PA, true);
             if (_sort == SortKey.PlayerRole && (_staffMode || F.RolePhase < 0)) (_sort, _desc) = (_staffMode || _clubMode ? SortKey.CA : SortKey.PA, true);   // 0.10.23
@@ -553,7 +559,7 @@ namespace FM27CAPA
         /// FM's NFHUB button (HubJump, NFHub just opened): a tab already on this person comes to the front (true: done) -
         /// the shown tab if it is one of them, else the one left last (not simply the leftmost). Otherwise he gets a new
         /// tab, unless the shown tab has nothing to lose (a PLAYERS list for a player, a STAFF list for a staff member, with
-        /// no page and no filter: never a CLUB / NATION list, which would turn into another mode) or all 8 are in use: then
+        /// no page and no filter: never a CLUB / NATION / LIST list, which would turn into another mode) or all 8 are in use: then
         /// the shown tab takes him, as before tabs.
         static bool JumpTab(int idx, int uid, bool staff)
         {

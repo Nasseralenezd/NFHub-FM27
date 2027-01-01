@@ -10,8 +10,8 @@ namespace FM27CAPA
     /// (the user's pick: the counts column's third line) - "214 new youth since 13 Jul · best PA 171: J. Smith (Ajax)" - and
     /// one click opens them as a tab, best PA first. New youth = newgens whose unique id is above the newest newgen's of the
     /// reading History names (HistInfo.IntakeSince / IntakeUid; the user's pick: last month's reading, so the line holds for
-    /// the month instead of going at the next save load). FILTERS' "New youth" switch and preset are the same rule, so the
-    /// league tree narrows it to a rival league's intake and CLUB to the club's own. Built once; the line changes text and
+    /// the month instead of going at the next save load) and who are 16 or younger (1.0.1, M1: IntakeKeep). FILTERS' "New
+    /// youth" switch and preset are the same rule, so the league tree narrows it to a rival league's intake and CLUB to the club's own. Built once; the line changes text and
     /// display only. No names on disk: the chip and the tab's name say the date only (tabs.txt keeps them); the best
     /// player's name is in the top bar's line alone, never in capa.log.
     static partial class Hub
@@ -46,6 +46,7 @@ namespace FM27CAPA
         {
             public int Floor = int.MaxValue;   // int.MaxValue: nobody (no anchor)
             public int[] Known = Array.Empty<int>();
+            public System.DateTime? On;        // 1.0.1 (M1): the list's in-game date: ages are worked out on it
         }
         static readonly IntakeRule IntakeNobody = new();
 
@@ -53,13 +54,38 @@ namespace FM27CAPA
         /// snapshot).
         static IntakeRule IntakeNow() => IntakeRuleOf(MemReader.Hist);
         static IntakeRule IntakeRuleOf(HistInfo h) =>
-            h != null && h.HasIntake ? new IntakeRule { Floor = h.IntakeUid, Known = h.IntakeKnown ?? Array.Empty<int>() } : IntakeNobody;
+            h != null && h.HasIntake ? new IntakeRule { Floor = h.IntakeUid, Known = h.IntakeKnown ?? Array.Empty<int>(), On = h.ListDate ?? GameDate.Today } : IntakeNobody;
 
-        /// New youth: a newgen made after the anchor reading - a unique id above its newest newgen's, and not one of its own
-        /// players. Made in this FM session (0 at uid +0x10) counts too: whether FM sets the newgen bit on a player it has just
-        /// made isn't proven yet (capa.log's "NFHub intake radar" line tells).
-        static bool IntakeKeep(PlayerInfo p, IntakeRule r) =>
+        /// 1.0.1 (M1): the oldest a new newgen may be to count as new youth (the user's OK, 22 Dec). FM also makes grown
+        /// newgens all season: of the 80 and 595 "new youth" in the December logs none was 16 or younger, most were 22 or
+        /// older, and no youth intake had happened.
+        const int IntakeAgeMax = 16;
+
+        /// New youth: a newgen made after the anchor reading (IntakeMade), 16 or younger on the list's date (1.0.1, M1). Birth
+        /// date unknown: only when he was made in this FM session. The one rule for the top bar's line, the filter, the preset
+        /// and what counts as seen.
+        static bool IntakeKeep(PlayerInfo p, IntakeRule r)
+        {
+            if (!IntakeMade(p, r)) return false;
+            var age = IntakeAge(p.Rec, r);
+            return age.HasValue ? age.Value <= IntakeAgeMax : p.MadeThisSession;
+        }
+
+        /// Any newgen made after the anchor reading, whatever his age (capa.log's age bands count them all) - a unique id above
+        /// its newest newgen's, and not one of its own players. Made in this FM session (0 at uid +0x10) counts too: whether FM
+        /// sets the newgen bit on a player it has just made isn't proven yet (capa.log's "NFHub intake radar" line tells).
+        static bool IntakeMade(PlayerInfo p, IntakeRule r) =>
             p != null && p.Rec != null && p.Uid > r.Floor && (p.Newgen || p.MadeThisSession) && (r.Known.Length == 0 || Array.BinarySearch(r.Known, p.Uid) < 0);
+
+        /// 1.0.1 (M1): GameDate.AgeOf's sum on the list's date instead of today's: the count is kept per list, so the filter
+        /// must not move away from it as the days pass. Null: no birth date (or no date at all).
+        static int? IntakeAge(PlayerRecord rec, IntakeRule r)
+        {
+            if (!r.On.HasValue || rec.DobYear < 1900 || rec.DobDay < 1) return null;
+            var dob = new System.DateTime(rec.DobYear, 1, 1).AddDays(rec.DobDay - 1);
+            int age = r.On.Value.Year - dob.Year;
+            return r.On.Value < dob.AddYears(age) ? age - 1 : age;
+        }
 
         /// The chip: "New youth since 13 Jul 2026", or " (waits …)" (ListTitle cuts that from the tab's name).
         static string IntakeChip()
@@ -68,7 +94,7 @@ namespace FM27CAPA
             return IntakePreset + (h == null ? " (waits for the player list)"
                 : h.HasIntake ? " since " + History.DateText(h.IntakeSince.Value)
                 : h.State == HistState.Off ? " (waits: CA history is off)"
-                : h.State == HistState.NoDate ? " (waits for FM's date)"
+                : h.State == HistState.NoDate && !h.ListDate.HasValue ? " (waits for FM's date)"
                 : h.State == HistState.NoEarlier || h.State == HistState.Changes ? " (waits for an earlier reading)"
                 : " (waits: see FILTERS)");
         }
@@ -107,7 +133,7 @@ namespace FM27CAPA
             return grp;
         }
 
-        /// 0.10.29 (BASICS B): the tick's line - "since 12 Feb 2028", or why there is none yet; a read that ended early says so
+        /// 0.10.29 (BASICS B): the tick's line - "16 or younger, since 12 Feb 2028", or why there is none yet; a read that ended early says so
         /// here too (on screen, not behind "?"). Never throws.
         static void PaintIntakeHint(HistInfo h)
         {
@@ -115,9 +141,9 @@ namespace FM27CAPA
             try
             {
                 string t = h == null ? "waits for the player list"
-                    : h.HasIntake ? "since " + History.DateText(h.IntakeSince.Value) + (h.Partial ? "  ·  this read ended early: press Read again" : "")
+                    : h.HasIntake ? $"{IntakeAgeMax} or younger, since " + History.DateText(h.IntakeSince.Value) + (h.Partial ? "  ·  this read ended early: press Read again" : "")
                     : (h.State == HistState.Off ? "waits: CA history is off"
-                       : h.State == HistState.NoDate ? "waits for FM's date"
+                       : h.State == HistState.NoDate && !h.ListDate.HasValue ? "waits for FM's date"
                        : h.State == HistState.NoEarlier || h.State == HistState.Changes ? "waits for an earlier reading"
                        : "no reading to count from yet")
                       + (h.Partial ? "  ·  this read ended early and wasn't kept: press Read again now" : "");
@@ -133,8 +159,8 @@ namespace FM27CAPA
         {
             if (_intakeFilterNote is null) return;
             PaintIntakeHint(h);   // 0.10.29 (BASICS B): before the note's own text check
-            string t = h == null ? "Newgens FM made since last month's reading of this save. Waiting for the player list."
-                : h.HasIntake ? $"Newgens FM made since NFHub's reading of {History.DateText(h.IntakeSince.Value)} (the last one before this " +
+            string t = h == null ? $"Newgens aged {IntakeAgeMax} or younger that FM made since last month's reading of this save. Waiting for the player list."
+                : h.HasIntake ? $"Newgens aged {IntakeAgeMax} or younger that FM made since NFHub's reading of {History.DateText(h.IntakeSince.Value)} (the last one before this " +
                                 "in-game month, or this save's first). The top bar says when there are some." + (h.Partial ? " This read ended early: press Read again." : "")
                 : h.IntakeWhy + (h.Partial ? " This read ended early and wasn't kept: press Read again now." : "");
             t = Th.G(t);
@@ -239,17 +265,21 @@ namespace FM27CAPA
                 return;
             }
             var rule = IntakeRuleOf(h);
-            int bit = 0, made = 0, madeBit = 0, noAge = 0;
+            int fresh = 0, bit = 0, made = 0, madeBit = 0, noAge = 0;
             var bands = new int[4];   // ages up to 16, 17-18, 19-21, 22 and older
             foreach (var p in all)
             {
-                if (!IntakeKeep(p, rule) || !GenderOk(p.Female)) continue;
-                _intakeCount++;
+                // 1.0.1 (M1): the log's numbers are of every new newgen (so the age rule can be checked later), the count and
+                // the best only of the new youth
+                if (!IntakeMade(p, rule) || !GenderOk(p.Female)) continue;
+                fresh++;
                 if (p.Newgen) bit++;
                 if (p.MadeThisSession) { made++; if (p.Newgen) madeBit++; }
-                var age = GameDate.AgeOf(p.Rec);
+                var age = IntakeAge(p.Rec, rule);
                 if (!age.HasValue) noAge++;
                 else bands[age.Value <= 16 ? 0 : age.Value <= 18 ? 1 : age.Value <= 21 ? 2 : 3]++;
+                if (!IntakeKeep(p, rule)) continue;
+                _intakeCount++;
                 var b = _intakeBest;
                 if (b == null || p.Rec.PA > b.Rec.PA || (p.Rec.PA == b.Rec.PA && (p.Rec.CA > b.Rec.CA || (p.Rec.CA == b.Rec.CA && p.Index < b.Index))))
                     _intakeBest = p;
@@ -258,14 +288,14 @@ namespace FM27CAPA
             {
                 _intakeLogged = serial;
                 _intakeLogs++;
-                Log.W($"NFHub intake radar: {_intakeCount:N0} new youth since {h.IntakeSince:yyyy-MM-dd} (list {h.ListDate:yyyy-MM-dd}, {GenderName(g).ToLowerInvariant()}" +
-                      $"{(h.Partial ? ", the read ended early: line hidden" : "")}): {bit:N0} with the newgen bit, {made:N0} made in this FM session ({madeBit:N0} of them with the bit); " +
-                      $"ages up to 16: {bands[0]:N0}, 17-18: {bands[1]:N0}, 19-21: {bands[2]:N0}, 22+: {bands[3]:N0}{(noAge > 0 ? $", unknown {noAge:N0}" : "")}" +
-                      (_intakeBest != null ? $"; best PA {_intakeBest.Rec.PA}" : ""));
+                Log.W($"NFHub intake radar: {_intakeCount:N0} new youth ({IntakeAgeMax} or younger) since {h.IntakeSince:yyyy-MM-dd} (list {h.ListDate:yyyy-MM-dd}, {GenderName(g).ToLowerInvariant()}" +
+                      $"{(h.Partial ? ", the read ended early: line hidden" : "")}){(_intakeBest != null ? $", best PA {_intakeBest.Rec.PA}" : "")}; " +
+                      $"new newgens of any age: {fresh:N0} - {bit:N0} with the newgen bit, {made:N0} made in this FM session ({madeBit:N0} of them with the bit); " +
+                      $"ages up to 16: {bands[0]:N0}, 17-18: {bands[1]:N0}, 19-21: {bands[2]:N0}, 22+: {bands[3]:N0}{(noAge > 0 ? $", unknown {noAge:N0}" : "")}");
             }
         }
 
-        /// The radar's own whole list: PLAYERS (not CLUB, not staff) with only New youth on - what the line's click and the
+        /// The radar's own whole list: PLAYERS (not CLUB, not LIST, not staff) with only New youth on - what the line's click and the
         /// New youth preset set. A narrower New youth list (a league, a club, CLUB) doesn't count as having seen the line.
         static string IntakeWholeSig()
         {
@@ -273,7 +303,7 @@ namespace FM27CAPA
             f.Intake = true;
             return FilterSig(f);
         }
-        static bool IntakeWholeInFront() => !_staffMode && !_clubMode && F.Intake && FilterSig(F) == IntakeWholeSig();
+        static bool IntakeWholeInFront() => !_staffMode && !_clubMode && !_listMode && F.Intake && FilterSig(F) == IntakeWholeSig();
 
         /// A hidden tab's MEN / WOMEN / ALL as it would show (LoadTabState): -2 = a new tab made before the list was read, -1 =
         /// the config's (a tab from tabs.txt that was never shown since).

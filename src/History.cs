@@ -19,7 +19,7 @@ namespace FM27CAPA
         Changes,      // BaseDate is set: PlayerInfo.CaChg holds the changes
         Off,          // config HubHistory is off: nothing read, written or shown
         NoFolder,     // no history folder can be written this launch
-        NoDate,       // no exact in-game date for this list
+        NoDate,       // no exact in-game date for this list, or (1.0.1, ListDate is set) it is from before the save's first day
         FewNewgens,   // under History.MinNewgens newgens: the save can't be told apart from others
         NoEarlier,    // no reading of this save at least 7 in-game days older than this list
         Misread,      // the tripwire: too many big changes in a short time (an FM update moved something?)
@@ -446,6 +446,7 @@ namespace FM27CAPA
         internal struct BodyResult
         {
             public int Shared, DobDiff, NgShared, NgDobDiff;
+            public int DbShared, DbDobDiff;   // 1.0.1 (M5): of them, players who are newgens on neither side (OtherCareer)
             public bool Ok => NgShared >= 50 && NgDobDiff <= 2 && DobDiff * 200L <= Shared;
         }
 
@@ -805,6 +806,7 @@ namespace FM27CAPA
                 bool dob = p.Rec.DobYear != f.DobY[i] || p.Rec.DobDay != f.DobD[i];
                 if (dob) r.DobDiff++;
                 if (p.Newgen && f.Newgen(i)) { r.NgShared++; if (dob) r.NgDobDiff++; }
+                else if (!p.Newgen && !f.Newgen(i)) { r.DbShared++; if (dob) r.DbDobDiff++; }   // 1.0.1 (M5)
             }
             return r;
         }
@@ -930,6 +932,9 @@ namespace FM27CAPA
             public List<Reading> Files = new List<Reading>();
             public List<Reading> Replace = new List<Reading>();
             public string NoWrite;                  // why this list's reading isn't written (null: it is)
+            public Career Known;                    // 1.0.1 (M5): the career.bin that matched (null: found by a reading, or none)
+            public bool KeepBin;                    // 1.0.1 (S34): the folder's career.bin is there but can't be read: never written over
+            public bool Locked;                     // 1.0.1 (S34): no folder found, and a career.bin couldn't be opened: it may be this save's
             // 0.10.28, attribute readings (.nfa): the folder's ones, those to replace, why this list's isn't written (null:
             // it is; set only by the attribute check, so anything that skips it writes none), this line's first one dated
             // up to the list (null: none yet) and the attribute baseline
@@ -937,12 +942,16 @@ namespace FM27CAPA
             public List<Reading> AttrReplace = new List<Reading>();
             public string AttrNoWrite = "no attribute check";
             public Reading AttrFirstFile, AttrBase;
+            // 1.0.1 (N8): the files LeaveOutSetUp left out, .nfs and .nfa: they stay, so a new reading never takes their name
+            public HashSet<string> LeftOut = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         }
 
         /// One list read, as EnsureIndex saw it on the main thread and the index thread found it.
         public sealed class ListRead
         {
             public DateTime? Date;                  // the exact in-game date of the read, null: none
+            public DateTime? Start;                 // 1.0.1 (N1): the save's first day, null: not known (another FM build)
+            public bool OnScreen;                   // 1.0.1 (N1): FM's menu bar was there when the read started, or a real list was read again: a save is on screen
             public int DateFrom;                    // 1 FM's memory (the same before and after the scan), 2 FM's top bar
             public bool Partial;                    // the person table ended early (a later chunk didn't read)
             public int Gen;                         // MemReader.Generation the read belongs to
@@ -959,12 +968,30 @@ namespace FM27CAPA
             public uint[] Hash;
         }
 
-        static Career ReadCareer(string path)
+        static Career ReadCareer(string path) => ReadCareer(path, out _);
+
+        /// 1.0.1 (S34): locked = it is there but couldn't be opened, also not 0.1 s later (a virus scanner, backup or sync tool
+        /// has it): not the same as no career.bin, or one of another NFHub version / a damaged one (null, locked false).
+        static Career ReadCareer(string path, out bool locked)
         {
+            locked = false;
+            byte[] b = null;
+            for (int go = 0; b == null; go++)
+            {
+                try
+                {
+                    if (!File.Exists(path)) return null;
+                    b = File.ReadAllBytes(path);
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    if (go > 0) { locked = true; return null; }
+                    Thread.Sleep(100);
+                }
+                catch { return null; }
+            }
             try
             {
-                if (!File.Exists(path)) return null;
-                var b = File.ReadAllBytes(path);
                 if (b.Length < 19 || b[0] != 'N' || b[1] != 'F' || b[2] != 'H' || b[3] != 'C' || BitConverter.ToUInt16(b, 4) != Fmt) return null;
                 int n = b[18];
                 if (n > TipCount || b.Length != 19 + 8 * n) return null;
@@ -996,17 +1023,27 @@ namespace FM27CAPA
             return Fingerprints(kept, newest: false);
         }
 
+        /// Of `present` stored newgens found in this list, how many must be the same people for a match: max(6, 75%).
+        static int EnoughSame(int present) => Math.Max(6, (int)Math.Ceiling(0.75 * present));
+
         /// The career folder of this list: the one whose career.bin newgens are still here as the same people (most first).
         /// A match needs at least max(6, 75%) of the comparable ones the same, and at most 2 someone else.
+        /// 1.0.1 (M5): a folder whose readings are another career's is passed over (OtherCareer), and when no career.bin
+        /// matches, a folder that holds a reading of this very save line is taken (OwnReadings). The folder's readings are
+        /// loaded here (w.Files).
         static void MatchCareer(Work w)
         {
-            int dirs = 0, bestSame = -1, bestDiff = 0, bestStored = 0;
+            int locked = 0;
+            var dirs = new List<(string dir, uint id)>();
+            var hits = new List<(string dir, uint id, Career c, int same, int diff)>();
             foreach (var dir in Directory.GetDirectories(w.Root, "c_*"))
             {
                 var m = CareerName.Match(Path.GetFileName(dir));
                 if (!m.Success) continue;
-                dirs++;
-                var c = ReadCareer(Path.Combine(dir, "career.bin"));
+                uint id = uint.Parse(m.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                dirs.Add((dir, id));
+                var c = ReadCareer(Path.Combine(dir, "career.bin"), out bool isLocked);
+                if (isLocked) { locked++; Say($"history: c_{id:x8}'s career.bin can't be opened now (tried twice)"); }   // 1.0.1 (S34)
                 if (c == null) continue;
                 int present = 0, same = 0, diff = 0;
                 for (int k = 0; k < c.Uid.Length; k++)
@@ -1019,16 +1056,101 @@ namespace FM27CAPA
                     present++;
                     if (h.Value == c.Hash[k]) same++; else diff++;
                 }
-                if (same < Math.Max(6, (int)Math.Ceiling(0.75 * present)) || diff > 2 || same <= bestSame) continue;
-                bestSame = same;
-                bestDiff = diff;
-                bestStored = c.Uid.Length;
-                w.CareerDir = dir;
-                w.CareerId = uint.Parse(m.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture);
+                if (same < EnoughSame(present) || diff > 2) continue;
+                hits.Add((dir, id, c, same, diff));
             }
-            Say(w.CareerDir != null
-                ? $"history: career c_{w.CareerId:x8} (lowest newgens: {bestSame} same, {bestDiff} different of {bestStored} kept)"
-                : $"history: no career folder matches this save ({dirs} checked) - a new one is made at the first reading written");
+            foreach (var x in hits.OrderByDescending(x => x.same))   // (a stable sort: the first one listed on a tie, as before)
+            {
+                w.CareerDir = x.dir;
+                w.CareerId = x.id;
+                w.Known = x.c;
+                Say($"history: career c_{x.id:x8} (lowest newgens: {x.same} same, {x.diff} different of {x.c.Uid.Length} kept)");
+                LoadHeads(w);
+                if (!OtherCareer(w)) return;
+                w.CareerDir = null;
+                w.CareerId = 0;
+                w.Known = null;
+                w.Files.Clear();
+            }
+            // 1.0.1 (M5, S34): career.bin holds the newgens of the last save written, so another save's write or a lock can hide
+            // the folder - its own readings still prove it (CheckTips + CheckBody: the proof every reading needs anyway)
+            var own = new List<(string dir, uint id, Reading f)>();
+            foreach (var (dir, id) in dirs) foreach (var f in OwnReadings(dir, w.Li, ref locked)) own.Add((dir, id, f));
+            foreach (var (dir, id, f) in own.OrderByDescending(x => x.f.Tips.Same).ThenByDescending(x => x.f.Date))
+            {
+                if (!LoadBody(f, w.Li)) continue;
+                f.DropBody();
+                w.CareerDir = dir;
+                w.CareerId = id;
+                string bin = Path.Combine(dir, "career.bin");
+                bool there = File.Exists(bin);
+                w.KeepBin = there && ReadCareer(bin) == null;
+                Say($"history: career c_{id:x8} (found by its own reading {f.Name}: {f.Tips.Same} newest newgens the same; its career.bin " +
+                    $"{(!there ? "is missing" : w.KeepBin ? "can't be read" : "names other newgens")})");
+                LoadHeads(w);
+                return;
+            }
+            w.Locked = locked > 0;
+            Say($"history: no career folder matches this save ({dirs.Count} checked) - " +
+                (w.Locked ? $"{locked} history files can't be opened now, so no new one is made for this list" : "a new one is made at the first reading written"));
+        }
+
+        /// 1.0.1 (M5): the folder career.bin led to holds another career's readings. A few early newgens can be the same people
+        /// in two careers, and career.bin's others are then just absent: on 18 Dec 2026 a list dated Nov 2024 matched (11 of 11)
+        /// and took over a folder of Dec 2027 - Mar 2028 readings, whose own save no longer found it (it was read while FM was
+        /// still making another career: BeforePublishCa's first day, N1, stops those now). FM gives some of the
+        /// database's players other birth dates at every game start: 1.4% or more between two careers (the user's 6 careers,
+        /// pair by pair), none at all within one. So: no reading of the folder is this line's, and the nearest ones (4) all
+        /// differ in more than 0.5% of the players who aren't newgens (20 at least). An older save or a branch of the career
+        /// has other or fewer newgens, but the same birth dates: still its folder. Can't be told (no reading, a locked one,
+        /// GZip missing, hardly any of those players left): not another career, as before.
+        static bool OtherCareer(Work w)
+        {
+            // (the oldest first: the baseline and WriteRule read that body anyway)
+            foreach (var f in w.Files.Where(f => f.HeadOk).OrderBy(f => f.Date).ThenBy(f => f.Written).ToList())
+                if (LoadBody(f, w.Li) || f.Unavailable) return false;
+            var d = w.Ctx.Date ?? DateTime.MaxValue;
+            Reading far = null;
+            foreach (var f in w.Files.OrderBy(f => Math.Abs((f.Date - d).TotalDays)).Take(4))
+            {
+                LoadBody(f, w.Li);
+                f.DropBody();   // (only its counts are used from here)
+                if (f.Unavailable) return false;
+                if (f.Body.DbShared == 0) continue;   // damaged (renamed .bad), or nobody left to compare
+                if (f.Body.DbDobDiff < 20 || f.Body.DbDobDiff * 200L <= f.Body.DbShared) return false;
+                far ??= f;
+            }
+            if (far == null) return false;
+            Say($"history: c_{w.CareerId:x8} is another career's ({far.Name}: {far.Body.DbDobDiff:N0} of {far.Body.DbShared:N0} database players have another birth date) - not used for this save");
+            return true;
+        }
+
+        /// 1.0.1 (M5): a folder's CA readings whose newest newgens are in this list as the same people (as many as a career
+        /// match needs), newest name first; headers only (the caller checks the body). Any folder's: nothing is renamed or
+        /// changed here. One that can't be opened now counts in locked: it could be the proof, so no new folder is made.
+        static List<Reading> OwnReadings(string dir, ListIndex li, ref int locked)
+        {
+            var res = new List<Reading>();
+            try
+            {
+                foreach (var path in Directory.GetFiles(dir, "*.nfs").OrderByDescending(p => p, StringComparer.Ordinal))
+                {
+                    if (!MonthName.IsMatch(Path.GetFileName(path))) continue;
+                    Reading f;
+                    try { f = ReadHead(path, out _); }
+                    catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) { locked++; continue; }
+                    catch { continue; }
+                    if (f == null) continue;
+                    f.Tips = CheckTips(f, li);
+                    if (!f.Tips.Ok || f.Tips.Same < EnoughSame(f.Tips.Present)) continue;
+                    f.HeadOk = true;
+                    f.Path = path;
+                    f.Name = Path.GetFileName(path);
+                    res.Add(f);
+                }
+            }
+            catch { }
+            return res;
         }
 
         /// The career folder's readings (headers only, line-checked by their tips): CA readings into w.Files, or with attr
@@ -1160,8 +1282,11 @@ namespace FM27CAPA
         public static string WhyMisread => "the changes look wrong (FM update?)";
         public static string WhyFailed => "CA history failed for this list (see capa.log)";
         public static string WhySaveChanged => "another save was loaded while the list was read";
+        internal static string WhyLocked => "a history file is in use by another program";   // 1.0.1 (S34)
         public static string WhyNoDate => MonthlyRead ? "waiting for FM's exact in-game date"
             : "waiting for FM's exact in-game date - press Read again once FM's date shows";
+        /// 1.0.1 (N1): the list was read while FM still made the new game (HistState.NoDate).
+        public static string WhySetUp => "this list was read while FM was still making the game - press Read again";
         /// 0.10.28, the intake radar (HistInfo.IntakeWhy) without an anchor: no reading of this save before this list's date.
         public static string WhyIntakeNone =>
             "Nothing to count from yet: NFHub needs a reading of this save from an earlier in-game day. Play on a day or more, " +
@@ -1261,6 +1386,16 @@ namespace FM27CAPA
                     : "history: no exact in-game date for this list - no changes, nothing written");
                 string root = Root();
                 if (root == null) { h.State = HistState.NoFolder; h.Why = WhyNoFolder; h.SetSaved(-1, NotSaved(h.State)); return h; }
+                // 1.0.1 (N1): FM still makes the game while its date is before the save's first day: such a list has no newgens of
+                // its own yet and is no point of any career
+                if (ctx.Start.HasValue && ctx.Date.HasValue && FromSetUp(ctx.Date.Value, ctx.Start.Value, ctx.OnScreen))
+                {
+                    Say($"history: this list ({ctx.Date.Value:yyyy-MM-dd}) is from before the save's first day ({ctx.Start.Value:yyyy-MM-dd}) - no changes, nothing written");
+                    h.State = HistState.NoDate;
+                    h.Why = WhySetUp;
+                    h.SetSaved(-1, "read before the save's first day");
+                    return h;
+                }
                 var li = IndexOf(list, byUid);
                 if (li.Newgens < MinNewgens)
                 {
@@ -1271,9 +1406,11 @@ namespace FM27CAPA
                     return h;
                 }
                 var w = new Work { Ctx = ctx, Li = li, Root = root };
-                MatchCareer(w);
+                MatchCareer(w);   // 1.0.1 (M5): loads the folder's readings (headers) too: they say whose folder it is
                 h.CareerId = w.CareerId;
-                if (w.CareerDir != null) LoadHeads(w);
+                // 1.0.1 (N1): a reading of such a half-made list that an earlier NFHub wrote is left out (after the match: it still
+                // helps to prove whose folder it is; the file stays)
+                if (ctx.Start.HasValue) LeaveOutSetUp(w, w.Files, ctx.Start.Value, ctx.Date, "");
                 var D = ctx.Date;
                 var line = w.Files.Where(f => f.HeadOk && (!D.HasValue || f.Date <= D.Value)).ToList();
                 h.Readings = new HistInfo.ReadingSet(line.Count, line.Count > 0 ? line.Min(f => f.Date) : (DateTime?)null, line.Count > 0 ? line.Max(f => f.Date) : (DateTime?)null);
@@ -1370,6 +1507,38 @@ namespace FM27CAPA
 
         static void DropBodies(Work w) { foreach (var f in w.Files) f.DropBody(); }
 
+        /// 1.0.1 (N1): whether a list of this date is from FM making the game. FM does that at its database's date: 30 Nov 2024 for
+        /// a career from 13 Jul 2026, so a year or more before the first day it surely is. Nearer to it (28 Nov 2025 was seen too)
+        /// only while no save is on screen: every career has its own first day (13 Jul 2026, 9 Feb 2026 for one from Norway), so
+        /// one on screen before it was never seen, but should FM have such a career, it isn't left without a list.
+        internal static bool FromSetUp(DateTime date, DateTime start, bool onScreen) =>
+            date < start && (!onScreen || LongBefore(date, start));
+
+        internal static bool LongBefore(DateTime date, DateTime start) => date <= start.AddYears(-1);
+
+        /// 1.0.1 (N1, N8): the readings from before the save's first day are no part of the career: left out, never deleted. For a
+        /// list that is itself from before that day only those from long before it, as in FromSetUp.
+        static void LeaveOutSetUp(Work w, List<Reading> files, DateTime start, DateTime? list, string kind)
+        {
+            bool Before(Reading f) => list < start ? LongBefore(f.Date, start) : f.Date < start;   // (no exact date: the second)
+            var old = files.Where(Before).ToList();
+            if (old.Count == 0) return;
+            files.RemoveAll(Before);
+            foreach (var f in old) if (f.Path != null) w.LeftOut.Add(f.Path);
+            Say($"history: {old.Count} {kind}reading{(old.Count == 1 ? "" : "s")} in c_{w.CareerId:x8} from before the save's first day ({start:yyyy-MM-dd}) left out " +
+                $"({string.Join(", ", old.Take(3).Select(f => f.Date.ToString("yyyy-MM-dd")))}: read while FM was still making the game)");
+        }
+
+        /// The path of a new reading: <yyyy>-<MM>_<8 hex of the newest newgens>, or the next free number when a reading left out has
+        /// that name (1.0.1, N8: one from the days before the first day in the same month; the number is only ever a name).
+        static string NewPath(Work w, string dir, DateTime d, Reading r, string ext)
+        {
+            uint fp = TipsFp(r);
+            string At() => Path.Combine(dir, $"{d.Year:D4}-{d.Month:D2}_{fp:x8}{ext}");
+            while (w.LeftOut.Contains(At())) fp++;
+            return At();
+        }
+
         /// HistInfo.SaveWhy when there is nothing to write at all (no Work).
         internal static string NotSaved(HistState s) => s switch
         {
@@ -1391,6 +1560,7 @@ namespace FM27CAPA
             var ctx = w.Ctx;
             if (!ctx.Date.HasValue) return "no exact in-game date";
             if (ctx.Partial) return "partial read";
+            if (w.Locked) return WhyLocked;   // 1.0.1 (S34): never a second folder for a career whose own can't be read now
             var D = ctx.Date.Value;
             var newest = w.Files.Where(f => f.LineOk && f.Date <= D && (D - f.Date).TotalDays <= SameLineDays)
                                 .OrderByDescending(f => f.Date).ThenByDescending(f => f.Written).FirstOrDefault();
@@ -1409,6 +1579,8 @@ namespace FM27CAPA
                 if (f.LineOk) { first = f; break; }
             }
             if (first != null && sameMonth.Contains(first)) return "the first reading of this save is kept for its month";
+            // 1.0.1 (N8): then the first one can be from FM's set-up, and the career's real first one be in this month
+            if (sameMonth.Count > 0 && !ctx.Start.HasValue) return "this month's reading is kept: the save's first day isn't known";
             w.Replace = sameMonth.Where(f => f.BodyChecked && f.BodyOk && !f.Unavailable).ToList();
             return null;
         }
@@ -1496,6 +1668,7 @@ namespace FM27CAPA
             {
                 var li = w.Li;
                 if (w.CareerDir != null) LoadHeads(w, attr: true);
+                if (w.Ctx.Start.HasValue) LeaveOutSetUp(w, w.AttrFiles, w.Ctx.Start.Value, w.Ctx.Date, "attribute ");   // 1.0.1 (N1)
                 if (w.AttrFiles.Count > 0)
                 {
                     int after = w.AttrFiles.Count(f => f.Date > d0), other = w.AttrFiles.Count(f => !f.HeadOk && f.Date <= d0);
@@ -1606,6 +1779,7 @@ namespace FM27CAPA
             }
             w.AttrFirstFile = first;
             if (ctx.Partial) return "partial read";
+            if (w.Locked) return WhyLocked;   // 1.0.1 (S34): it would make the folder
             var newest = w.Files.Concat(w.AttrFiles).Where(f => f.LineOk && f.Date <= D && (D - f.Date).TotalDays <= SameLineDays)
                                 .OrderByDescending(f => f.Date).ThenByDescending(f => f.Written).FirstOrDefault();
             if (newest != null && w.Li.Kept * 10L < newest.Players * 9L)
@@ -1618,6 +1792,7 @@ namespace FM27CAPA
             if (sameMonth.Any(f => f.Date == D)) return "same date already kept";
             if (sameMonth.Any(f => f.Date > D)) return "a later attribute reading of this month is kept";
             if (sameMonth.Contains(first)) return "the first attribute reading of this save is kept for its month";
+            if (sameMonth.Count > 0 && !ctx.Start.HasValue) return "this month's attribute reading is kept: the save's first day isn't known";   // 1.0.1 (N8): as in WriteRule
             w.AttrReplace = sameMonth.Where(f => f.BodyChecked && f.BodyOk && !f.Unavailable).ToList();
             return null;
         }
@@ -1672,8 +1847,7 @@ namespace FM27CAPA
                 if (fresh) (dir, id) = NewCareer(w.Root, low);
                 else Directory.CreateDirectory(dir);   // 0.10.28: removed by hand since BeforePublish matched it
                 if (!_tmpSwept) { _tmpSwept = true; SweepTmp(w.Root); SweepTmp(dir); }
-                string name = $"{D.Year:D4}-{D.Month:D2}_{TipsFp(r):x8}.nfs";
-                string path = Path.Combine(dir, name);
+                string path = NewPath(w, dir, D, r, ".nfs"), name = Path.GetFileName(path);
                 if (File.Exists(path) && !w.Replace.Any(f => string.Equals(f.Path, path, StringComparison.OrdinalIgnoreCase)))
                 {
                     h.SetSaved(-1, "a reading of that name is kept");
@@ -1694,12 +1868,17 @@ namespace FM27CAPA
                     if (string.Equals(f.Path, path, StringComparison.OrdinalIgnoreCase)) { replaced++; continue; }
                     try { File.Delete(f.Path); replaced++; } catch { }
                 }
-                WriteAtomic(Path.Combine(dir, "career.bin"), CareerBytes(id, DateTime.UtcNow.Ticks, low));
+                // 1.0.1 (M5): career.bin rolls along one save line only. When no reading of the folder is this line's (an older
+                // save or a branch of the career), the newgens it had stay in it: with this list's instead, the save that made
+                // the folder would no longer be recognised. This line's next reading finds this one and rolls it on
+                if (w.Known != null && w.Files.Count > 0 && !w.Files.Any(f => f.LineOk))
+                    low = w.Known.Uid.Zip(w.Known.Hash, (u, hs) => (u, hs)).ToList();
+                if (!w.KeepBin) WriteAtomic(Path.Combine(dir, "career.bin"), CareerBytes(id, DateTime.UtcNow.Ticks, low));
                 if (fresh) { w.CareerDir = dir; w.CareerId = id; }   // 0.10.28: the attribute reading goes beside it
                 if (fresh) CapCareers(w.Root, dir);
                 // 0.10.28: retention counts from this list's date and never takes the reading just written; the readings
                 // the FILTERS note counts are the ones still on disk
-                var gone = Retention(dir, D, path);
+                var gone = Retention(dir, D, path, w.Ctx.Start, w.LeftOut);
                 int removed = gone.Count;
                 var kept = w.Files.Where(f => f.LineOk && f.Date <= D && !w.Replace.Contains(f) && !gone.Contains(f.Path)).Select(f => f.Date).Append(D).ToList();
                 h.Readings = new HistInfo.ReadingSet(kept.Count, kept.Min(), kept.Max());
@@ -1742,8 +1921,7 @@ namespace FM27CAPA
                 if (fresh) { low = LowestNewgens(w.Li); (dir, id) = NewCareer(w.Root, low); }
                 else Directory.CreateDirectory(dir);
                 if (!_tmpSwept) { _tmpSwept = true; SweepTmp(w.Root); SweepTmp(dir); }
-                string name = $"{D.Year:D4}-{D.Month:D2}_{TipsFp(r):x8}.nfa";
-                string path = Path.Combine(dir, name);
+                string path = NewPath(w, dir, D, r, ".nfa"), name = Path.GetFileName(path);
                 if (File.Exists(path) && !w.AttrReplace.Any(f => string.Equals(f.Path, path, StringComparison.OrdinalIgnoreCase)))
                 {
                     NotAttr(h, w, "an attribute reading of that name is kept", firstHere, log: false);
@@ -1800,7 +1978,8 @@ namespace FM27CAPA
         /// (a later point of the career, never touched), the folder's first month, this line's first one, the baseline in
         /// use and with window W > 0 the newest W + 2 months of this line up to D. Of the rest only those whose body proved
         /// THIS line go (stricter than the CA rule: at window 0 the other .nfa files up to D are other save lines'
-        /// baselines). The 36-month CA rule never touches them. Returns the paths deleted.
+        /// baselines). The 36-month CA rule never touches them. Without the save's first day nothing goes (as in Retention).
+        /// Returns the paths deleted.
         internal static HashSet<string> AttrRetention(Work w, string dir, DateTime D, string justWritten, int months)
         {
             var gone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -1810,7 +1989,7 @@ namespace FM27CAPA
                 var m = AttrName.Match(Path.GetFileName(p));
                 if (m.Success) keys.Add(int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) * 12 + int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture) - 1);
             }
-            if (keys.Count == 0 || w.AttrFiles == null) return gone;
+            if (keys.Count == 0 || w.AttrFiles == null || !w.Ctx.Start.HasValue) return gone;
             static int Key(DateTime d) => d.Year * 12 + d.Month - 1;
             int folderFirst = keys.Min(), dKey = Key(D);
             var files = w.AttrFiles.Where(f => f.Path != null && !string.Equals(f.Path, justWritten, StringComparison.OrdinalIgnoreCase) && File.Exists(f.Path)).ToList();
@@ -1917,9 +2096,11 @@ namespace FM27CAPA
         /// Retention after a write dated D (0.10.28: counted from D, not from the folder's newest month, so an older save
         /// of the career - another branch, or one loaded on purpose - builds a history of its own): kept are every month
         /// after D's (a later point of the career: never touched), the newest 36 months up to D's, and the folder's first
-        /// month; older readings go, never justWritten. Only names <yyyy>-<MM>_<8 hex>.nfs are ever deleted. Returns the
-        /// paths deleted.
-        internal static HashSet<string> Retention(string dir, DateTime D, string justWritten)
+        /// month (1.0.1, N1: also the first one not before the save's first day, a reading left out not counted); older readings go, never justWritten.
+        /// Without that day (an FM build NFHub doesn't know) nothing goes (1.0.1, N8): the folder's first month can be a reading
+        /// from FM's set-up, and the career's real first one would be deleted; the next write that knows the day catches up. Only
+        /// names <yyyy>-<MM>_<8 hex>.nfs are ever deleted. Returns the paths deleted.
+        internal static HashSet<string> Retention(string dir, DateTime D, string justWritten, DateTime? start = null, HashSet<string> leftOut = null)
         {
             var gone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var files = new List<(string path, int key)>();
@@ -1932,8 +2113,13 @@ namespace FM27CAPA
             if (files.Count == 0) return gone;
             int dKey = D.Year * 12 + D.Month - 1;
             var upToD = files.Select(x => x.key).Where(k => k <= dKey).Distinct().OrderByDescending(k => k).ToList();
-            if (upToD.Count <= KeepMonths) return gone;
-            var keep = new HashSet<int>(upToD.Take(KeepMonths)) { files.Min(x => x.key) };
+            if (upToD.Count <= KeepMonths || !start.HasValue) return gone;
+            int sKey = start.Value.Year * 12 + start.Value.Month - 1;
+            var keep = new HashSet<int>(upToD.Take(KeepMonths))
+            {
+                files.Min(x => x.key),
+                files.Where(x => x.key >= sKey && leftOut?.Contains(x.path) != true).Select(x => x.key).DefaultIfEmpty(sKey).Min()
+            };
             foreach (var (p, key) in files)
             {
                 if (key > dKey || keep.Contains(key) || string.Equals(p, justWritten, StringComparison.OrdinalIgnoreCase)) continue;

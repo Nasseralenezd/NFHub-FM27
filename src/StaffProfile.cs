@@ -569,9 +569,14 @@ namespace FM27CAPA
             }
         }
 
+        static VisualElement _floatSeen;   // 1.0.1 (S31): FloatingLayer's, only when it isn't a child of the root
+        static float _floatNext;
+
         /// FM's floating layer (#FloatingElement): a child of the main document's root, looked for there first (a query
         /// would walk the whole screen first, every pass, with no card open).
-        static VisualElement FloatingLayer(VisualElement root)
+        /// 1.0.1 (S31): also for the player card's mini pitch (Hub.TipPitchTick, 5 times a second). Not a child of the root
+        /// (never seen): the one found by a walk is kept while it is in FM's tree, and a missing one is looked for once a second.
+        internal static VisualElement FloatingLayer(VisualElement root)
         {
             int n = root.hierarchy.childCount;
             for (int i = n - 1; i >= 0; i--)
@@ -579,7 +584,11 @@ namespace FM27CAPA
                 var c = root.hierarchy.ElementAt(i);
                 if (!(c is null) && c.name == "FloatingElement") return c;
             }
-            return Ui.Q(root, "FloatingElement", null);
+            if (Ui.Attached(_floatSeen)) return _floatSeen;
+            float now = Time.realtimeSinceStartup;
+            if (now < _floatNext) return null;
+            _floatNext = now + 1f;
+            return _floatSeen = Ui.Q(root, "FloatingElement", null);
         }
 
         /// The card's big name (class fm-universe-regular-18px in the card's header), from the card around the tile.

@@ -68,13 +68,17 @@ namespace FM27CAPA
             left.Add(_modeStaff);
             _modeClub = Btn("CLUB", () => SetMode(2), -1f, 13f);
             left.Add(_modeClub);
+            _modeList = Btn("LIST", () => SetMode(3), -1f, 13f);   // 1.0.1: the user's own list (HubList.cs)
+            left.Add(_modeList);
+            _modeNote = Btn("NOTE", ToggleNote, -1f, 13f);   // 1.0.1: the user's note, over the list (HubNote.cs)
+            left.Add(_modeNote);
             left.Add(BuildGenderTabs());   // MEN / WOMEN / ALL (0.10.8)
             _refreshers.Add(PaintModes);
             _refreshers.Add(PaintPresets);
             _refreshers.Add(ShowModeSections);   // players-only / staff-only parts, column titles
 
             _name = new TextField { name = "nfhub-name" };
-            _name.style.width = new StyleLength(260f);
+            _name.style.width = new StyleLength(160f);   // 1.0.1: was 260: LIST took 46 px, NOTE 54 (the bar has none to spare with MEN / WOMEN / ALL)
             _name.style.fontSize = new StyleLength(14f);
             _name.style.color = new StyleColor(Txt);
             StyleInput(_name);
@@ -126,6 +130,9 @@ namespace FM27CAPA
             var rowsLabel = Th.Text("ROWS", 11f, Dim, true);
             Ui.Margin(rowsLabel, 0f, 0f, 6f, 0f);
             right.Add(rowsLabel);
+            _pagerParts.Clear();
+            _pagerDim = false;
+            _pagerParts.Add(rowsLabel);
             _pageSizeBtns.Clear();
             foreach (var size in PageSizes)
             {
@@ -133,22 +140,33 @@ namespace FM27CAPA
                 var b = Btn(sz.ToString(), () => SetPageSize(sz), 44f, 12f);
                 Ui.Margin(b, 0f, 0f, 4f, 0f);
                 _pageSizeBtns.Add((sz, b));
+                _pagerParts.Add(b);
                 right.Add(b);
             }
             _refreshers.Add(PaintPageSizes);
             var gap = new VisualElement();
             gap.style.width = new StyleLength(14f);
             right.Add(gap);
-            right.Add(PageArrow(false));
+            var prevPage = PageArrow(false);
+            right.Add(prevPage);
             _pageLabel = Th.Text("1 / 1", 13f, Txt, true);
             _pageLabel.style.width = new StyleLength(80f);
             _pageLabel.style.unityTextAlign = new StyleEnum<TextAnchor>(TextAnchor.MiddleCenter);
             right.Add(_pageLabel);
-            right.Add(PageArrow(true));
+            var nextPage = PageArrow(true);
+            right.Add(nextPage);
+            _pagerParts.Add(prevPage);
+            _pagerParts.Add(_pageLabel);
+            _pagerParts.Add(nextPage);
             Button look = null;   // Skin / Classic, for the next game start (0.10.0)
             look = Btn(Th.LookButtonText(), () => { Th.ToggleLook(); if (!(look is null)) look.text = Th.LookButtonText(); }, -1f, 11f);
             right.Add(BuildUpdateButton());   // 0.10.9: check GitHub for an update now
-            Ui.Margin(look, 16f, 0f, 0f, 0f);
+            // 1.0.1: Faster Continue on / off (ContinueBoost.cs, config FasterContinue): lit while on
+            _fastBtn = Btn(FastText(), ToggleFastContinue, -1f, 11f);
+            Ui.Margin(_fastBtn, 16f, 0f, 0f, 0f);
+            right.Add(_fastBtn);
+            _refreshers.Add(PaintFastContinue);
+            Ui.Margin(look, 8f, 0f, 0f, 0f);
             right.Add(look);
             var close = Btn("✕  Close", CloseButton);
             Ui.Margin(close, 16f, 0f, 0f, 0f);
@@ -178,7 +196,63 @@ namespace FM27CAPA
             Th.Input(input);
         }
 
+        static Button _fastBtn;
+        // 1.0.1 (S25): the full words only where the top bar has room for them; short at 1,920 px (about 40 px to spare without
+        // this button) and while COMPARE (n) shows. FM shows no tooltips of ours, so the short text is the exception
+        const float FastWideFrom = 2000f;
+        static string FastText() => (FastHasRoom() ? "FAST CONTINUE: " : "FAST: ") + (ContinueBoost.Enabled ? "ON" : "OFF");
+
+        /// NFHub's own width: FM's screen less where NFHub starts (a skin's side column, PagePlace). Unknown: no room.
+        static bool FastHasRoom()
+        {
+            try
+            {
+                if (_cmpOpen || _cmpN > 0) return false;   // COMPARE (n) shows
+                var main = _tree?.parent;
+                return !(main is null) && main.worldBound.width - _tree.style.left.value.value >= FastWideFrom;
+            }
+            catch { return false; }
+        }
+
+        static void ToggleFastContinue()
+        {
+            try
+            {
+                bool on = !ContinueBoost.Enabled;
+                if (Plugin.FasterContinue != null) Plugin.FasterContinue.Value = on;   // SettingChanged switches ContinueBoost
+                else ContinueBoost.SetEnabled(on);
+            }
+            catch (Exception e) { Log.ErrOnce("NFHub fast continue switch", e); }
+            PaintFastContinue();
+        }
+
+        static void PaintFastContinue()
+        {
+            if (_fastBtn is null) return;
+            bool on = ContinueBoost.Enabled;
+            var t = FastText();
+            if (_fastBtn.text != t) _fastBtn.text = t;
+            if (Th.Skin) Th.Tab(_fastBtn, on); else PaintChip(_fastBtn, on);
+            _fastBtn.tooltip = on ? "Faster Continue is on: FM's frame cap is lifted while it processes. Click to turn it off."
+                                  : "Faster Continue is off. Click to turn it on.";
+        }
+
         static readonly List<(int size, Button btn)> _pageSizeBtns = new();
+
+        // 1.0.1 (N2): ROWS and the page arrows are for the list: they do nothing (GoPage, SetPageSize) and look it while a
+        // player / staff page, Compare or FILTERS covers it (a page's own ‹ › stay as they are)
+        static readonly List<VisualElement> _pagerParts = new();
+        static bool _pagerDim;
+        static bool ListCovered => DetailOpen || CompareOpen || NoteOpen || FilterPanelOpen;
+
+        /// From Hub.Tick, every frame: the opacity is set only when it changes.
+        static void PaintPager()
+        {
+            bool dim = ListCovered;
+            if (dim == _pagerDim) return;
+            _pagerDim = dim;
+            foreach (var e in _pagerParts) e.style.opacity = new StyleFloat(dim ? 0.4f : 1f);
+        }
 
         static void PaintPageSizes()
         {
@@ -189,9 +263,11 @@ namespace FM27CAPA
         static void PaintModes()
         {
             void Paint(Button b, bool on) { if (b is null) return; if (Th.Skin) Th.Tab(b, on); else PaintChip(b, on); }
-            Paint(_modePlayers, ModeOf == 0);
-            Paint(_modeStaff, ModeOf == 1);
-            Paint(_modeClub, ModeOf == 2);
+            Paint(_modePlayers, ModeOf == 0 && !_noteOpen);   // 1.0.1: NOTE over a list: NOTE is the lit one
+            Paint(_modeStaff, ModeOf == 1 && !_noteOpen);
+            Paint(_modeClub, ModeOf == 2 && !_noteOpen);
+            Paint(_modeList, ModeOf == 3 && !_noteOpen);
+            Paint(_modeNote, _noteOpen);
             _paintedNationJob = NationJob;
             if (!(_modeClub is null)) { var t = NationJob ? "NATION" : "CLUB"; if (_modeClub.text != t) _modeClub.text = t; }   // 0.10.19: a national-team manager's list
         }
@@ -263,8 +339,10 @@ namespace FM27CAPA
                 if (i == _moreChip) { OpenFilterPanel(); return; }
                 var a = _chipActions[i];
                 if (a == null) return;
+                string was = HeadSig();   // 1.0.1 (M3)
                 a();
                 FiltersChanged("chip");
+                HeadChanged(was, "chip");
             }
             catch (Exception e) { Log.Err("NFHub chip", e); }
         }
@@ -278,8 +356,46 @@ namespace FM27CAPA
             RebuildChips();
         }
 
+        // 1.0.1 (M3): the head (top bar, presets, chips) stays clickable over a player / staff page and over Compare. A click or
+        // a name typed there that changes the list shows the new list, as FILTERS' Done does; before, only the count and
+        // the chips moved and the list changed unseen behind the page. (Not in FiltersChanged: FILTERS and the tabs use it too.)
+        static int _headLogs;
+
+        /// What the list is made from: the mode, MEN / WOMEN / ALL, the filters and the sort (a preset sets it).
+        static string HeadSig() => PanelSig() + "|" + _sort + (_desc ? "d" : "a");
+
+        /// After a click in the head: was = HeadSig() before it. Nothing changed: the page or Compare stays.
+        static void HeadChanged(string was, string why)
+        {
+            if (HeadSig() != was) ShowNewList(why);
+        }
+
+        /// Compare and the page in front of the list go. Not while FILTERS is open: DoneFilterPanel decides then (_panelSig).
+        static void ShowNewList(string why)
+        {
+            if (FilterPanelOpen) return;
+            CloseCompare(why);
+            DropHeldPage();
+            if (!DetailOpen) return;
+            CloseDetail();
+            UpdateStatus();
+            if (_headLogs++ < 20) Log.W($"NFHub {why}: the list changed - the new list (the page closed)");
+        }
+
+        /// 1.0.1 (M3): the tab's page that still waits for the player list goes too (as JumpTab): it would open over the new list.
+        static void DropHeldPage()
+        {
+            if (!_tabPageHeld || DetailOpen) return;
+            _tabPageHeld = false;
+            _tabPageWaits = false;
+            ShownTab.DetailIdx = -1;
+            ShownTab.DetailRef = null;
+            PaintTabs();
+        }
+
         static void ClearAllFilters()
         {
+            string was = HeadSig();   // 1.0.1 (M3)
             F = NewFilters();
             MyApplied(null);   // review R2-1: no own preset applied any more
             if (_staffMode && _sort is SortKey.Role or SortKey.Training) SetSort(SortKey.CA, true);
@@ -288,6 +404,7 @@ namespace FM27CAPA
             if (!_staffMode && _sort == SortKey.CaChange) SetSort(RoleOffSort, true);   // 0.10.28: and CA change
             _logQuery = "filters cleared";
             FiltersChanged("clear all");
+            HeadChanged(was, "clear all");
         }
 
         static void RebuildChips()
@@ -418,8 +535,8 @@ namespace FM27CAPA
             {
                 if (keys[j] == null || mins[j] <= 0) continue;
                 int sj = j;
-                l.Add((AttrName(keys[j]) + (!_staffMode && LowerIsBetter(keys[j]) ? $" ≤ {mins[j]}" : $" {mins[j]}+"),
-                       () => { var k = _staffMode ? F.StaffAttrKey : F.AttrKey; var m = _staffMode ? F.StaffAttrMin : F.AttrMin; k[sj] = null; m[sj] = 0; }));
+                l.Add((AttrName(keys[j]) + (!_staffMode && LowerIsBetter(keys[j]) ? $" ≤ {mins[j]}" : $" {mins[j]}+") + (SlotAtPa(f, j) ? " at PA" : ""),
+                       () => ClearSlot(sj)));
             }
             return l;
         }
@@ -456,8 +573,10 @@ namespace FM27CAPA
                 var v = _name.value ?? "";
                 if (v != F.Name) { F.Name = v; _dirty = true; }
             }
-            bool back = _panelOverPage && DetailOpen && PanelSig() == _panelSig;
+            bool back = DetailOpen && PanelSig() == _panelSig;   // 1.0.1 (M3): also a page that came back under the screen (it waited for the list)
+            bool changed = PanelSig() != _panelSig;
             CloseFilterPanel();
+            if (changed) DropHeldPage();   // 1.0.1 (M3)
             if (!DetailOpen) return;
             if (back) { Log.W("NFHub filters closed, nothing changed: back to the page"); return; }
             CloseDetail();
@@ -695,7 +814,7 @@ namespace FM27CAPA
             ("Wonderkids", () => { F.AgeMax = 21; F.PaMin = 160; SetSort(SortKey.PA, true); }),
             // 0.10.22: the best young players FM made in the save, by true PA (no PA floor: early in a save there are few)
             ("Young newgens", () => { F.Newgens = true; F.AgeMax = 21; SetSort(SortKey.PA, true); }),
-            // 0.10.28, the intake radar (HubIntake.cs): newgens FM made since last month's reading, best PA first; the top bar's
+            // 0.10.28, the intake radar (HubIntake.cs): newgens of 16 or younger (1.0.1, M1) FM made since last month's reading, best PA first; the top bar's
             // note opens it as a tab (FILTERS only, like the Risers presets; in CLUB the club's own)
             (IntakePreset, () => { F.Intake = true; SetSort(SortKey.PA, true); }),
             ("Hidden gems", () => { F.AgeMax = 23; F.CaMax = 130; F.PaMin = 150; SetSort(SortKey.Growth, true); }),
@@ -735,7 +854,7 @@ namespace FM27CAPA
                                                 "Best managers", "Top coaches", "Top scouts", "Young talents" };
 
         /// A preset's attribute slot (players): key with its minimum (its maximum for "lower is better" ones).
-        static void SetAttr(int slot, string key, int value) { F.AttrKey[slot] = key; F.AttrMin[slot] = value; }
+        static void SetAttr(int slot, string key, int value) { F.AttrKey[slot] = key; F.AttrMin[slot] = value; F.AttrPa[slot] = false; }
 
         // ---- personality (0.9.22)
 
@@ -813,6 +932,7 @@ namespace FM27CAPA
                     if (lights) _presetSig[lb] = FilterSig(F);
                     _logQuery = "preset " + lb;
                     FiltersChanged("preset");
+                    ShowNewList("preset");   // 1.0.1 (M3): clickable over a page; the lit one too - the list goes to page 1 anyway
                 });
                 if (compact) BasicsChip(b);   // 0.10.29 (BASICS B)
                 else Ui.Margin(b, 0f, 0f, 6f, 6f);
@@ -870,7 +990,7 @@ namespace FM27CAPA
             foreach (var x in f.Leagues.OrderBy(x => x)) s.Append(x).Append(',');
             s.Append('|');
             foreach (var x in f.Pos) s.Append(x ? '1' : '0');
-            for (int j = 0; j < f.AttrKey.Length; j++) s.Append('|').Append(f.AttrKey[j]).Append(':').Append(f.AttrMin[j]);
+            for (int j = 0; j < f.AttrKey.Length; j++) s.Append('|').Append(f.AttrKey[j]).Append(':').Append(f.AttrMin[j]).Append(f.AttrKey[j] != null && f.AttrPa[j] ? "p" : "");   // 1.0.1: at PA (now = no trace)
             for (int j = 0; j < f.StaffAttrKey.Length; j++) s.Append('|').Append(f.StaffAttrKey[j]).Append(':').Append(f.StaffAttrMin[j]);
             return s.ToString();
         }
@@ -1131,6 +1251,9 @@ namespace FM27CAPA
             return res;
         }
 
+        /// The tree follows MEN / WOMEN / ALL, but for LIST (1.0.1): it can hold both, and has no such switch.
+        static bool TreeGenderOk(bool female) => _listMode || GenderOk(female);
+
         static void BuildTreeItems()
         {
             _treeItems.Clear();
@@ -1141,7 +1264,7 @@ namespace FM27CAPA
             // MEN / WOMEN / ALL (0.10.8): only the leagues and clubs of the chosen kind (a nation without any can't open)
             foreach (var key in leaguesOf.Keys.ToList())
             {
-                leaguesOf[key].RemoveAll(l => !GenderOk(l.Female));
+                leaguesOf[key].RemoveAll(l => !TreeGenderOk(l.Female));
                 if (leaguesOf[key].Count == 0) leaguesOf.Remove(key);
             }
             string q = Fold((_filterSearch?.value ?? "").Trim());
@@ -1149,7 +1272,7 @@ namespace FM27CAPA
             void Note(string t) { if (!Full()) _treeItems.Add(new TreeItem { Kind = TreeKind.Note, Text = t }); }
             void AddClub(ClubInfo c, int depth, bool withLeague)
             {
-                if (c == null || Full() || !GenderOk(c.Female)) return;
+                if (c == null || Full() || !TreeGenderOk(c.Female)) return;
                 _treeItems.Add(new TreeItem
                 {
                     Kind = TreeKind.Club, Id = c.Id, Depth = depth, Count = c.Players, Picked = F.Clubs.Contains(c.Id),
@@ -1159,7 +1282,7 @@ namespace FM27CAPA
             }
             void AddLeague(LeagueInfo l, int depth, bool withNation)
             {
-                if (Full() || !GenderOk(l.Female)) return;
+                if (Full() || !TreeGenderOk(l.Female)) return;
                 bool open = _openLeagues.Contains(l.Id);
                 _treeItems.Add(new TreeItem
                 {
@@ -1201,7 +1324,8 @@ namespace FM27CAPA
                     var ls = (MemReader.Leagues ?? Array.Empty<LeagueInfo>()).Where(l => l.Search.Contains(q) && leaguesOf.TryGetValue(l.Nation, out var nl) && nl.Contains(l))
                         .Take(TreeLeagueMatches).ToList();
                     if (ls.Count > 0) { Note("LEAGUES"); foreach (var l in ls) AddLeague(l, 0, true); }
-                    var cs = (MemReader.Clubs ?? Array.Empty<ClubInfo>()).Where(c => c.Search.Contains(q)).Take(TreeClubMatches).ToList();   // strongest first
+                    // strongest first; 1.0.1 (S8): MEN / WOMEN before the cut (the other gender's clubs filled the places)
+                    var cs = (MemReader.Clubs ?? Array.Empty<ClubInfo>()).Where(c => c.Search.Contains(q) && TreeGenderOk(c.Female)).Take(TreeClubMatches).ToList();
                     if (cs.Count > 0) { Note("CLUBS"); foreach (var c in cs) AddClub(c, 0, true); }
                 }
                 if (_treeItems.Count == 0) Note("nothing matches FIND");
@@ -1363,6 +1487,9 @@ namespace FM27CAPA
         {
             var c = FilterColumn("ATTRIBUTES", 440f);
             c.Add(Th.Text("your filters (up to 6) - a minimum on FM's 1-20 scale", 11f, Dim));
+            var what = Th.Text("CA = the value now  ·  PA = what the player could reach (an estimate)", 11f, Dim);   // 1.0.1
+            _playerOnly.Add(what);
+            c.Add(what);
             for (int j = 0; j < AttrSlots; j++) c.Add(AttrSlot(j));
             _attrNote = Th.Text("", 11f, Th.Hex("#F0A04B"));
             c.Add(_attrNote);
@@ -1410,11 +1537,29 @@ namespace FM27CAPA
             row.style.height = new StyleLength(30f);
             Ui.Margin(row, 0f, 3f, 0f, 0f);
             var name = Th.Text("", 13f, Txt, true);
-            name.style.width = new StyleLength(220f);
+            name.style.width = new StyleLength(AttrNameW);
+            name.style.flexShrink = new StyleFloat(0f);
             row.Add(name);
+            // 1.0.1 (the user drew "CA or PA" here): does the minimum count now or at his PA? For players' attributes that grow
+            var when = new VisualElement();
+            Ui.Row(when, center: false);
+            when.style.alignItems = new StyleEnum<Align>(Align.Stretch);   // as ChoiceBar's joined buttons
+            when.style.width = new StyleLength(AttrWhenW);
+            when.style.flexShrink = new StyleFloat(0f);
+            Ui.Margin(when, 0f, 0f, AttrWhenGap, 0f);
+            var sides = new Button[2];
+            for (int i = 0; i < 2; i++)
+            {
+                bool pa = i == 1;
+                sides[i] = Btn(pa ? "PA" : "CA", () => SetSlotAtPa(j, pa), -1f, 12f);
+                JoinedButton(sides[i], -1f, ChoiceBarH);
+                when.Add(sides[i]);
+            }
+            PaintJoined(sides, -1, true);
+            row.Add(when);
             var stepper = Stepper(() => SlotMins[j], v => SlotMins[j] = v, 1, 1, 20);
             row.Add(stepper);
-            var remove = Btn("✕", () => { SlotKeys[j] = null; SlotMins[j] = 0; FiltersChanged("attribute removed"); }, 30f, 12f);
+            var remove = Btn("✕", () => { ClearSlot(j); FiltersChanged("attribute removed"); }, 30f, 12f);
             Ui.Margin(remove, 8f, 0f, 0f, 0f);
             row.Add(remove);
             _refreshers.Add(() =>
@@ -1423,10 +1568,32 @@ namespace FM27CAPA
                 bool on = k != null;
                 name.text = on ? AttrName(k) + (!_staffMode && LowerIsBetter(k) ? "  (at most)" : "") : "—";
                 name.style.color = new StyleColor(on ? Txt : Dim);
+                bool grows = on && !_staffMode && Model.Grows(k);
+                when.style.display = new StyleEnum<DisplayStyle>(grows ? DisplayStyle.Flex : DisplayStyle.None);
+                name.style.width = new StyleLength(grows ? AttrNameW - AttrWhenW - AttrWhenGap : AttrNameW);   // the − / + stay in line
+                if (grows) PaintJoined(sides, F.AttrPa[j] ? 1 : 0, true);
                 stepper.style.display = new StyleEnum<DisplayStyle>(on ? DisplayStyle.Flex : DisplayStyle.None);
                 remove.style.display = new StyleEnum<DisplayStyle>(on ? DisplayStyle.Flex : DisplayStyle.None);
             });
             return row;
+        }
+
+        const float AttrNameW = 220f, AttrWhenW = 76f, AttrWhenGap = 12f;
+
+        /// 1.0.1: slot j's minimum counts at his PA (players, an attribute that grows).
+        static bool SlotAtPa(Filters f, int j) => !_staffMode && f.AttrPa[j] && Model.Grows(f.AttrKey[j]);
+
+        static void SetSlotAtPa(int j, bool pa)
+        {
+            try { F.AttrPa[j] = pa; FiltersChanged(pa ? "attribute at PA" : "attribute now"); }
+            catch (Exception e) { Log.ErrOnce("NFHub attribute CA / PA", e); }
+        }
+
+        static void ClearSlot(int j)
+        {
+            SlotKeys[j] = null;
+            SlotMins[j] = 0;
+            if (!_staffMode) F.AttrPa[j] = false;
         }
 
         static string[] SlotKeys => _staffMode ? F.StaffAttrKey : F.AttrKey;
@@ -1442,6 +1609,7 @@ namespace FM27CAPA
                 if (free < 0) { _attrNote.text = Th.G("All 6 slots are used - remove one first (✕)."); return; }
                 keys[free] = key;
                 SlotMins[free] = !_staffMode && LowerIsBetter(key) ? 8 : 12;
+                if (!_staffMode) F.AttrPa[free] = false;   // now, until the user says PA
                 _attrNote.text = "";
                 FiltersChanged("attribute added");
             }

@@ -94,8 +94,9 @@ namespace FM27CAPA
             bool newSort = s == null || s.Src != src.Pointer || s.Count != n || s.Ca != ca || s.Asc != asc;
             if (newSort || s.IdxVer != ver)
             {
-                // sort keys as fresh as the numbers in the cells: an index over a minute old is rebuilt in
-                // the background (~1 s); its new version then re-sorts once more
+                // sort keys as fresh as the numbers in the cells: Compute reads them live (1.0.1, S4). The list itself is read
+                // again here only with RereadListMinutes set (0, the default and the user's wish: only on a save load, in a
+                // new in-game month or with Read again); its new version then re-sorts once more
                 if (newSort) MemReader.RefreshIndexIfOlderThan(60);
                 s = Compute(src, idx, n, ca, asc, ver);
                 _state[tp] = s;
@@ -194,6 +195,11 @@ namespace FM27CAPA
                 pos[i] = k;
             }
             int resolved = 0;
+            // 1.0.1 (S4): the numbers as they are now, as in the cells; the list can be weeks old in the game. One read per
+            // row, once per sort (10,000 rows: about 5 ms in a test outside FM; the log line below says what it took), no more
+            // after 20 ms: then the list's own numbers, as for a player who can't be read now
+            int live = 0;
+            long liveTicks = 0, liveMax = System.Diagnostics.Stopwatch.Frequency / 50;
             string itemType = null;
             var ids = new int[n];
             s.Ids = ids;
@@ -211,14 +217,22 @@ namespace FM27CAPA
                     ids[i] = index;
                     var pi = index >= 0 ? MemReader.ByIndex(index) : null;
                     if (pi == null) continue;
-                    key[i] = ca ? pi.Rec.CA : pi.Rec.PA;
-                    key2[i] = ca ? pi.Rec.PA : pi.Rec.CA;
+                    var rec = pi.Rec;
+                    if (liveTicks < liveMax)
+                    {
+                        long t0 = System.Diagnostics.Stopwatch.GetTimestamp();
+                        var r = MemReader.ReadNow(pi);
+                        liveTicks += System.Diagnostics.Stopwatch.GetTimestamp() - t0;
+                        if (r != null) { rec = r; live++; }
+                    }
+                    key[i] = ca ? rec.CA : rec.PA;
+                    key2[i] = ca ? rec.PA : rec.CA;
                     resolved++;
                 }
                 catch (Exception e) { Log.ErrOnce("table sort row", e); }
             }
             if (_logs++ < 6)
-                Log.W($"table sort by true {(ca ? "CA" : "PA")}: {resolved}/{n} rows are known players (row type {itemType ?? "none"})");
+                Log.W($"table sort by true {(ca ? "CA" : "PA")}: {resolved}/{n} rows are known players (row type {itemType ?? "none"}), {live} read live in {liveTicks * 1000.0 / System.Diagnostics.Stopwatch.Frequency:0.0} ms");
             if (resolved < n * 0.9) return s;   // not a list of players the index knows: FM's order stays
 
             var order = new int[n];

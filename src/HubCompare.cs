@@ -205,6 +205,7 @@ namespace FM27CAPA
                 return;
             }
             if (FilterPanelOpen) DoneFilterPanel();
+            CloseNote("compare");   // 1.0.1
             _cmpOpen = true;
             _cmpPanel.style.display = new StyleEnum<DisplayStyle>(DisplayStyle.Flex);
             _cmpPanel.BringToFront();
@@ -217,6 +218,7 @@ namespace FM27CAPA
         /// throws (it runs inside other handlers too).
         static void CloseCompare(string why)
         {
+            CloseNote(why);   // 1.0.1: NOTE lies over the list the same way: what closes Compare closes it
             try
             {
                 if (!_cmpOpen) return;
@@ -254,8 +256,8 @@ namespace FM27CAPA
             catch (Exception e) { Log.Err("NFHub compare", e); }
         }
 
-        /// Open page: his player page in the shown tab (PLAYERS when STAFF is shown, or CLUB / NATION when he isn't in
-        /// that list: HubJump's rule). The stepper hides itself when he isn't in the results.
+        /// Open page: his player page in the shown tab (PLAYERS when STAFF is shown, or CLUB / NATION / LIST when he isn't
+        /// in that list: HubJump's rule). The stepper hides itself when he isn't in the results.
         static void CompareOpenPage(int i)
         {
             try
@@ -263,7 +265,7 @@ namespace FM27CAPA
                 var p = CmpPlayer(i);
                 if (p == null) return;
                 CloseCompare("open page");
-                if (_staffMode || (_clubMode && ((_myClub >= 0 || _myNation >= 0 || _noJob) && !InMyList(p)))) SetMode(0);
+                if (_staffMode || (_clubMode && ((_myClub >= 0 || _myNation >= 0 || _noJob) && !InMyList(p))) || (_listMode && !OnList(p))) SetMode(0);   // 1.0.1: LIST too
                 ShowDetail(p);
             }
             catch (Exception e) { Log.Err("NFHub compare open page", e); }
@@ -307,6 +309,7 @@ namespace FM27CAPA
                     if (_cmpTopBtn.text != t) _cmpTopBtn.text = t;
                     PaintChip(_cmpTopBtn, _cmpOpen);
                 }
+                PaintFastContinue();   // 1.0.1 (S25): its text is short while COMPARE (n) shows
             }
             catch (Exception e) { Log.ErrOnce("NFHub compare buttons", e); }
         }
@@ -877,7 +880,7 @@ namespace FM27CAPA
             var top = Enumerable.Range(0, 15).Where(i => r.Positions[i] >= 15).OrderByDescending(i => r.Positions[i]).ToList();
             if (top.Count == 0) top = Enumerable.Range(0, 15).Where(i => r.Positions[i] == bestV).ToList();
             Set(h.Best, string.Join("  ·  ", top.Take(4).Select(i => $"{MemReader.PosNames[i]} {r.Positions[i]}")));
-            Set(h.Club, MemClubName(p.Club));
+            Set(h.Club, MemClubName(p.Released ? -1 : p.Club));   // 1.0.1 (S11)
             Show(h.Club, true);
             var loan = LoanFrom(p);
             Set(h.Loan, loan == null ? "" : "on loan from " + loan);

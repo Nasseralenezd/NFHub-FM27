@@ -13,9 +13,9 @@ namespace FM27CAPA
     public class Plugin : BasePlugin
     {
         public const string GUID = "local.fm27.capa";
-        public const string VERSION = "1.0.0";
+        public const string VERSION = "1.0.1";
 
-        public static ConfigEntry<bool> CheckForUpdates, ShowProfileBadge, ShowInTables, UseAbilityColumns, SortByTrueValues, ShowHub, OpenProfileFromHub, HideBoardInStaffSearch, HubRoleRatings, HubSimilarCompare, RoleNumbersInProfile, PositionNumbersInProfile, StaffAttributeNumbers, FmFaces, LogChannels, HubHistory, HubHistoryMonthlyRead, HubKeepTabs;
+        public static ConfigEntry<bool> CheckForUpdates, ShowProfileBadge, ShowInTables, UseAbilityColumns, SortByTrueValues, ShowHub, OpenProfileFromHub, HideBoardInStaffSearch, HubRoleRatings, HubSimilarCompare, RoleNumbersInProfile, PositionNumbersInProfile, StaffAttributeNumbers, FmFaces, LogChannels, HubHistory, HubHistoryMonthlyRead, HubKeepTabs, FasterContinue;
         public static ConfigEntry<string> FacepackFolder, HubLook, CaPaColours, SkinPalette, HubGender, RoleModelAcceptedBuild, DateOrder, PaTileClick;
         public static ConfigEntry<int> HubRowsPerPage, RereadListMinutes, HubSimilarTop, HubChangeMonths;
 
@@ -76,7 +76,7 @@ namespace FM27CAPA
             HubHistory = Config.Bind("General", "HubHistory", true,
                 "Risers and fallers: NFHub keeps about one reading of every player's CA per in-game month of each save (in the " +
                 "'history' folder next to the mod, about 0.4 MB a reading for a normal save; the newest 36 months of up to 20 " +
-                "saves are kept) and shows how much each player's CA went up or down since an earlier reading of the same save. " +
+                "saves are kept, and all of a save's months while NFHub doesn't know your FM version yet) and shows how much each player's CA went up or down since an earlier reading of the same save. " +
                 "It also keeps one reading of every player's attributes per save (about 0.6 MB for a small save, up to about " +
                 "7 MB for a very big one) for the Changes button on NFHub's player page. The first time a save is loaded there " +
                 "is only one reading, so changes show from a later one. The same readings feed the intake radar (the 'N new youth " +
@@ -111,9 +111,19 @@ namespace FM27CAPA
                 SavedText.VocabSource = Hub.SavedWords;   // FM's names for the value checks, asked on the first read (Hub is built then)
                 SavedStore.Init(dir, FM27CAPA.Log.W);
                 SavedStore.Load(SavedStore.Presets);
+                SavedStore.Load(SavedStore.Lists);   // 1.0.1: the LIST tab's players (HubList.cs)
+                SavedStore.Load(SavedStore.Notes);   // 1.0.1: the NOTE tab's text (HubNote.cs)
                 if (HubKeepTabs.Value) SavedStore.Load(SavedStore.Tabs);   // off: never read, so never written (WritesOn)
             }
             catch (Exception e) { FM27CAPA.Log.Err("NFHub saved files", e); }
+            // 1.0.1: Faster Continue (ContinueBoost.cs), also switched with FAST CONTINUE in NFHub's top bar
+            FasterContinue = Config.Bind("General", "FasterContinue", true,
+                "While FM processes after Continue (its Processing card), lift FM's frame-rate cap (vsync and frame limit), and put it " +
+                "back as FM had it when processing ends. FM does part of its work once per frame, so more frames can mean less waiting. " +
+                "The log (diag) says how many seconds each in-game day took, with it on and off. Also set with the FAST button in " +
+                "NFHub's top bar (remembered here).");
+            ContinueBoost.Enabled = FasterContinue.Value;
+            FasterContinue.SettingChanged += (_, _) => ContinueBoost.SetEnabled(FasterContinue.Value);
             RoleNumbersInProfile = Config.Bind("General", "RoleNumbersInProfile", true,
                 "Show FM's number (20 = 5 stars) next to the stars of FM's own role table on a player's profile, and NFHub's own (blue) where FM shows no roles (needs ShowProfileBadge).");
             // 0.10.23 (the user, on a staff profile: "numbers, not words")
@@ -127,7 +137,7 @@ namespace FM27CAPA
                     "Panel: shows or hides NFHub's projected numbers inside FM's own attribute panel (a small '›17' after FM's number: " +
                     "where the attribute could be when the player reaches their PA). It stays on while you step through players, " +
                     "until you click again or load another save; the tile says when nothing can show (age 28+, PA not above CA, " +
-                    "window too narrow...). Popup: opens NFHub's projection pop-up, as before 1.0.0. Ctrl+F6 does the same as the click.",
+                    "window too narrow...). The pages without that panel (Personal, Contract, Transfer) open the pop-up. Popup: always opens NFHub's projection pop-up, as before 1.0.0. Ctrl+F6 does the same as the click.",
                     new AcceptableValueList<string>("Panel", "Popup")));
             // 0.10.0: NFHub fits the skin (Jonukas Skin Enhanced, Dark Paper); "Classic" is the look of 0.9.22
             HubLook = Config.Bind("Look", "HubLook", "Skin",
@@ -180,6 +190,8 @@ namespace FM27CAPA
             var h = new Harmony(GUID);
             try { h.PatchAll(typeof(TypingHooks)); FM27CAPA.Log.W("typing guard on: FM shortcuts pause while an NFHub text box has the focus"); }
             catch (Exception e) { FM27CAPA.Log.Err("typing guard (FM shortcuts may fire while typing in NFHub)", e); }
+            try { h.PatchAll(typeof(ContinueHooks)); FM27CAPA.Log.W($"fast continue: hooked ({(ContinueBoost.Enabled ? "on" : "off")})"); }
+            catch (Exception e) { FM27CAPA.Log.Err("fast continue hook (Continue runs at FM's normal speed)", e); }
             if (LogChannels.Value)
             {
                 try { Diag.EnableChannelLog(); h.PatchAll(typeof(DiagHooks)); FM27CAPA.Log.W("channel logging on"); }
@@ -215,6 +227,7 @@ namespace FM27CAPA
         {
             try
             {
+                try { ContinueBoost.Tick(); } catch (Exception e) { Log.ErrOnce("fast continue", e); }
                 if (!_ready)
                 {
                     if (Game.B is null) return;
